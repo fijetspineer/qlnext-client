@@ -174,6 +174,8 @@ private:
         int legs = -1, torso = -1, head = -1, skinL = -1, skinU = -1, skinH = -1;
         std::array<Anim, 34> anims;
         bool fixedLegs = false, fixedTorso = false;
+        bool isOrbb = false;
+        float bbScale = 1;
         std::string steps = "step";   // what its feet sound like
     };
     struct Client {
@@ -390,7 +392,7 @@ private:
     bool firing_ = false;
     int firedEvents_ = 0;
     double lastFireSound_ = -1e9;
-    float modelScale_ = 1.1f;
+    float modelScale_ = 1.1f, headScale_ = 1.0f, headScaleOffset_ = 1.0f;
     int reload_[16] = {};
     float stepAmount_ = 0, liveStep_ = 0;
     // how the view moves by itself

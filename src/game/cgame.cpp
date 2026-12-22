@@ -133,6 +133,7 @@ void registerGameVars(Console& con) {
         {"cg_forceEnemySkin", "", ""},
         {"cg_forceTeamModel", "", ""},
         {"cg_forceTeamSkin", "", ""},
+        {"cg_scalePlayerModelsToBB", "1", "scale player models to the 56-unit hitbox height like Quake Live"},
         {"cg_enemyHeadColor", "0x2a8000FF", ""},
         {"cg_enemyUpperColor", "0x2a8000FF", ""},
         {"cg_enemyLowerColor", "0x2a8000FF", ""},
@@ -491,8 +492,13 @@ void ClientGame::parsePmove() {
         reload_[i] = v.empty() ? def[i] : std::max(atoi(v.c_str()), 25);
     }
     {
-        std::string v = infoValue(gs_.cs[684], "g_playerModelScale");
-        modelScale_ = v.empty() ? 1.0f : std::clamp(float(atof(v.c_str())), 0.5f, 2.0f);
+        auto sc = [&](const char* k, float def) {
+            std::string v = infoValue(gs_.cs[684], k);
+            return v.empty() ? def : std::clamp(float(atof(v.c_str())), 0.5f, 2.0f);
+        };
+        modelScale_ = sc("g_playerModelScale", 1.1f);
+        headScale_ = sc("g_playerheadScale", 1.0f);
+        headScaleOffset_ = sc("g_playerheadScaleOffset", 1.0f);
     }
     pm_ = PmoveSettings{};
     pm_.parse(gs_.cs[CS_PMOVE], gs_.cs[CS_SERVERINFO]);
@@ -1308,8 +1314,12 @@ void ClientGame::predict(double t) {
     } else
         liveStep_ = 0;
     Vec3 want = pred_.origin + pred_.velocity * float(sub * 0.001);
+    const Vec3 mn = pred_.pm_type == PM_SPECTATOR ? Vec3{-8, -8, -8} : Vec3{-15, -15, -24};
+    const Vec3 mx = pred_.pm_type == PM_SPECTATOR ? Vec3{8, 8, 16}
+        : pred_.pm_type == PM_DEAD ? Vec3{15, 15, -8}
+        : Vec3{15, 15, (pred_.pm_flags & PMF_DUCKED) ? 16.0f : 32.0f};
     Trace tr;
-    map_.trace(tr, pred_.origin, want, {-15, -15, -24}, {15, 15, 32}, MASK_PLAYERSOLID);
+    map_.trace(tr, pred_.origin, want, mn, mx, MASK_PLAYERSOLID);
     if (!tr.startsolid) pred_.origin = tr.endpos;
     float k = std::max(0.0f, 1 - float(t - errTime_) / 100);
     pred_.origin += errOffset_ * k;
@@ -1472,6 +1482,19 @@ ClientGame::PlayerModel& ClientGame::playerModel(const std::string& model, const
     m.anims[ANIM_BACKWALK] = m.anims[ANIM_WALK];
     m.anims[ANIM_BACKCR].reversed = m.anims[ANIM_BACKWALK].reversed = true;
     m.ok = m.legs >= 0 && m.torso >= 0 && n >= 23;
+    // Same model normalization as Quake Live (cgamex86.dll, 0x1003d260 and 0x1003d5a7): every model except Orbb is
+    // scaled to the 56-unit player bounding box (-24..+32) before applying g_playerModelScale.
+    m.isOrbb = lower(model).starts_with("orbb");
+    m.bbScale = 1.0f;
+    if (m.ok && !m.isOrbb && m.head >= 0) {
+        Tag torsoTag, headTag;
+        const int legsIdle = m.anims[ANIM_IDLE].first, torsoStand = m.anims[ANIM_STAND].first;
+        if (r_.lerpTag(torsoTag, m.legs, legsIdle, legsIdle, 1, "tag_torso")
+            && r_.lerpTag(headTag, m.torso, torsoStand, torsoStand, 1, "tag_head")) {
+            const float h = torsoTag.origin.z + 24.0f + headTag.origin.z + r_.modelInfo(m.head).maxs.z;
+            if (h > 1.0f) m.bbScale = 56.0f / h;
+        }
+    }
     return m;
 }
 
@@ -1711,7 +1734,10 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     legs.hasLightOrigin = true;
     legs.color = colr(en ? "cg_enemyLowerColor" : "cg_teamLowerColor");
     legs.flags = RF_MINLIGHT;
-    legs.scale = modelScale_;
+    // Same model scale as Quake Live (cgamex86.dll, 0x10041d2a): normalize to the 56-unit hitbox, then multiply by
+    // g_playerModelScale (except Orbb, which stays at 1.0).
+    const bool scaleBB = con_.find("cg_scalePlayerModelsToBB")->i != 0;
+    legs.scale = scaleBB ? (pm->isOrbb ? 1.0f : pm->bbScale * modelScale_) : 1.0f;
     if (legs.scale != 1) legs.origin.z += (legs.scale - 1) * 24;
     r_.addEntity(legs);
     auto attach = [&](RefEntity& ch, const RefEntity& p, const char* tag, const Axis& rel) {
@@ -1736,7 +1762,13 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     hd.frame = hd.oldframe = 0;
     hd.backlerp = 0;
     hd.color = colr(en ? "cg_enemyHeadColor" : "cg_teamHeadColor");
-    if (attach(hd, tor, "tag_head", ha3)) r_.addEntity(hd);
+    if (attach(hd, tor, "tag_head", ha3)) {
+        if (net.live && (headScale_ != 1.0f || headScaleOffset_ != 1.0f)) {
+            hd.origin.z += (headScaleOffset_ - 1.0f) * 24.0f;
+            hd.scale *= headScale_;
+        }
+        r_.addEntity(hd);
+    }
     if (e.powerups & (1 << 4)) {
         static const int q = r_.registerMaterial("powerups/quad", Surface::Model);
         for (RefEntity* p : {&legs, &tor, &hd}) {
@@ -2233,6 +2265,7 @@ void ClientGame::addEntities(double t) {
 // go: those start at the real eye and follow the mouse.
 void ClientGame::offsetView(Vec3& org, Vec3& ang, double t) {
     const auto& p = pred_;
+    if (p.pm_type == PM_INTERMISSION) return;
     if (const int h = p.viewheight; h != duckTo_) {
         duckChange_ = std::abs(h - duckTo_) < 20 ? float(h - duckTo_) : 0;   // not when you respawn
         duckTo_ = h;

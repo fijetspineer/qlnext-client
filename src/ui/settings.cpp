@@ -144,6 +144,8 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
                 "cg_forceEnemyModel"},
             C("Force Skin", "Bright skins take the colours below.", "cg_forceEnemySkin",
                 {{"Default", ""}, {"Bright", "bright"}}),
+            T("Scale Models to Hitbox", "Normalises every model to the 56-unit hitbox height like Quake Live.",
+                "cg_scalePlayerModelsToBB"),
             K("Head Colour", "", "cg_enemyHeadColor"),
             K("Body Colour", "", "cg_enemyUpperColor"),
             K("Legs Colour", "", "cg_enemyLowerColor"),
