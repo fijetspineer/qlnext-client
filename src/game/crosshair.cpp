@@ -227,7 +227,8 @@ void drawCrosshairAt(Renderer& r, const Crosshair& x, const CrosshairReaction& r
             static int pics[30] = {};
             const int i = std::clamp(x.image, 1, 29);
             if (!pics[i]) pics[i] = r.registerMaterial(strf("gfx/2d/crosshair%d", i), Surface::Ui) + 1;
-            const float q = std::round(std::max(x.size, 4.0f) * float(r.height()) / 960 * zoom * grow);
+            // Quake Live's own rule: its size counts in 640ths of the screen's width
+            const float q = std::round(std::max(x.size, 1.0f) * float(r.width()) / 640 * zoom * grow);
             r.quad(std::round(cx - q / 2), std::round(cy - q / 2), q, q, 0, 0, 1, 1, pics[i] - 1, shade(x.color, true));
         }
     } else {
@@ -235,52 +236,78 @@ void drawCrosshairAt(Renderer& r, const Crosshair& x, const CrosshairReaction& r
             dot = shade(x.dotColor.a ? x.dotColor : x.color, all || P == CrosshairReaction::Dot);
         Color dark = shade(x.dark, P == CrosshairReaction::Outline);
         dark.a = u8(float(al) * (P == CrosshairReaction::Outline ? 0.85f + 0.15f * amount : 0.85f));
-        const float len = x.length * k * grow, gap = x.gap * k * grow, w = std::max(x.thick * k, 1.0f),
-            out = x.outline * k, d = x.dot * k, rad = x.circle * k * grow, rot = deg2rad(x.rotate);
+        // Every edge lies on a whole pixel, so nothing is blurred. Measured at real size first: the enlarged view then
+        // shows exactly those pixels.
+        const float z = zoom > 1 ? std::round(zoom) : 1, unit = zoom > 1 ? k / zoom : k, ox = std::floor(cx),
+            oy = std::floor(cy);
+        auto px = [&](float v, float least) { return v > 0 ? std::max(std::round(v * unit), least) : 0.0f; };
+        const bool shape = x.length > 0 || x.square > 0;
+        const float w = px(x.thick, 1), out = px(x.outline, 1), thickness = shape ? w : px(x.dot, 1),
+            b0 = -std::floor(thickness / 2), b1 = b0 + thickness, mid = (b0 + b1) / 2,   // the band both lines share
+            g = std::max(std::round(x.gap * unit * grow - w / 2), 0.0f),
+            o = std::max(std::round((x.gap + x.length) * unit * grow - w / 2), g + 1), rot = deg2rad(x.rotate);
+        float d = px(x.dot, 1);
+        if (shape && d > 0 && std::fmod(d + w, 2.0f) > 0.5f) d += 1;   // or it could not sit in the middle
         for (int pass = out > 0 ? 0 : 1; pass < 2; pass++) {
             const float e = pass ? 0 : out;
-            if (len > 0)
-                for (int i = 0; i < 4; i++) {
-                    if (i == 0 && !x.top) continue;
-                    const float g = rot + float(i) * kPi / 2, sx = std::sin(g), sy = -std::cos(g);
-                    r.line(cx + sx * (gap + w / 2), cy + sy * (gap + w / 2),
-                        cx + sx * std::max(gap + len, gap + w / 2 + 0.5f),
-                        cy + sy * std::max(gap + len, gap + w / 2 + 0.5f), w + e * 2, pass ? lines : dark);
-                }
-            if (float q = x.square * k * grow; q > 0) {
-                const Color c = pass ? lines : dark;
-                const float h = w / 2 + e;
-                if (rot == 0) {   // whole pixels, and no spot painted twice
-                    q = std::round(q);
-                    const float in = x.open > 0 ? q * x.open - e : 0;   // where each half of a side ends
-                    for (float sx : {-1.0f, 1.0f})
-                        for (float sy : {-1.0f, 1.0f}) {
-                            const float x0 = cx + sx * (q + h), x1 = cx + sx * in, y0 = cy + sy * (q - h),
-                                y1 = cy + sy * in;
-                            r.box(std::min(x0, x1), cy + sy * q - h, std::fabs(x1 - x0), h * 2, {c, c, {}, 0, 0, false});
-                            if ((y0 - y1) * sy > 0)
-                                r.box(cx + sx * q - h, std::min(y0, y1), h * 2, std::fabs(y1 - y0),
-                                    {c, c, {}, 0, 0, false});
-                        }
+            const Color c = pass ? lines : dark;
+            auto rect = [&](float x0, float y0, float x1, float y1) {
+                r.box(ox + (x0 - e) * z, oy + (y0 - e) * z, (x1 - x0 + e * 2) * z, (y1 - y0 + e * 2) * z,
+                    {c, c, {}, 0, 0, false});
+            };
+            const float mx = ox + mid * z, my = oy + mid * z, sn = std::sin(rot), cs = std::cos(rot),
+                thick = (w + e * 2) * z;
+            auto line = [&](float ax, float ay, float bx, float by) {   // turned shapes, from the middle
+                r.line(mx + (ax * cs - ay * sn) * z, my + (ax * sn + ay * cs) * z, mx + (bx * cs - by * sn) * z,
+                    my + (bx * sn + by * cs) * z, thick, c);
+            };
+            if (x.length > 0 && rot == 0) {
+                if (g == 0) {   // one piece, so the middle is filled
+                    rect(b0, x.top ? b0 - o : b0, b1, b1 + o);
+                    rect(b0 - o, b0, b0 - (pass ? 0 : e * 2), b1);
+                    rect(b1 + (pass ? 0 : e * 2), b0, b1 + o, b1);
                 } else {
-                    const float sn = std::sin(rot), cs = std::cos(rot), in = x.open > 0 ? q * x.open : 0;
-                    auto side = [&](float ax, float ay, float bx, float by) {
-                        r.line(cx + ax * cs - ay * sn, cy + ax * sn + ay * cs, cx + bx * cs - by * sn,
-                            cy + bx * sn + by * cs, h * 2, c);
-                    };
-                    for (float o : {-1.0f, 1.0f}) {
-                        side(-q, o * q, -in, o * q);
-                        side(q, o * q, in, o * q);
-                        side(o * q, -q, o * q, -in);
-                        side(o * q, q, o * q, in);
-                    }
+                    if (x.top) rect(b0, b0 - o, b1, b0 - g);
+                    rect(b0, b1 + g, b1, b1 + o);
+                    rect(b0 - o, b0, b0 - g, b1);
+                    rect(b1 + g, b0, b1 + o, b1);
                 }
+            } else if (x.length > 0)
+                for (int i = x.top ? 0 : 1; i < 4; i++) {
+                    const float a = float(i) * kPi / 2, sx = std::sin(a), sy = -std::cos(a), from = g + w,
+                        to = std::max(o, from + 0.5f);   // the ends of a line are round and half its width long
+                    line(sx * from, sy * from, sx * to, sy * to);
+                }
+            if (const float q = std::round(x.square * unit * grow); q > 0) {
+                const float arm = x.open > 0 ? std::max(std::round((q + w / 2) * (1 - x.open)), 1.0f) : 0;
+                if (rot != 0) {
+                    const float in = x.open > 0 ? q - arm : 0;
+                    for (float s0 : {-1.0f, 1.0f}) {
+                        line(-q, s0 * q, -in, s0 * q);
+                        line(q, s0 * q, in, s0 * q);
+                        line(s0 * q, -q, s0 * q, -in);
+                        line(s0 * q, q, s0 * q, in);
+                    }
+                } else
+                    for (int side = 0; side < 2; side++) {
+                        const float y0 = side ? b0 + q : b0 - q, y1 = y0 + w;   // top, bottom; the uprights fit between
+                        if (arm > 0) {
+                            rect(b0 - q, y0, b0 - q + w + arm, y1);
+                            rect(b1 + q - w - arm, y0, b1 + q, y1);
+                            for (float x0 : {b0 - q, b1 + q - w})
+                                rect(x0, side ? y0 - arm : y1, x0 + w, side ? y0 : y1 + arm);
+                        } else {
+                            rect(b0 - q, y0, b1 + q, y1);
+                            const float x0 = side ? b1 + q - w : b0 - q;
+                            rect(x0, b0 - q + w, x0 + w, b1 + q - w);
+                        }
+                    }
             }
-            if (rad > 0) r.ring(cx, cy, rad, w + e * 2, 0, 1, pass ? lines : dark);
+            if (const float rad = px(x.circle * grow, 2); rad > 0) r.ring(mx, my, rad * z, thick, 0, 1, c);
             if (d > 0) {
                 const Color q = pass ? dot : dark;
-                r.box(cx - d / 2 - e, cy - d / 2 - e, d + e * 2, d + e * 2,
-                    {q, q, {}, x.dot > 3 ? d / 2 + e : 0, 0, false});
+                const float h = d / 2 + e;
+                r.box(mx - h * z, my - h * z, h * 2 * z, h * 2 * z, {q, q, {}, d > 4 ? h * z : 0, 0, false});
             }
         }
     }

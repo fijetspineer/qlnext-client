@@ -163,7 +163,7 @@ void ClientGame::guessHit(double t) {
     const int w = pendingShot_;
     pendingShot_ = 0;
     if (w != WP_LIGHTNING && w != WP_RAILGUN) return;
-    const int who = shotTarget(view_.origin, view_.axis.f, w == WP_LIGHTNING ? 768.0f : 8192.0f);
+    const int who = shotTarget(aimEye_, aimDir_, w == WP_LIGHTNING ? 768.0f : 8192.0f);
     if (w == WP_LIGHTNING) guessStreak_ = who >= 0 ? guessStreak_ + 1 : 0;
     if (w == WP_LIGHTNING) aim.shot(who >= 0);
     if (who < 0) return;
@@ -178,7 +178,7 @@ void ClientGame::recordAim(double t) {
     if (who < 0 || !cur_ || pred_.weapon != WP_LIGHTNING || !(pred_.eFlags & i32(EF_FIRING))) return;
     for (auto& e : cur_->entities)
         if (e.eType == ET_PLAYER && e.clientNum == who && !(e.eFlags & i32(EF_DEAD))) {
-            aim.sample(t, view_.origin, view_.axis.f, ents_[size_t(e.number)].origin);
+            aim.sample(t, aimEye_, aimDir_, ents_[size_t(e.number)].origin);
             return;
         }
 }

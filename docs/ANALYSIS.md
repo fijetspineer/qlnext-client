@@ -121,9 +121,8 @@ Both settings live on the server and are not sent to clients, so a server that c
 * The server rewinds other players in a straight line between two snapshots when it checks a hit, so that is
   exactly how they are drawn. Smoother-looking curves would show enemies where they cannot be hit.
 * A strafe reversal shows first in the legs, because the pressed direction arrives before the body has turned round.
-  The original eases legs towards it: median 125 ms, 90th percentile 200 ms, measured in demos. The *Instant* setting takes 18 and 22 ms but looks
-  abrupt; the default, *Balanced*, lies between the two.
-  The body itself starts moving the new way after about 41 ms.
+  The body itself starts moving the new way after about 41 ms. Turning, steps, leaning and the twitch on a hit follow
+  the original's rules to the number (`cgamex86.dll`, pose at `0x1003f350`), and no setting changes them.
 * Your own beam and firing sound start on the frame the button goes down instead of a round trip later. Only the server
   decides hits; nothing here changes that.
 * Strafe and aim analysis is shown after a fight, never during it, and uses only what was on screen.

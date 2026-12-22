@@ -56,7 +56,8 @@ namespace {
         int numLights;
         float lightScale, fullbright, vertexLight, bicubic;
         float lightCap, lightPost, whiteWalls, gridWhere;
-        float wall[4], floor[4], ceiling[4], pattern[4], patParm[4], world[4], sky[4], fade[4], edge[4], edgeParm[4];
+        float wall[4], floor[4], ceiling[4], pattern[4], patParm[4], world[4], sky[4], fade[4], edge[4], edgeParm[4], finalParm[4],
+            finalMore[4];
         struct {
             Vec3 pos;
             float radius;
@@ -97,14 +98,13 @@ namespace {
         i8 n[4];
         u8 col[4];
     };
-    struct UiVert {
-        float x, y, u, v, lx, ly;
+    struct UiItem {
+        float x, y, hw, hh, dx, dy, sx, sy, u0, v0, u1, v1, sh[4];
         Color c, c2;
-        float sh[4];
         float soft, mode;
     };
     enum : u32 { F_LIT = 4, F_VCOLOR = 8, F_VCOLOR_INV = 16, F_VALPHA = 32, F_DIFFUSE = 64, F_BUMP = 1024,
-        F_LMONLY = 512, F_SPECALPHA = 2048, F_VALPHA_INV = 8192, F_ADDITIVE = 16384 };
+        F_LMONLY = 512, F_SPECALPHA = 2048, F_VALPHA_INV = 8192, F_ADDITIVE = 16384, F_ADDS = 32768, F_TINTS = 65536 };
 
     struct Tex { Ref<ID3D11ShaderResourceView> srv, nrm; };
     struct GpuStage { std::vector<int> tex; };
@@ -129,7 +129,9 @@ namespace {
         std::vector<Tag> tags;
         Ref<ID3D11ShaderResourceView> verts;
         Ref<ID3D11Buffer> ib;
-        std::vector<int> lodFallback;
+        Vec3 mid;   // a ball around everything it does in any frame
+        float reach = 0;
+        std::vector<std::array<Vec3, 2>> size;   // the corners of the box around every frame
         int inlineModel = -1;
     };
     struct Group {
@@ -169,28 +171,30 @@ struct Renderer::Impl {
     Ref<IDXGISwapChain2> swap;
     HANDLE waitable = nullptr;
     bool tearing = false;
-    Ref<ID3D11Texture2D> backTex;
-    Ref<ID3D11RenderTargetView> backRtv, msRtv, hdrRtv, bloomRtv[2];
+    struct Target {
+        Ref<ID3D11Texture2D> tex;
+        Ref<ID3D11RenderTargetView> rtv;
+        Ref<ID3D11ShaderResourceView> srv;
+    };
+    // What a frame is drawn into depends on what it needs. The shortest way goes straight into the back buffer.
+    Target back, msFinal, flat, msLight, light, bloom[2], mask, maskMs, halo[2];
     Ref<ID3D11DepthStencilView> dsv;
-    Ref<ID3D11Texture2D> msTex, hdrTex, depthTex, bloomTex[2];
-    Ref<ID3D11ShaderResourceView> hdrSrv, bloomSrv[2];
-    Ref<ID3D11VertexShader> vsWorld, vsModel, vsPoly, vsUi, vsFull;
-    Ref<ID3D11PixelShader> psHaloMask, psHalo;
-    Ref<ID3D11Texture2D> haloMs, haloMask, haloTex[2];
-    Ref<ID3D11RenderTargetView> haloMsRtv, haloMaskRtv, haloRtv[2];
-    Ref<ID3D11ShaderResourceView> haloMaskSrv, haloSrv[2];
+    Ref<ID3D11Texture2D> depthTex;
+    bool direct = false, finish = false;   // colours are final while drawing; one more pass sharpens or scales them
+    bool sceneDrawn = false;
+    Ref<ID3D11VertexShader> vsWorld, vsModel, vsPoly, vsUi, vsFull, vsRects, vsEdge;
+    Ref<ID3D11PixelShader> psStage[2], psSolid[16], psSky[2], psEdge[2], psHalo[2], psHaloMask, psMaskResolve, psSoften, psUi, psPost,
+        psFinish, psBright, psBlur;
     bool rimUsed = false;
-    Ref<ID3D11VertexShader> vsEdge;
-    Ref<ID3D11PixelShader> psEdge;
+    struct Part { float x0, y0, x1, y1; };
+    std::vector<Part> rims;   // the parts of the screen around players with a glow or an outline, 0 to 1
     Ref<ID3D11ShaderResourceView> edges;
     u32 numEdges = 0;
     bool edgesKnown = false;
-    Ref<ID3D11PixelShader> psStage, psSky, psUi, psPost, psBright, psBlur;
     Ref<ID3D11InputLayout> ilWorld, ilPoly, ilUi;
     Ref<ID3D11SamplerState> sWrap, sClamp, sLin;
-    Ref<ID3D11Buffer> frameCb, postCb, ring, worldVb, worldIb, polyVb, uiVb;
-    size_t ringCap = 0, polyCap = 0, uiCap = 0;
-    Bytes ringData;
+    Ref<ID3D11Buffer> frameCb, postCb, rectCb, worldVb, worldIb, polyVb, uiVb;
+    size_t polyCap = 0, uiCap = 0;
     Ref<ID3D11RasterizerState> raster[3][2], rasterUi;
     std::array<Ref<ID3D11BlendState>, 512> blends;
     Ref<ID3D11DepthStencilState> depth[2][2], depthOff;
@@ -222,7 +226,7 @@ struct Renderer::Impl {
     std::vector<PolyRun> runs;
     int numLights = 0;
     FrameCb fcb{};
-    std::vector<UiVert> ui;
+    std::vector<UiItem> ui;
     struct UiRun {
         int tex;
         u32 first, count;
@@ -234,7 +238,6 @@ struct Renderer::Impl {
     Ref<ID3D11ShaderResourceView> glyphSrv;
     std::vector<UiRun> uiRuns;
     std::vector<Item> items;
-    size_t ringUsed = 0;
     struct Key { u64 k; u32 i; };
     struct Cmd {
         ID3D11ShaderResourceView *tex, *nrm;
@@ -242,18 +245,68 @@ struct Renderer::Impl {
         ID3D11BlendState* bs;
         ID3D11DepthStencilState* ds;
         ID3D11PixelShader* ps;
-        u32 stage, solid;
+        u32 stage;   // where its constants are
+        u8 fixed, solid, pad[2];   // fixed: among those that stay from frame to frame
     };
+    static_assert(sizeof(Cmd) == 56);
     struct Draw {
-        Item* it;
+        const Item* it;
         ID3D11RasterizerState* rs;
+        u64 key;   // drawing order
         int kind;
         u32 first, count, cmd, cmds;
     };
     std::vector<Key> order;
     std::vector<Cmd> cmds;
     std::vector<Draw> draws;
-    std::array<std::pair<u64, u32>, 256> stageSeen;
+
+    struct Constants {   // small blocks for the programs, collected here and sent in one go
+        Bytes data;
+        size_t used = 0, cap = 0;
+        Ref<ID3D11Buffer> buf;
+        std::array<std::pair<u64, u32>, 256> seen;
+
+        void clear() {
+            used = 0;
+            seen.fill({0, ~0u});
+        }
+
+        u32 push(const void* p, size_t n) {   // returns the place in units of 16 bytes
+            const size_t o = used, e = o + ((n + 255) & ~size_t(255));
+            if (e > data.size()) data.resize(e * 2);
+            memcpy(&data[o], p, n);
+            used = e;
+            return u32(o / 16);
+        }
+
+        u32 pushStage(const StageData& s) {   // most of the world shares a handful of these
+            static_assert(sizeof(StageData) % 4 == 0);
+            u32 w[sizeof(StageData) / 4];
+            memcpy(w, &s, sizeof s);
+            u64 h = 1469598103934665603ull;
+            for (u32 x : w) h = (h ^ x) * 1099511628211ull;
+            h ^= h >> 29;
+            auto& e = seen[h & 255];
+            if (e.second != ~0u && e.first == h && !memcmp(&data[size_t(e.second) * 16], &s, sizeof s)) return e.second;
+            e = {h, push(&s, sizeof s)};
+            return e.second;
+        }
+    } ring, kept;
+
+    // The map's part of a frame. It is put together once and used again until you see another part of the map, a texture
+    // arrives or a setting changes.
+    struct World {
+        std::vector<Item> items;
+        std::vector<Cmd> cmds;
+        std::vector<Draw> draws;
+        struct Moving { u32 cmd; const Item* it; size_t stage; };
+        std::vector<Moving> moving;   // light that pulses, textures that scroll: these are renewed every frame
+        struct Range { ID3D11RasterizerState* rs; u32 first, count, cmd; bool bent; };
+        std::vector<Range> solid;   // for the depth pass
+        u64 key = 0;
+        u32 seen = 0, loaded = 0;
+    } wd;
+    u32 seenVersion = 1, texVersion = 1;
     std::unordered_map<u64, std::vector<int>> skinFor;
     struct Fog {
         float c[4] = {};
@@ -261,17 +314,21 @@ struct Renderer::Impl {
         bool read = false;
     };
     std::vector<Fog> fogs;
+    std::vector<int> spriteGroups;
     struct Query {
-        Ref<ID3D11Query> dis, a, b, mid[3];
+        Ref<ID3D11Query> dis, a, b, mid[6];
         bool live = false, full = false;
-        i64 began = 0, seen = 0, sent = 0;
+        i64 began = 0, seen = 0;
     } queries[4];
-    double hold = 0, prompt = 1e18;
-    i64 promptAt = 0;
+    // The card's own clock tells how long it stood still between two frames. That decides how early the next one starts.
+    double lastEnd = 0, gapLeast = 1e18, lead = 0.02;
+    i64 gapLeastAt = 0;
     bool passes = false;
 
-    void mark(int i) {
-        if (auto& q = queries[qi]; passes && !q.live) ctx->End(q.mid[i].p);
+    int marks = 0;
+
+    void mark(int i) {   // the card has finished part i; parts left out in between count as empty
+        if (auto& q = queries[qi]; passes && !q.live) while (marks <= i) ctx->End(q.mid[marks++].p);
     }
 
     Ref<ID3D11Query> fences[4];
@@ -289,7 +346,8 @@ struct Renderer::Impl {
         D3D_FEATURE_LEVEL fl[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
         Ref<ID3D11Device> d0;
         Ref<ID3D11DeviceContext> c0;
-        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, fl,
+        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, fl,
             2, D3D11_SDK_VERSION, &d0, nullptr, &c0)))
             return false;
         if (FAILED(d0->QueryInterface(IID_PPV_ARGS(&dev))) || FAILED(c0->QueryInterface(IID_PPV_ARGS(&ctx))))
@@ -378,75 +436,56 @@ struct Renderer::Impl {
         return r;
     }
 
+    Target& need(Target& t, DXGI_FORMAT f, int tw, int th, int samples = 1, bool read = true) {   // made on first use
+        if (!t.tex) {
+            t.tex = target(f, std::max(tw, 1), std::max(th, 1), UINT(samples), UINT(D3D11_BIND_RENDER_TARGET)
+                | (read ? UINT(D3D11_BIND_SHADER_RESOURCE) : 0u));
+            dev->CreateRenderTargetView(t.tex.p, nullptr, &t.rtv);
+            if (read) dev->CreateShaderResourceView(t.tex.p, nullptr, &t.srv);
+        }
+        return t;
+    }
+
+    static constexpr DXGI_FORMAT kFinal = DXGI_FORMAT_R8G8B8A8_UNORM, kLight = DXGI_FORMAT_R16G16B16A16_FLOAT;
+
     void createTargets() {
         rw = std::max(16, int(float(w) * cur.renderScale));
         rh = std::max(16, int(float(h) * cur.renderScale));
-        if (swap) {
-            swap->GetBuffer(0, IID_PPV_ARGS(&backTex));
-        } else
-            backTex = target(DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, D3D11_BIND_RENDER_TARGET);
-        dev->CreateRenderTargetView(backTex.p, nullptr, &backRtv);
+        if (swap)
+            swap->GetBuffer(0, IID_PPV_ARGS(&back.tex));
+        else
+            back.tex = target(kFinal, w, h, 1, D3D11_BIND_RENDER_TARGET);
+        dev->CreateRenderTargetView(back.tex.p, nullptr, &back.rtv);
         UINT ms = UINT(std::max(1, cur.msaa)), q = 0;
-        while (ms > 1 && (FAILED(dev->CheckMultisampleQualityLevels(DXGI_FORMAT_R16G16B16A16_FLOAT, ms, &q)) || !q))
-            ms /= 2;
+        while (ms > 1 && (FAILED(dev->CheckMultisampleQualityLevels(kLight, ms, &q)) || !q)) ms /= 2;
         cur.msaa = int(ms);
-        const auto F = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        hdrTex = target(F, rw, rh, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-        dev->CreateRenderTargetView(hdrTex.p, nullptr, &hdrRtv);
-        dev->CreateShaderResourceView(hdrTex.p, nullptr, &hdrSrv);
-        if (ms > 1) {
-            msTex = target(F, rw, rh, ms, D3D11_BIND_RENDER_TARGET);
-            dev->CreateRenderTargetView(msTex.p, nullptr, &msRtv);
-        } else {
-            msTex = {};
-            msRtv = hdrRtv;
-        }
         depthTex = target(DXGI_FORMAT_D32_FLOAT, rw, rh, ms, D3D11_BIND_DEPTH_STENCIL);
         dev->CreateDepthStencilView(depthTex.p, nullptr, &dsv);
-        for (int i = 0; i < 2; i++) {
-            bloomTex[i] = target(DXGI_FORMAT_R11G11B10_FLOAT, std::max(rw / 4, 1), std::max(rh / 4, 1), 1,
-                D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-            dev->CreateRenderTargetView(bloomTex[i].p, nullptr, &bloomRtv[i]);
-            dev->CreateShaderResourceView(bloomTex[i].p, nullptr, &bloomSrv[i]);
-        }
     }
 
-    void haloTargets() {   // only made once somebody turns the halo on
-        if (haloMask) return;
-        const auto F = DXGI_FORMAT_R8G8B8A8_UNORM;
-        haloMask = target(F, rw, rh, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-        dev->CreateRenderTargetView(haloMask.p, nullptr, &haloMaskRtv);
-        dev->CreateShaderResourceView(haloMask.p, nullptr, &haloMaskSrv);
-        if (msTex) {
-            haloMs = target(F, rw, rh, UINT(cur.msaa), D3D11_BIND_RENDER_TARGET);
-            dev->CreateRenderTargetView(haloMs.p, nullptr, &haloMsRtv);
-        } else
-            haloMsRtv = haloMaskRtv;
-        for (int i = 0; i < 2; i++) {
-            haloTex[i] = target(DXGI_FORMAT_R16G16B16A16_FLOAT, std::max(rw / 4, 1), std::max(rh / 4, 1), 1,
-                D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-            dev->CreateRenderTargetView(haloTex[i].p, nullptr, &haloRtv[i]);
-            dev->CreateShaderResourceView(haloTex[i].p, nullptr, &haloSrv[i]);
-        }
+    // Bloom needs the light as it is, brighter than white. Without it every colour is final the moment it is drawn, and
+    // only sharpening or another resolution need one more pass.
+    void choosePath(const RenderSettings& set) {
+        direct = !(set.bloom && set.look.bloom > 0);
+        finish = direct && (set.sharpen > 0 || rw != w || rh != h);
+    }
+
+    Target& sceneTarget() {   // where the scene ends up, with one colour a pixel
+        return !direct ? need(light, kLight, rw, rh) : finish ? need(flat, kFinal, rw, rh) : back;
+    }
+
+    ID3D11RenderTargetView* drawTarget() {
+        if (cur.msaa <= 1) return sceneTarget().rtv.p;
+        return direct ? need(msFinal, kFinal, rw, rh, cur.msaa, false).rtv.p
+            : need(msLight, kLight, rw, rh, cur.msaa, false).rtv.p;
     }
 
     void dropTargets() {
-        haloMs = {};
-        haloMask = {};
-        haloMsRtv = {};
-        haloMaskRtv = {};
-        haloMaskSrv = {};
-        for (int i = 0; i < 2; i++) {
-            haloTex[i] = {};
-            haloRtv[i] = {};
-            haloSrv[i] = {};
-        }
         ctx->OMSetRenderTargets(0, nullptr, nullptr);
         ctx->ClearState();
-        backRtv = {};
-        backTex = {};
-        msRtv = {};
-        hdrRtv = {};
+        for (Target* t : {&back, &msFinal, &flat, &msLight, &light, &bloom[0], &bloom[1], &mask, &maskMs, &halo[0], &halo[1]})
+            *t = {};
+        depthTex = {};
         dsv = {};
         ctx->Flush();
     }
@@ -479,36 +518,48 @@ struct Renderer::Impl {
     }
 
     void createStates() {
-        dev->CreateVertexShader(kVsWorld, sizeof kVsWorld, nullptr, &vsWorld);
-        dev->CreateVertexShader(kVsModel, sizeof kVsModel, nullptr, &vsModel);
-        dev->CreateVertexShader(kVsPoly, sizeof kVsPoly, nullptr, &vsPoly);
-        dev->CreateVertexShader(kVsUi, sizeof kVsUi, nullptr, &vsUi);
-        dev->CreateVertexShader(kVsFull, sizeof kVsFull, nullptr, &vsFull);
-        dev->CreatePixelShader(kPsStage, sizeof kPsStage, nullptr, &psStage);
-        dev->CreatePixelShader(kPsHaloMask, sizeof kPsHaloMask, nullptr, &psHaloMask);
-        dev->CreatePixelShader(kPsHalo, sizeof kPsHalo, nullptr, &psHalo);
-        dev->CreateVertexShader(kVsEdge, sizeof kVsEdge, nullptr, &vsEdge);
-        dev->CreatePixelShader(kPsEdge, sizeof kPsEdge, nullptr, &psEdge);
-        dev->CreatePixelShader(kPsSky, sizeof kPsSky, nullptr, &psSky);
-        dev->CreatePixelShader(kPsUi, sizeof kPsUi, nullptr, &psUi);
-        dev->CreatePixelShader(kPsPost, sizeof kPsPost, nullptr, &psPost);
-        dev->CreatePixelShader(kPsBright, sizeof kPsBright, nullptr, &psBright);
-        dev->CreatePixelShader(kPsBlur, sizeof kPsBlur, nullptr, &psBlur);
+        auto vs = [&](const ShaderCode& c, Ref<ID3D11VertexShader>& o) { dev->CreateVertexShader(c.p, c.n, nullptr, &o); };
+        auto ps = [&](const ShaderCode& c, Ref<ID3D11PixelShader>& o) { dev->CreatePixelShader(c.p, c.n, nullptr, &o); };
+        for (size_t i = 0; i < std::size(psSolid); i++) ps(kPsSolid[i], psSolid[i]);
+        for (size_t i = 0; i < 2; i++) {
+            ps(kPsStage[i], psStage[i]);
+            ps(kPsSky[i], psSky[i]);
+            ps(kPsEdge[i], psEdge[i]);
+            ps(kPsHalo[i], psHalo[i]);
+        }
+        vs(kVsWorld[0], vsWorld);
+        vs(kVsModel[0], vsModel);
+        vs(kVsPoly[0], vsPoly);
+        vs(kVsUi[0], vsUi);
+        vs(kVsFull[0], vsFull);
+        vs(kVsRects[0], vsRects);
+        vs(kVsEdge[0], vsEdge);
+        ps(kPsHaloMask[0], psHaloMask);
+        ps(kPsMaskResolve[0], psMaskResolve);
+        ps(kPsSoften[0], psSoften);
+        ps(kPsUi[0], psUi);
+        ps(kPsPost[0], psPost);
+        ps(kPsFinish[0], psFinish);
+        ps(kPsBright[0], psBright);
+        ps(kPsBlur[0], psBlur);
         auto E = [](const char* n, UINT i, DXGI_FORMAT f, UINT o) {
             return D3D11_INPUT_ELEMENT_DESC{n, i, f, 0, o, D3D11_INPUT_PER_VERTEX_DATA, 0};
         };
         D3D11_INPUT_ELEMENT_DESC a[] = {E("POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0),
             E("TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 12), E("TEXCOORD", 1, DXGI_FORMAT_R32G32B32_FLOAT, 20),
             E("NORMAL", 0, DXGI_FORMAT_R8G8B8A8_SNORM, 32), E("COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 36)};
-        dev->CreateInputLayout(a, 5, kVsWorld, sizeof kVsWorld, &ilWorld);
+        dev->CreateInputLayout(a, 5, kVsWorld[0].p, kVsWorld[0].n, &ilWorld);
         D3D11_INPUT_ELEMENT_DESC b[] = {E("POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0),
             E("TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 12), E("COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 20)};
-        dev->CreateInputLayout(b, 3, kVsPoly, sizeof kVsPoly, &ilPoly);
-        D3D11_INPUT_ELEMENT_DESC c[] = {E("POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0),
-            E("TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 8), E("TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 16),
-            E("COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 24), E("COLOR", 1, DXGI_FORMAT_R8G8B8A8_UNORM, 28),
-            E("TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 32), E("TEXCOORD", 3, DXGI_FORMAT_R32G32_FLOAT, 48)};
-        dev->CreateInputLayout(c, 7, kVsUi, sizeof kVsUi, &ilUi);
+        dev->CreateInputLayout(b, 3, kVsPoly[0].p, kVsPoly[0].n, &ilPoly);
+        auto I = [](const char* n, UINT i, DXGI_FORMAT f, UINT o) {
+            return D3D11_INPUT_ELEMENT_DESC{n, i, f, 0, o, D3D11_INPUT_PER_INSTANCE_DATA, 1};
+        };
+        const auto F4 = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        D3D11_INPUT_ELEMENT_DESC c[] = {I("PLACE", 0, F4, 0), I("TURN", 0, F4, 16), I("UV", 0, F4, 32),
+            I("SHAPE", 0, F4, 48), I("COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 64),
+            I("COLOR", 1, DXGI_FORMAT_R8G8B8A8_UNORM, 68), I("MISC", 0, DXGI_FORMAT_R32G32_FLOAT, 72)};
+        dev->CreateInputLayout(c, 7, kVsUi[0].p, kVsUi[0].n, &ilUi);
         auto samp = [&](bool wrap, bool aniso, Ref<ID3D11SamplerState>& out) {
             D3D11_SAMPLER_DESC s{};
             s.Filter = aniso ? D3D11_FILTER_ANISOTROPIC : D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -554,6 +605,7 @@ struct Renderer::Impl {
         dev->CreateDepthStencilState(&z, &depthOff);
         frameCb = buffer(sizeof(FrameCb), D3D11_BIND_CONSTANT_BUFFER, nullptr, true);
         postCb = buffer(sizeof(PostCb), D3D11_BIND_CONSTANT_BUFFER, nullptr, true);
+        rectCb = buffer(sizeof(Part) * 8, D3D11_BIND_CONSTANT_BUFFER, nullptr, true);
         // texture 0 is white
         white = solid(0xffffffff);
         grey = solid(0xff707070);
@@ -654,6 +706,7 @@ struct Renderer::Impl {
         {
             std::lock_guard l(doneM);
             for (auto& d : done) { textures[size_t(d.slot)].srv = d.srv; textures[size_t(d.slot)].nrm = d.nrm; }
+            if (!done.empty()) texVersion++;
             done.clear();
         }
         if (wait && loader.joinable()) { loader.join(); flushTextures(false); }
@@ -788,6 +841,8 @@ struct Renderer::Impl {
             if (map && size_t(m->inlineModel) < map->models.size()) {
                 m->info.mins = map->models[size_t(m->inlineModel)].mins;
                 m->info.maxs = map->models[size_t(m->inlineModel)].maxs;
+                m->mid = (m->info.mins + m->info.maxs) * 0.5f;
+                m->reach = length(m->info.maxs - m->info.mins) * 0.5f;
                 id = int(models.size());
                 models.push_back(std::move(m));
             }
@@ -826,6 +881,19 @@ struct Renderer::Impl {
         m->info.mins = {F(of), F(of + 4), F(of + 8)};
         m->info.maxs = {F(of + 12), F(of + 16), F(of + 20)};
         m->info.radius = F(of + 36);
+        {
+            Vec3 lo = m->info.mins, hi = m->info.maxs;
+            for (int f = 0; f < nf; f++) {
+                const size_t o = of + size_t(f) * 56;
+                m->size.push_back({Vec3{F(o), F(o + 4), F(o + 8)}, Vec3{F(o + 12), F(o + 16), F(o + 20)}});
+                for (int k = 0; k < 3; k++) {
+                    lo[k] = std::min(lo[k], m->size.back()[0][k]);
+                    hi[k] = std::max(hi[k], m->size.back()[1][k]);
+                }
+            }
+            m->mid = (lo + hi) * 0.5f;
+            m->reach = length(hi - lo) * 0.5f;
+        }
         for (int f = 0; f < nf; f++)
             for (int t = 0; t < nt; t++) {
                 size_t o = ot + size_t(f * nt + t) * 112;
@@ -891,6 +959,7 @@ struct Renderer::Impl {
         fogs.clear();
         visCluster = -2;
         visDirty = true;
+        wd = {};
         modelIndex.clear();
         for (auto& m : models) if (m->inlineModel < 0) modelIndex[m->name] = int(&m - &models[0]);
         std::vector<WorldVert> v(mp->verts.size());
@@ -920,8 +989,18 @@ struct Renderer::Impl {
         std::stable_sort(groups.begin(), groups.end(), [&](const Group& a, const Group& b) {
             const float x = mats[size_t(a.material)].m.sort, y = mats[size_t(b.material)].m.sort;
             if (!a.inlineModel != !b.inlineModel) return !a.inlineModel;
-            return x != y ? x < y : a.material < b.material;
+            if (x != y) return x < y;
+            // Plain solid surfaces first. All others keep their order, because some lie see-through on top of others.
+            auto solid = [&](const Group& q) {
+                const Material& m = mats[size_t(q.material)].m;
+                return m.stages.size() == 1 && !m.stages[0].blended && m.stages[0].alphaTest == AlphaTest::None;
+            };
+            const bool m = solid(a), n = solid(b);
+            return m != n ? m : a.material < b.material;
         });
+        spriteGroups.clear();
+        for (size_t i = 0; i < groups.size(); i++)
+            if (groups[i].cpuSprite && !groups[i].inlineModel) spriteGroups.push_back(int(i));
         for (size_t i = 0; i < v.size(); i++) {
             auto& a = mp->verts[i];
             auto& o = v[i];
@@ -1069,28 +1148,53 @@ struct Renderer::Impl {
             g.count = u32(worldIndices.size()) - g.first;
         }
         upload(worldIb.p, worldIndices.data(), worldIndices.size() * 4);
+        seenVersion++;
     }
 
-    // ---- per-frame constants ----
-    u32 push(const void* p, size_t n) {
-        const size_t o = ringUsed, e = o + ((n + 255) & ~size_t(255));
-        if (e > ringData.size()) ringData.resize(e * 2);
-        memcpy(&ringData[o], p, n);
-        ringUsed = e;
-        return u32(o / 16);
+    // ---- constants ----
+    // Players that glow, as rectangles on the screen with room for what lies around them. Overlapping ones are joined.
+    void gatherRims(const RenderSettings& set) {
+        rimUsed = false;
+        if (rims.empty()) return;
+        float pad = 0, line = 0;
+        for (auto& r : set.rim) {
+            if (r.glow[3] > 0) pad = 92 * set.haloSize * float(rh) / 1440 + 8;   // beyond that nothing is left of it
+            line = std::max(line, r.line[3]);
+        }
+        pad += line * float(rh) / 1440 + 3;
+        std::vector<Part> out;
+        for (Part p : rims) {
+            const float w4 = float(rw) / 4, h4 = float(rh) / 4;   // whole pixels of the small pictures
+            p.x0 = std::max(std::floor((p.x0 - pad / float(rw)) * w4) / w4, 0.0f);
+            p.y0 = std::max(std::floor((p.y0 - pad / float(rh)) * h4) / h4, 0.0f);
+            p.x1 = std::min(std::ceil((p.x1 + pad / float(rw)) * w4) / w4, 1.0f);
+            p.y1 = std::min(std::ceil((p.y1 + pad / float(rh)) * h4) / h4, 1.0f);
+            if (p.x1 <= p.x0 || p.y1 <= p.y0) continue;
+            for (size_t i = 0; i < out.size();) {
+                const Part& q = out[i];
+                if (q.x0 > p.x1 || q.x1 < p.x0 || q.y0 > p.y1 || q.y1 < p.y0) { i++; continue; }
+                p = {std::min(p.x0, q.x0), std::min(p.y0, q.y0), std::max(p.x1, q.x1), std::max(p.y1, q.y1)};
+                out.erase(out.begin() + long(i));
+                i = 0;
+            }
+            out.push_back(p);
+        }
+        while (out.size() > 8) {   // more would not fit into the program's list
+            const Part p = out.back();
+            out.pop_back();
+            Part& q = out.back();
+            q = {std::min(p.x0, q.x0), std::min(p.y0, q.y0), std::max(p.x1, q.x1), std::max(p.y1, q.y1)};
+        }
+        rims = std::move(out);
+        rimUsed = !rims.empty();
     }
 
-    u32 pushStage(const StageData& s) {   // most of the world shares a handful of these
-        static_assert(sizeof(StageData) % 4 == 0);
-        u32 w[sizeof(StageData) / 4];
-        memcpy(w, &s, sizeof s);
-        u64 h = 1469598103934665603ull;
-        for (u32 x : w) h = (h ^ x) * 1099511628211ull;
-        h ^= h >> 29;
-        auto& e = stageSeen[h & 255];
-        if (e.second != ~0u && e.first == h && !memcmp(&ringData[size_t(e.second) * 16], &s, sizeof s)) return e.second;
-        e = {h, push(&s, sizeof s)};
-        return e.second;
+    void send(Constants& c) {
+        if (c.used > c.cap || !c.buf) {
+            c.cap = std::max(c.used * 2, size_t(1) << 18);
+            c.buf = buffer(UINT(c.cap), D3D11_BIND_CONSTANT_BUFFER, nullptr, true);
+        }
+        upload(c.buf.p, c.data.data(), c.used);
     }
 
     static u32 bits(float f) {
@@ -1152,6 +1256,10 @@ struct Renderer::Impl {
         if (s.lightmap) o.flags |= F_LMONLY | 1;
         o.flags |= u32(s.alphaTest) << 7;
         if (s.blended && s.dst == Blend::One) o.flags |= F_ADDITIVE;
+        if (s.blended && (s.src == Blend::DstColor || s.src == Blend::InvDstColor || s.src == Blend::Zero))
+            o.flags |= F_TINTS;
+        else if (s.blended && (s.dst == Blend::One || s.src == Blend::One))
+            o.flags |= F_ADDS;
         memcpy(o.color, c, 16);
         float a = 1, b = 0, cc = 0, d = 1, tx = 0, ty = 0;   // row vectors: s' = a*s + cc*t + tx, t' = b*s + d*t + ty
         auto apply = [&](float m00, float m01, float m10, float m11, float e, float f) {
@@ -1222,6 +1330,138 @@ struct Renderer::Impl {
             o.deformWave[3] = q.wave.freq;
             break;
         }
+    }
+
+    // ---- what a frame consists of ----
+    struct Mode {   // what the settings mean for the map's surfaces this frame
+        bool plain = false, tinted = false, relief = false;   // plain: no texture shows, tinted: not even its own colour
+    } mode;
+
+    static bool moves(const Stage& s, size_t pictures) {
+        if (s.rgbGen == RgbGen::Wave || s.alphaGen == AlphaGen::Wave || (pictures > 1 && s.animFreq > 0)) return true;
+        for (auto& q : s.tcMods)
+            if (q.type == TcMod::Scroll || q.type == TcMod::Rotate || q.type == TcMod::Stretch || q.type == TcMod::Turb)
+                return true;
+        return false;
+    }
+
+    // Everything one layer of a surface needs, looked up once.
+    Cmd command(const Item& it, size_t n, const RenderSettings& set, double now, Constants& to) {
+        auto& mt = mats[size_t(it.material)];
+        const Stage& s = mt.m.stages[n];
+        const auto& tx = mt.stages[n].tex;
+        const int k = it.kind == K_INLINE ? int(K_WORLD) : it.kind;
+        size_t frame = 0;
+        if (tx.size() > 1 && s.animFreq > 0)
+            frame = size_t(std::max((now - it.time) * 0.001 * double(s.animFreq), 0.0)) % tx.size();
+        StageData sd;
+        fillStage(mt.m, s, it, now, sd);
+        const Tex& tex = textures[size_t(tx[frame])];
+        if (s.lit && mode.relief && textures[size_t(tx[0])].nrm) sd.flags |= F_BUMP;
+        const bool opaque = k == K_WORLD && !s.blended && s.alphaTest == AlphaTest::None && !mt.m.sky,
+            relief = sd.flags & F_BUMP;
+        Cmd c{};
+        c.solid = opaque && s.depthWrite && !s.depthEqual;
+        c.ps = mt.m.sky ? psSky[direct].p : psStage[direct].p;
+        bool blank = false, unseen = false;
+        if (opaque && s.lit && !(set.fullbright > 0) && !(sd.flags & ~u32(F_LIT | F_BUMP | 3))) {
+            unseen = mode.plain;
+            blank = unseen && !relief;
+            if (mode.tinted) for (float& v : sd.color) v = 1;
+            if (blank) {   // the same for every material, so all of them become one draw
+                sd.flags = F_LIT;
+                sd.tc0[0] = sd.tc1[1] = 1;
+                sd.tc0[1] = sd.tc0[2] = sd.tc1[0] = sd.tc1[2] = 0;
+                sd.turb[0] = sd.turb[1] = sd.turb[2] = 0;
+            }
+            c.ps = psSolid[size_t(!unseen) * 8 + size_t(!set.vertexLight) * 4 + size_t(relief) * 2 + size_t(direct)].p;
+        }
+        c.tex = unseen ? white.p : tex.srv.p;
+        c.nrm = relief && tex.nrm ? tex.nrm.p : flatNormal.p;
+        c.sm = s.clamp && !blank ? sClamp.p : sWrap.p;
+        c.bs = blend(s);
+        c.ds = depth[s.depthEqual][s.depthWrite && !mt.m.sky && k != K_POLY].p;
+        c.stage = to.pushStage(sd);
+        return c;
+    }
+
+    // moving collects the layers that change with time
+    void addDraw(const Item& it, u64 key, const RenderSettings& set, double now, std::vector<Cmd>& out,
+        std::vector<Draw>& list, Constants& to, std::vector<World::Moving>* moving = nullptr) {
+        auto& mt = mats[size_t(it.material)];
+        const int k = it.kind == K_INLINE ? int(K_WORLD) : it.kind;
+        Draw dr{&it, raster[k == K_POLY || mt.m.cull == Cull::None ? 2 : mt.m.cull == Cull::Back ? 1
+            : 0][mt.m.polygonOffset].p, key, k, it.first, it.count, u32(out.size()), 0};
+        for (size_t i = 0; i < mt.m.stages.size(); i++) {
+            auto& s = mt.m.stages[i];
+            // a restyled player is one solid layer
+            if ((s.detail && !set.textureQuality) || (it.styled && i) || (mt.m.sky && set.look.plainSky && i)) continue;
+            if (moving && moves(s, mt.stages[i].tex.size())) moving->push_back({u32(out.size()), &it, i});
+            out.push_back(command(it, i, set, now, to));
+            dr.cmds++;
+        }
+        if (dr.cmds) list.push_back(dr);
+    }
+
+    static u64 mapKey(float sort) { return u64(std::clamp(sort * 16, 0.0f, 1023.0f)) << 52 | u64(1) << 51; }
+
+    void refreshWorld(const RenderSettings& set, double now) {
+        u64 key = 1;
+        for (int b : {set.textureQuality, int(mode.plain), int(mode.tinted), int(mode.relief), int(set.vertexLight),
+            int(set.fullbright > 0), int(set.look.plainSky > 0), int(direct)})
+            key = key << 2 | u64(b);
+        if (wd.key != key || wd.seen != seenVersion || wd.loaded != texVersion) {
+            wd.key = key;
+            wd.seen = seenVersion;
+            wd.loaded = texVersion;
+            wd.items.clear();
+            wd.cmds.clear();
+            wd.draws.clear();
+            wd.moving.clear();
+            wd.solid.clear();
+            kept.clear();
+            wd.items.reserve(groups.size());
+            std::map<int, u32> fogObj;
+            for (auto& gr : groups) {
+                if (!gr.count || gr.inlineModel || gr.cpuSprite) continue;
+                auto [o, fresh] = fogObj.try_emplace(gr.fog, 0);
+                if (fresh) {
+                    ObjCb b;
+                    identity(b);
+                    fillFog(b, gr.fog);
+                    o->second = kept.push(&b, sizeof b);
+                }
+                const Material& m = mats[size_t(gr.material)].m;
+                wd.items.push_back({m.sort, 0, gr.material, nullptr, 0, gr.first, gr.count, 0, o->second, K_WORLD, false, 0,
+                    {}, 0});
+                const size_t before = wd.draws.size(), still = wd.moving.size();
+                addDraw(wd.items.back(), mapKey(m.sort), set, now, wd.cmds, wd.draws, kept, &wd.moving);
+                if (wd.draws.size() == before) continue;
+                Draw& dr = wd.draws.back();
+                for (u32 i = 0; i < dr.cmds; i++) wd.cmds[dr.cmd + i].fixed = 1;
+                // neighbouring pieces that need exactly the same become one draw
+                if (before && still == wd.moving.size() && m.sort <= 3) {
+                    Draw& p = wd.draws[before - 1];
+                    if (p.key == dr.key && p.rs == dr.rs && p.it->obj == dr.it->obj && p.first + p.count == dr.first
+                        && p.cmds == dr.cmds && !memcmp(&wd.cmds[p.cmd], &wd.cmds[dr.cmd], dr.cmds * sizeof(Cmd))) {
+                        p.count += dr.count;
+                        wd.cmds.resize(dr.cmd);
+                        wd.draws.pop_back();
+                    }
+                }
+            }
+            for (auto& dr : wd.draws) {
+                if (dr.it->sort > 3 || !wd.cmds[dr.cmd].solid) continue;
+                const bool bent = !mats[size_t(dr.it->material)].m.deforms.empty();
+                if (!wd.solid.empty() && !bent) {
+                    auto& p = wd.solid.back();
+                    if (!p.bent && p.rs == dr.rs && p.first + p.count == dr.first) { p.count += dr.count; continue; }
+                }
+                wd.solid.push_back({dr.rs, dr.first, dr.count, dr.cmd, bent});
+            }
+            send(kept);
+        }
+        for (auto& m : wd.moving) wd.cmds[m.cmd] = command(*m.it, m.stage, set, now, ring);
     }
 
     void fillFog(ObjCb& o, int fog) {
@@ -1439,33 +1679,29 @@ int Renderer::presentPath() {
 void Renderer::frameBegins() { d->beganAt = nowNs(); }
 
 void Renderer::waitForFrame() {
-    i64 t = nowNs();
-    if (set.vsync) {
+    const i64 t = nowNs();
+    if (set.vsync) {   // wake exactly when the display can take a frame
         if (d->waitable) WaitForSingleObjectEx(d->waitable, 100, TRUE);
-    }   // wake exactly when the display can take a frame
-    else if (d->sent) {
+    } else if (d->sent) {
         // The card draws one frame while the next is prepared, and never has a second one waiting. The next frame
         // starts just early enough to be handed over when the card gets free: all of the speed of working side by side,
-        // without the delay of a queue.
-        auto busy = [&](int back) {
-            return d->sent >= back && d->ctx->GetData(d->fences[(d->sent - back) & 3].p, nullptr, 0, 0) == S_FALSE
-                && nsToMs(nowNs() - t) < 100;
+        // without the delay of a queue. How early that has to be is learned from the card itself, see endFrame.
+        auto finished = [&](int back) {
+            return d->sent < back
+                || d->ctx->GetData(d->fences[(d->sent - back) & 3].p, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_FALSE;
         };
-        auto watch = [&](int back, i64 until) {
-            bool was = false;
-            while (nowNs() < until) {
-                if (busy(back)) {
-                    was = true;
-                    YieldProcessor();
-                    continue;
-                }
-                if (was) d->queries[(d->qi - back) & 3].seen = nowNs();
-                break;
-            }
-        };
-        watch(2, t + 100000000);
-        const i64 start = d->serial ? t + 100000000 : d->sentAt + i64((d->gpuEst - d->cpuEst + d->hold) * 1e6);
-        watch(1, start);
+        auto seen = [&](int back) { d->queries[(d->qi - back) & 3].seen = nowNs(); };
+        i64 began = d->sentAt;   // the card's start with the frame it is drawing now
+        if (!finished(2)) {
+            while (!finished(2) && nowNs() - t < 100000000) YieldProcessor();
+            seen(2);
+            began = nowNs();
+        }
+        const i64 start = began + i64((d->gpuEst - d->cpuEst - d->lead) * 1e6);
+        while (nowNs() < start) {
+            if (finished(1)) { seen(1); break; }
+            YieldProcessor();
+        }
     }
     d->beganAt = nowNs();
     stats.presentMs = nsToMs(d->beganAt - t);
@@ -1481,7 +1717,8 @@ void Renderer::beginFrame() {
     d->ui.clear();
     d->uiRuns.clear();
     d->clips.clear();
-    d->rimUsed = false;
+    d->rimUsed = d->sceneDrawn = false;
+    d->rims.clear();
     d->frameStart = nowNs();
     stats.draws = stats.triangles = 0;
 }
@@ -1531,8 +1768,11 @@ void Renderer::renderView(const View& v) {
     auto* c = g.ctx.p;
     g.flushTextures();
     g.items.clear();
-    g.ringUsed = 0;
+    g.ring.clear();
+    g.choosePath(set);
+    g.sceneDrawn = true;
     g.passes = stats.passes;
+    g.marks = 0;
     auto& q = g.queries[g.qi];
     if (!q.live) { c->Begin(q.dis.p); c->End(q.a.p); }
     const bool world = g.map && !v.noWorld;
@@ -1584,7 +1824,12 @@ void Renderer::renderView(const View& v) {
     const bool lined = world && lk.edge[3] > 0;
     if (lined && !g.edgesKnown) g.buildEdges();
     put(fc.sky, lk.sky[0], lk.sky[1], lk.sky[2], lk.plainSky);
+    put(fc.finalParm, set.exposure, set.saturation, set.contrast, 1 / std::max(set.gamma, 0.1f));
+    put(fc.finalMore, std::clamp(set.shadowLift, 0.0f, 1.0f), 0, 0, 0);
     fc.bump = set.textureQuality ? set.bump : 0;
+    g.mode.tinted = !set.whiteWalls && lk.wall[3] >= 1 && lk.floor[3] >= 1 && lk.ceiling[3] >= 1;
+    g.mode.plain = set.whiteWalls || g.mode.tinted;
+    g.mode.relief = fc.bump > 0;
     fc.spec = set.specular;
     if (world) {
         fc.gridOrigin = g.map->gridOrigin;
@@ -1597,12 +1842,13 @@ void Renderer::renderView(const View& v) {
 
     if (world) {
         g.updateVisibility(v);
-        std::map<int, u32> fogObj;
-        for (auto& gr : g.groups) {
+        g.refreshWorld(set, v.timeMs);
+        for (int n : g.spriteGroups) {   // camera-facing quads: rebuilt here, there are only a handful
+            auto& gr = g.groups[size_t(n)];
             auto& mt = g.mats[size_t(gr.material)];
-            if (gr.cpuSprite) {   // camera-facing quads: rebuilt on the CPU, there are only a handful
+            {
                 for (int s : gr.surfs)
-                    if (!gr.inlineModel && g.visMark[size_t(s)]) {
+                    if (g.visMark[size_t(s)]) {
                         auto& sf = g.map->surfaces[size_t(s)];
                         for (u32 k = 0; k + 5 < sf.numIndexes; k += 6) {
                             u32 lo = ~0u;
@@ -1631,24 +1877,38 @@ void Renderer::renderView(const View& v) {
                             addPoly(gr.material, pv, 4);
                         }
                     }
-                continue;
             }
-            if (!gr.count || gr.inlineModel) continue;
-            auto [it, fresh] = fogObj.try_emplace(gr.fog, 0);
-            if (fresh) {
-                ObjCb o;
-                g.identity(o);
-                g.fillFog(o, gr.fog);
-                it->second = g.push(&o, sizeof o);
-            }
-            g.items.push_back({mt.m.sort, 0, gr.material, nullptr, 0, gr.first, gr.count, 0, it->second, K_WORLD, false,
-                0, {}, 0});
         }
     }
     int order = 1;
+    const float tx = 1 / sx, ty = 1 / sy, wide = std::sqrt(1 + tx * tx), high = std::sqrt(1 + ty * ty);
+    Vec3 litAt{1e9f, 0, 0}, amb, dr, dir;
+    u32 litFlags = 0;
     for (auto& e : g.ents) {
         auto& md = *g.models[size_t(e.model)];
         order++;
+        if (!(e.flags & RF_VIEWMODEL)) {   // nothing to do for what is not on the screen
+            const Vec3 to = e.origin + (e.axis.f * md.mid.x + e.axis.l * md.mid.y + e.axis.u * md.mid.z) * e.scale - v.origin;
+            const float rad = md.reach * e.scale + 8, x = dot(to, r), y = dot(to, u), z = dot(to, f);
+            if (z < -rad || std::fabs(x) > z * tx + rad * wide || std::fabs(y) > z * ty + rad * high) continue;
+            if (e.rim > 0 && set.rim[size_t(e.rim - 1)].on()) {
+                // the box around its two frames, corner by corner
+                const auto &a = md.size[size_t(std::clamp(e.frame, 0, md.info.numFrames - 1))],
+                    &b = md.size[size_t(std::clamp(e.oldframe, 0, md.info.numFrames - 1))];
+                Impl::Part p{1e9f, 1e9f, -1e9f, -1e9f};
+                for (int k = 0; k < 8; k++) {
+                    const Vec3 at{k & 1 ? std::max(a[1].x, b[1].x) : std::min(a[0].x, b[0].x),
+                        k & 2 ? std::max(a[1].y, b[1].y) : std::min(a[0].y, b[0].y),
+                        k & 4 ? std::max(a[1].z, b[1].z) : std::min(a[0].z, b[0].z)};
+                    const Vec3 q = e.origin + (e.axis.f * at.x + e.axis.l * at.y + e.axis.u * at.z) * e.scale - v.origin;
+                    const float d = dot(q, f);
+                    if (d < zn) { p = {0, 0, 1, 1}; break; }   // too close to tell
+                    const float px = 0.5f + 0.5f * sx * dot(q, r) / d, py = 0.5f - 0.5f * sy * dot(q, u) / d;
+                    p = {std::min(p.x0, px), std::min(p.y0, py), std::max(p.x1, px), std::max(p.y1, py)};
+                }
+                g.rims.push_back(p);
+            }
+        }
         if (md.inlineModel >= 0) {
             if (!world) continue;
             for (auto& gr : g.groups)
@@ -1659,13 +1919,17 @@ void Renderer::renderView(const View& v) {
                     g.fillFog(o, gr.fog);
                     g.items.push_back({
                         g.mats[size_t(gr.material)].m.sort, order, gr.material, nullptr, 0, gr.first, gr.count, 0,
-                        g.push(&o, sizeof o), K_INLINE, false, e.shaderTime, e.color, 0
+                        g.ring.push(&o, sizeof o), K_INLINE, false, e.shaderTime, e.color, 0
                     });
                 }
             continue;
         }
-        Vec3 amb, dr, dir;
-        lightAt(e.hasLightOrigin ? e.lightOrigin : e.origin, amb, dr, dir);
+        const Vec3 at = e.hasLightOrigin ? e.lightOrigin : e.origin;   // the parts of a player share it
+        if (at.x != litAt.x || at.y != litAt.y || at.z != litAt.z || (e.flags & (RF_FULLBRIGHT | RF_MINLIGHT)) != litFlags) {
+            litAt = at;
+            litFlags = e.flags & (RF_FULLBRIGHT | RF_MINLIGHT);
+            lightAt(at, amb, dr, dir);
+        }
         if (e.flags & RF_FULLBRIGHT) { amb = {1, 1, 1}; dr = {}; }
         if (e.flags & RF_MINLIGHT) for (int i = 0; i < 3; i++) amb[i] = std::max(amb[i], 0.45f);
         const std::vector<int>* worn = nullptr;
@@ -1710,7 +1974,7 @@ void Renderer::renderView(const View& v) {
             g.rimUsed |= rim;
             g.items.push_back({
                 g.mats[size_t(mat)].m.sort, order, mat, &md, int(si), s.firstIndex, s.numIndexes, 0,
-                g.push(&o, sizeof o), K_MODEL, bool(e.flags & RF_VIEWMODEL), e.shaderTime, e.color,
+                g.ring.push(&o, sizeof o), K_MODEL, bool(e.flags & RF_VIEWMODEL), e.shaderTime, e.color,
                 dot(e.origin - v.origin, f), e.style > 0, rim
             });
         }
@@ -1718,7 +1982,7 @@ void Renderer::renderView(const View& v) {
     if (!g.runs.empty()) {
         ObjCb o;
         g.identity(o);
-        u32 ob = g.push(&o, sizeof o);
+        u32 ob = g.ring.push(&o, sizeof o);
         for (auto& p : g.runs) {
             order++;
             g.items.push_back({std::max(g.mats[size_t(p.material)].m.sort, float(SORT_ADDITIVE)), order, p.material,
@@ -1738,83 +2002,17 @@ void Renderer::renderView(const View& v) {
     std::sort(g.order.begin(), g.order.end(), [](const Impl::Key& a, const Impl::Key& b) {
         return a.k != b.k ? a.k < b.k : a.i < b.i;
     });
-    // Everything a draw needs, looked up once. Neighbouring pieces of the world that need exactly the same become one
-    // draw.
     g.cmds.clear();
     g.draws.clear();
-    g.stageSeen.fill({0, ~0u});
-    const bool plain = set.whiteWalls && !(fc.bump > 0);
-    for (auto& key : g.order) {
-        auto& it = g.items[key.i];
-        auto& mt = g.mats[size_t(it.material)];
-        const int k = it.kind == K_INLINE ? K_WORLD : it.kind;
-        Impl::Draw dr{&it,
-            g.raster[k == K_POLY ? 2 : mt.m.cull == Cull::None ? 2 : mt.m.cull == Cull::Back ? 1
-            : 0][mt.m.polygonOffset].p, k, it.first, it.count, u32(g.cmds.size()), 0};
-        bool firstStage = true;
-        for (size_t i = 0; i < mt.m.stages.size(); i++) {
-            // a restyled player is one solid layer
-            auto& s = mt.m.stages[i];
-            auto& tx = mt.stages[i].tex;
-            if ((s.detail && !set.textureQuality) || (it.styled && i) || (mt.m.sky && set.look.plainSky && i)) continue;
-            size_t fr = 0;
-            if (tx.size() > 1 && s.animFreq > 0) {
-                double n = (v.timeMs - it.time) * 0.001 * double(s.animFreq);
-                fr = size_t(std::max(n, 0.0)) % tx.size();
-            }
-            StageData sd;
-            g.fillStage(mt.m, s, it, v.timeMs, sd);
-            if (g.textures[size_t(tx[0])].nrm && s.lit) sd.flags |= F_BUMP;
-            auto& tex = g.textures[size_t(tx[fr])];
-            Impl::Cmd c{};
-            // white walls never look at the texture
-            const bool blank = plain && k == K_WORLD && s.lit && !s.blended && s.alphaTest == AlphaTest::None
-                && !mt.m.sky;
-            if (blank) {
-                sd.tc0[0] = sd.tc1[1] = 1;
-                sd.tc0[1] = sd.tc0[2] = sd.tc1[0] = sd.tc1[2] = 0;
-                sd.turb[0] = sd.turb[1] = sd.turb[2] = 0;
-                sd.flags &= ~u32(F_BUMP);
-            }
-            c.tex = blank ? g.white.p : tex.srv.p;
-            c.nrm = tex.nrm && !blank ? tex.nrm.p : g.flatNormal.p;
-            c.sm = s.clamp && !blank ? g.sClamp.p : g.sWrap.p;
-            c.bs = g.blend(s);
-            c.ds = g.depth[s.depthEqual][s.depthWrite && !mt.m.sky && k != K_POLY].p;
-            c.ps = mt.m.sky ? g.psSky.p : g.psStage.p;
-            if (k == K_WORLD && !s.blended && s.alphaTest == AlphaTest::None && s.depthWrite && !s.depthEqual
-                && !mt.m.sky) {
-                c.solid = 1;
-            }
-            c.stage = g.pushStage(sd);
-            if (firstStage) { it.stage = c.stage; firstStage = false; }
-            g.cmds.push_back(c);
-            dr.cmds++;
-        }
-        if (!dr.cmds) continue;
-        if (it.kind == K_WORLD && it.sort <= 3 && !g.draws.empty()) {
-            auto& p = g.draws.back();
-            if (p.it->kind == K_WORLD && p.it->sort == it.sort && p.rs == dr.rs && p.it->obj == it.obj
-                && p.first + p.count == it.first && p.cmds == dr.cmds
-                && !memcmp(&g.cmds[p.cmd], &g.cmds[dr.cmd], dr.cmds * sizeof(Impl::Cmd))) {
-                p.count += it.count;
-                g.cmds.resize(dr.cmd);
-                continue;
-            }
-        }
-        g.draws.push_back(dr);
-    }
-    if (g.ringUsed > g.ringCap || !g.ring) {
-        g.ringCap = std::max(g.ringUsed * 2, size_t(1) << 20);
-        g.ring = g.buffer(UINT(g.ringCap), D3D11_BIND_CONSTANT_BUFFER, nullptr, true);
-    }
-    g.upload(g.ring.p, g.ringData.data(), g.ringUsed);
+    for (auto& key : g.order) g.addDraw(g.items[key.i], key.k, set, v.timeMs, g.cmds, g.draws, g.ring);
+    g.send(g.ring);
 
     // ---- submit ----
     const float black[4] = {0, 0, 0, 1};
-    c->ClearRenderTargetView(g.msRtv.p, black);
+    ID3D11RenderTargetView* rt = g.drawTarget();
+    c->ClearRenderTargetView(rt, black);
     c->ClearDepthStencilView(g.dsv.p, D3D11_CLEAR_DEPTH, 0, 0);
-    c->OMSetRenderTargets(1, &g.msRtv.p, g.dsv.p);
+    c->OMSetRenderTargets(1, &rt, g.dsv.p);
     D3D11_VIEWPORT vp{0, 0, float(g.rw), float(g.rh), 0, 0.9f}, vpGun{0, 0, float(g.rw), float(g.rh), 0.9f, 1};
     c->RSSetViewports(1, &vp);
     bool gun = false;
@@ -1831,39 +2029,39 @@ void Renderer::renderView(const View& v) {
     last.sm = g.sWrap.p;
     last.stage = ~0u;
     ID3D11RasterizerState* lr = nullptr;
-    u32 lo = ~0u;
+    u64 lo = ~0ull;
+    ID3D11Buffer* from[2] = {g.ring.buf.p, g.kept.buf.p};
     const UINT oc = (sizeof(ObjCb) + 255) / 256 * 16, sc = (sizeof(StageData) + 255) / 256 * 16;
-    if (world) {   // depth of the solid world first: the card then colours only what stays visible
+    auto mapBuffers = [&] {
         UINT st = sizeof(WorldVert), of = 0;
         c->IASetInputLayout(g.ilWorld.p);
         c->IASetVertexBuffers(0, 1, &g.worldVb.p, &st, &of);
         c->IASetIndexBuffer(g.worldIb.p, DXGI_FORMAT_R32_UINT, 0);
         c->VSSetShader(g.vsWorld.p, nullptr, 0);
+    };
+    if (world && !g.wd.solid.empty()) {   // depth of the solid map first: only what stays visible is coloured
+        mapBuffers();
+        kind = K_WORLD;
         c->PSSetShader(nullptr, nullptr, 0);
-        c->OMSetBlendState(nullptr, nullptr, ~0u);
         c->OMSetDepthStencilState(g.depth[0][1].p, 0);
-        u32 po = ~0u, ps0 = ~0u;
-        ID3D11RasterizerState* pr = nullptr;
-        for (auto& dr : g.draws)
-            if (dr.it->kind == K_WORLD && dr.it->sort <= 3) {
-                const Impl::Cmd& m = g.cmds[dr.cmd];
-                if (!m.solid) continue;
-                if (dr.it->obj != po) {
-                    po = dr.it->obj;
-                    UINT a = po;
-                    c->VSSetConstantBuffers1(1, 1, &g.ring.p, &a, &oc);
-                }
-                if (m.stage != ps0) {
-                    ps0 = m.stage;
-                    UINT a = ps0;
-                    c->VSSetConstantBuffers1(2, 1, &g.ring.p, &a, &sc);
-                }
-                if (dr.rs != pr) { pr = dr.rs; c->RSSetState(pr); }
-                c->DrawIndexed(dr.count, dr.first, 0);
-                stats.draws++;
+        UINT a = g.wd.draws[0].it->obj;
+        c->VSSetConstantBuffers1(1, 1, &from[1], &a, &oc);
+        bool bent = true;   // still the constants of a surface that deforms itself
+        for (auto& q : g.wd.solid) {
+            if (q.bent || bent) {
+                const Impl::Cmd& m = g.wd.cmds[q.cmd];
+                a = m.stage;
+                c->VSSetConstantBuffers1(2, 1, &from[m.fixed], &a, &sc);
+                bent = q.bent;
             }
+            if (q.rs != lr) { lr = q.rs; c->RSSetState(lr); }
+            c->DrawIndexed(q.count, q.first, 0);
+            stats.draws++;
+        }
     }
+    g.mark(0);
     bool lines = lined && g.edges;
+    bool mapDone = false;
     auto drawLines = [&] {   // after the solid map and before everything else, so players cover them
         lines = false;
         Stage over;
@@ -1872,7 +2070,7 @@ void Renderer::renderView(const View& v) {
         over.dst = Blend::InvSrcAlpha;
         c->IASetInputLayout(nullptr);
         c->VSSetShader(g.vsEdge.p, nullptr, 0);
-        c->PSSetShader(g.psEdge.p, nullptr, 0);
+        c->PSSetShader(g.psEdge[g.direct].p, nullptr, 0);
         c->VSSetShaderResources(5, 1, &g.edges.p);
         c->OMSetBlendState(g.blend(over), nullptr, ~0u);
         c->OMSetDepthStencilState(g.depth[0][0].p, 0);
@@ -1883,23 +2081,26 @@ void Renderer::renderView(const View& v) {
         stats.draws++;
         kind = -1;
         lr = nullptr;
-        lo = ~0u;
+        lo = ~0ull;
         last = {};
         last.stage = ~0u;
     };
-    for (auto& dr : g.draws) {
-        auto& it = *dr.it;
+    const size_t onMap = world ? g.wd.draws.size() : 0;
+    for (size_t a = 0, b = 0; a < onMap || b < g.draws.size();) {
+        const bool map = b >= g.draws.size() || (a < onMap && g.wd.draws[a].key <= g.draws[b].key);
+        const Impl::Draw& dr = map ? g.wd.draws[a++] : g.draws[b++];
+        const Impl::Cmd* layer = map ? &g.wd.cmds[dr.cmd] : &g.cmds[dr.cmd];
+        const Item& it = *dr.it;
         const int k = dr.kind;
-        if (lines && (it.kind != K_WORLD || it.sort > 3)) drawLines();
+        if (!map || it.sort > 3) {
+            if (lines) drawLines();
+            if (!mapDone) { mapDone = true; g.mark(1); }
+        }
         if (k != kind) {
             kind = k;
             bound = nullptr;
             if (k == K_WORLD) {
-                UINT st = sizeof(WorldVert), of = 0;
-                c->IASetInputLayout(g.ilWorld.p);
-                c->IASetVertexBuffers(0, 1, &g.worldVb.p, &st, &of);
-                c->IASetIndexBuffer(g.worldIb.p, DXGI_FORMAT_R32_UINT, 0);
-                c->VSSetShader(g.vsWorld.p, nullptr, 0);
+                mapBuffers();
             } else if (k == K_MODEL) {
                 c->IASetInputLayout(nullptr);
                 c->VSSetShader(g.vsModel.p, nullptr, 0);
@@ -1916,25 +2117,25 @@ void Renderer::renderView(const View& v) {
             c->IASetIndexBuffer(bound->ib.p, DXGI_FORMAT_R32_UINT, 0);
         }
         if (it.viewModel != gun) { gun = it.viewModel; c->RSSetViewports(1, gun ? &vpGun : &vp); }
-        if (it.obj != lo) {
-            lo = it.obj;
-            UINT a = lo;
-            c->VSSetConstantBuffers1(1, 1, &g.ring.p, &a, &oc);
-            c->PSSetConstantBuffers1(1, 1, &g.ring.p, &a, &oc);
+        if (const u64 o = u64(map) << 32 | it.obj; o != lo) {
+            lo = o;
+            const UINT at = it.obj;
+            c->VSSetConstantBuffers1(1, 1, &from[map], &at, &oc);
+            c->PSSetConstantBuffers1(1, 1, &from[map], &at, &oc);
         }
         if (dr.rs != lr) { lr = dr.rs; c->RSSetState(lr); }
         for (u32 i = 0; i < dr.cmds; i++) {
-            const Impl::Cmd& m = g.cmds[dr.cmd + i];
+            const Impl::Cmd& m = layer[i];
             if (m.tex != last.tex) c->PSSetShaderResources(0, 1, &m.tex);
             if (m.nrm != last.nrm) c->PSSetShaderResources(3, 1, &m.nrm);
             if (m.sm != last.sm) c->PSSetSamplers(0, 1, &m.sm);
             if (m.bs != last.bs) c->OMSetBlendState(m.bs, nullptr, ~0u);
             if (m.ds != last.ds) c->OMSetDepthStencilState(m.ds, 0);
             if (m.ps != last.ps) c->PSSetShader(m.ps, nullptr, 0);
-            if (m.stage != last.stage) {
-                UINT a = m.stage;
-                c->VSSetConstantBuffers1(2, 1, &g.ring.p, &a, &sc);
-                c->PSSetConstantBuffers1(2, 1, &g.ring.p, &a, &sc);
+            if (m.stage != last.stage || m.fixed != last.fixed) {
+                const UINT at = m.stage;
+                c->VSSetConstantBuffers1(2, 1, &from[m.fixed], &at, &sc);
+                c->PSSetConstantBuffers1(2, 1, &from[m.fixed], &at, &sc);
             }
             last = m;
             if (k == K_POLY)
@@ -1946,31 +2147,38 @@ void Renderer::renderView(const View& v) {
         }
     }
     if (lines) drawLines();
+    g.mark(2);
+    g.gatherRims(set);
     if (g.rimUsed) {   // silhouettes, tested against the finished scene's depth: hidden parts leave no trace
-        g.haloTargets();
+        const bool ms = g.cur.msaa > 1;
+        Impl::Target& t = ms ? g.need(g.maskMs, DXGI_FORMAT_R8G8_UNORM, g.rw, g.rh, g.cur.msaa)
+            : g.need(g.mask, DXGI_FORMAT_R8G8_UNORM, g.rw, g.rh);
         const float none[4] = {};
-        c->ClearRenderTargetView(g.haloMsRtv.p, none);
-        c->OMSetRenderTargets(1, &g.haloMsRtv.p, g.dsv.p);
+        c->ClearRenderTargetView(t.rtv.p, none);
+        c->OMSetRenderTargets(1, &t.rtv.p, g.dsv.p);
         c->OMSetBlendState(nullptr, nullptr, ~0u);
         c->OMSetDepthStencilState(g.depth[0][0].p, 0);
         c->RSSetViewports(1, &vp);
         c->IASetInputLayout(nullptr);
         c->VSSetShader(g.vsModel.p, nullptr, 0);
         c->PSSetShader(g.psHaloMask.p, nullptr, 0);
-        for (auto& it : g.items)
-            if (it.halo && it.kind == K_MODEL) {
-                auto& mt = g.mats[size_t(it.material)];
-                UINT a = it.obj, b = it.stage;
-                c->VSSetShaderResources(4, 1, &it.model->verts.p);
-                c->IASetIndexBuffer(it.model->ib.p, DXGI_FORMAT_R32_UINT, 0);
-                c->VSSetConstantBuffers1(1, 1, &g.ring.p, &a, &oc);
-                c->PSSetConstantBuffers1(1, 1, &g.ring.p, &a, &oc);
-                c->VSSetConstantBuffers1(2, 1, &g.ring.p, &b, &sc);
-                c->RSSetState(g.raster[mt.m.cull == Cull::None ? 2 : mt.m.cull == Cull::Back ? 1
-                    : 0][mt.m.polygonOffset].p);
-                c->DrawIndexed(it.count, it.first, 0);
-                stats.draws++;
+        bound = nullptr;
+        for (auto& dr : g.draws) {
+            const Item& it = *dr.it;
+            if (!it.halo || it.kind != K_MODEL) continue;
+            if (it.model != bound) {
+                bound = it.model;
+                c->VSSetShaderResources(4, 1, &bound->verts.p);
+                c->IASetIndexBuffer(bound->ib.p, DXGI_FORMAT_R32_UINT, 0);
             }
+            const UINT a = it.obj, b = g.cmds[dr.cmd].stage;
+            c->VSSetConstantBuffers1(1, 1, &from[0], &a, &oc);
+            c->PSSetConstantBuffers1(1, 1, &from[0], &a, &oc);
+            c->VSSetConstantBuffers1(2, 1, &from[0], &b, &sc);
+            c->RSSetState(dr.rs);
+            c->DrawIndexed(it.count, it.first, 0);
+            stats.draws++;
+        }
     }
 }
 
@@ -1978,11 +2186,11 @@ void Renderer::renderView(const View& v) {
 enum { T_SDF = -1, T_GLYPH = -2 };
 enum { M_IMAGE = 0, M_SDF = 1, M_GLYPH = 2, M_BOX = 3, M_BOXH = 4, M_RING = 6 };
 
-static void pushUi(auto& g, int tex, const UiVert* v, int n) {
-    RECT c = g.clips.empty() ? RECT{0, 0, LONG(g.w), LONG(g.h)} : g.clips.back();
+static void pushUi(auto& g, int tex, const UiItem& v) {
+    const RECT c = g.clips.empty() ? RECT{0, 0, LONG(g.w), LONG(g.h)} : g.clips.back();
     if (c.right <= c.left || c.bottom <= c.top) return;
-    u32 f = u32(g.ui.size());
-    g.ui.insert(g.ui.end(), v, v + n);
+    const u32 f = u32(g.ui.size()), n = 1;
+    g.ui.push_back(v);
     auto* r = g.uiRuns.empty() ? nullptr : &g.uiRuns.back();
     // Boxes and rings need no texture, so they join whatever batch is open.
     if (r && !memcmp(&r->clip, &c, sizeof c) && (r->tex == tex || tex == 0)) { r->count += u32(n); return; }
@@ -1996,14 +2204,8 @@ static void pushUi(auto& g, int tex, const UiVert* v, int n) {
 
 static void uiShape(auto& g, int tex, float x, float y, float w, float h, float pad, float s0, float t0, float s1,
     float t1, Color c, Color c2, float mode, float hx, float hy, float rad, float bw, float soft) {
-    float X0 = x - pad, Y0 = y - pad, X1 = x + w + pad, Y1 = y + h + pad, cx = x + w / 2, cy = y + h / 2,
-        W = float(g.w), H = float(g.h);
-    UiVert q[4];
-    const float px[4] = {X0, X1, X1, X0}, py[4] = {Y0, Y0, Y1, Y1}, us[4] = {s0, s1, s1, s0}, vs[4] = {t0, t0, t1, t1};
-    for (int i = 0; i < 4; i++)
-        q[i] = {px[i] / W, py[i] / H, us[i], vs[i], px[i] - cx, py[i] - cy, c, c2, {hx, hy, rad, bw}, soft, mode};
-    UiVert v[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
-    pushUi(g, tex, v, 6);
+    pushUi(g, tex, {x + w / 2, y + h / 2, w / 2 + pad, h / 2 + pad, 1, 0, 2 / float(g.w), 2 / float(g.h), s0, t0, s1, t1,
+        {hx, hy, rad, bw}, c, c2, soft, mode});
 }
 
 static void uiQuad(auto& g, int tex, float x, float y, float w, float h, float s0, float t0, float s1, float t1,
@@ -2019,10 +2221,6 @@ void Renderer::box(float x, float y, float w, float h, const Box& b) {
             0);
     if (b.borderWidth > 0 && b.border.a)
         uiShape(*d, 0, x, y, w, h, 1, 0, 0, 0, 0, b.border, b.border, M_BOX, w / 2, h / 2, r, b.borderWidth, 0);
-}
-
-void Renderer::shadow(float x, float y, float w, float h, float r, float s, Color c) {
-    uiShape(*d, 0, x, y, w, h, s, 0, 0, 0, 0, c, c, M_BOX, w / 2, h / 2, r, 0, s);
 }
 
 void Renderer::image(float x, float y, float w, float h, int m, Color c, float r, float u0, float v0, float u1,
@@ -2045,14 +2243,9 @@ void Renderer::line(float x0, float y0, float x1, float y1, float wd, Color c) {
     if (l < 0.01f) return;
     dx /= l;
     dy /= l;
-    float hl = l / 2 + wd / 2, hw = wd / 2, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, W = float(d->w), H = float(d->h);
-    UiVert q[4];
-    const float a[4] = {-hl - 1, hl + 1, hl + 1, -hl - 1}, b[4] = {-hw - 1, -hw - 1, hw + 1, hw + 1};
-    for (int i = 0; i < 4; i++)
-        q[i] = {(cx + dx * a[i] - dy * b[i]) / W, (cy + dy * a[i] + dx * b[i]) / H, 0, 0, a[i], b[i], c, c,
-            {hl, hw, hw, 0}, 0, M_BOX};
-    UiVert v[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
-    pushUi(*d, 0, v, 6);
+    const float hl = l / 2 + wd / 2, hw = wd / 2;
+    pushUi(*d, 0, {(x0 + x1) / 2, (y0 + y1) / 2, hl + 1, hw + 1, dx, dy, 2 / float(d->w), 2 / float(d->h), 0, 0, 0, 0,
+        {hl, hw, hw, 0}, c, c, 0, M_BOX});
 }
 
 void Renderer::ring(float cx, float cy, float r, float wd, float from, float to, Color c) {
@@ -2081,16 +2274,6 @@ void Renderer::quad(float x, float y, float w, float h, float s0, float t0, floa
 
 void Renderer::rect(float x, float y, float w, float h, Color c) {
     uiShape(*d, 0, x, y, w, h, 0, 0, 0, 0, 0, c, c, M_BOX, 1e6f, 1e6f, 0, 0, 0);
-}
-
-void Renderer::tri(Vec2 a, Vec2 b, Vec2 c, Color k) {
-    float W = float(d->w), H = float(d->h);
-    UiVert v[3] = {
-        {a.x / W, a.y / H, 0, 0, 0, 0, k, k, {1e6f, 1e6f, 0, 0}, 0, M_BOX},
-        {b.x / W, b.y / H, 0, 0, 0, 0, k, k, {1e6f, 1e6f, 0, 0}, 0, M_BOX},
-        {c.x / W, c.y / H, 0, 0, 0, 0, k, k, {1e6f, 1e6f, 0, 0}, 0, M_BOX}
-    };
-    pushUi(*d, 0, v, 3);
 }
 
 static bool isColorCode(std::string_view s, size_t i) {
@@ -2190,93 +2373,117 @@ void Renderer::endFrame() {
     auto& g = *d;
     auto* c = g.ctx.p;
     g.flushTextures();
-    g.mark(0);
-    if (g.msTex) c->ResolveSubresource(g.hdrTex.p, 0, g.msTex.p, 0, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    c->IASetInputLayout(nullptr);
-    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    c->VSSetShader(g.vsFull.p, nullptr, 0);
-    c->RSSetState(g.raster[2][0].p);
-    c->OMSetDepthStencilState(g.depthOff.p, 0);
-    c->OMSetBlendState(nullptr, nullptr, ~0u);
-    c->PSSetSamplers(2, 1, &g.sLin.p);
-    auto pass = [&](ID3D11RenderTargetView* rt, int w, int h, ID3D11PixelShader* ps, ID3D11ShaderResourceView* a,
-        ID3D11ShaderResourceView* b, PostCb p) {
-        ID3D11ShaderResourceView* n[2] = {};
-        c->PSSetShaderResources(0, 2, n);
-        c->OMSetRenderTargets(1, &rt, nullptr);
-        D3D11_VIEWPORT vp{0, 0, float(w), float(h), 0, 1};
-        c->RSSetViewports(1, &vp);
-        g.upload(g.postCb.p, &p, sizeof p);
-        c->PSSetConstantBuffers(0, 1, &g.postCb.p);
-        ID3D11ShaderResourceView* s[2] = {a, b};
-        c->PSSetShaderResources(0, 2, s);
-        c->PSSetShader(ps, nullptr, 0);
-        c->Draw(3, 0);
-    };
-    if (g.rimUsed) {   // blur the silhouettes and lay the result around them
-        if (g.haloMs) c->ResolveSubresource(g.haloMask.p, 0, g.haloMs.p, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
-        const int bw = std::max(g.rw / 4, 1), bh = std::max(g.rh / 4, 1);
-        const float unit = set.haloSize * float(g.rh) / 1440;
-        PostCb q{};
-        q.tx = 1.0f / float(g.rw);
-        q.ty = 0;
-        pass(g.haloRtv[0].p, bw, bh, g.psBlur.p, g.haloMaskSrv.p, nullptr, q);
-        const bool glows = set.rim[0].glow[3] > 0 || set.rim[1].glow[3] > 0;
-        for (int i = 0; i < (glows ? 4 : 1); i++) {
-            const float st = (0.7f + float(i) * 0.75f) * unit;
-            q.tx = st / float(bw);
-            q.ty = 0;
-            pass(g.haloRtv[1].p, bw, bh, g.psBlur.p, g.haloSrv[0].p, nullptr, q);
-            q.tx = 0;
-            q.ty = st / float(bh);
-            pass(g.haloRtv[0].p, bw, bh, g.psBlur.p, g.haloSrv[1].p, nullptr, q);
+    g.mark(3);
+    const D3D11_VIEWPORT whole{0, 0, float(g.w), float(g.h), 0, 1};
+    if (!g.sceneDrawn) {   // the interface covers everything
+        const float black[4] = {0, 0, 0, 1};
+        c->ClearRenderTargetView(g.back.rtv.p, black);
+        c->OMSetRenderTargets(1, &g.back.rtv.p, nullptr);
+        g.mark(5);
+    } else {
+        Impl::Target& scene = g.sceneTarget();
+        const bool ms = g.cur.msaa > 1, bloom = !g.direct && set.bloom && set.look.bloom > 0;
+        if (ms)
+            c->ResolveSubresource(scene.tex.p, 0, g.direct ? g.msFinal.tex.p : g.msLight.tex.p, 0,
+                g.direct ? Impl::kFinal : Impl::kLight);
+        PostCb base{};
+        base.exposure = set.exposure;
+        base.gammaInv = 1 / std::max(set.gamma, 0.1f);
+        base.saturation = set.saturation;
+        base.bloom = bloom ? set.look.bloom : 0;
+        base.tx = 1.0f / float(g.rw);
+        base.ty = 1.0f / float(g.rh);
+        base.contrast = set.contrast;
+        base.sharpen = set.sharpen;
+        base.lift = std::clamp(set.shadowLift, 0.0f, 1.0f);
+        bool ready = false;
+        auto pass = [&](ID3D11RenderTargetView* rt, int w, int h, ID3D11PixelShader* ps, ID3D11ShaderResourceView* a,
+            ID3D11ShaderResourceView* b, const PostCb& p, bool parts = false) {
+            if (!ready) {
+                ready = true;
+                c->IASetInputLayout(nullptr);
+                c->RSSetState(g.raster[2][0].p);
+                c->OMSetDepthStencilState(g.depthOff.p, 0);
+                c->OMSetBlendState(nullptr, nullptr, ~0u);
+                c->PSSetSamplers(2, 1, &g.sLin.p);
+                c->PSSetConstantBuffers(0, 1, &g.postCb.p);
+            }
+            ID3D11ShaderResourceView* none[2] = {};
+            c->PSSetShaderResources(0, 2, none);
+            c->OMSetRenderTargets(1, &rt, nullptr);
+            const D3D11_VIEWPORT vp{0, 0, float(w), float(h), 0, 1};
+            c->RSSetViewports(1, &vp);
+            g.upload(g.postCb.p, &p, sizeof p);
+            ID3D11ShaderResourceView* s[2] = {a, b};
+            c->PSSetShaderResources(0, 2, s);
+            c->VSSetShader(parts ? g.vsRects.p : g.vsFull.p, nullptr, 0);
+            c->PSSetShader(ps, nullptr, 0);
+            c->Draw(parts ? UINT(g.rims.size()) * 6 : 3, 0);
+        };
+        if (g.rimUsed) {   // blur the silhouettes and lay the result around them, only where players are
+            Impl::Part list[8] = {};
+            std::copy(g.rims.begin(), g.rims.end(), list);
+            g.upload(g.rectCb.p, list, sizeof list);
+            c->VSSetConstantBuffers(1, 1, &g.rectCb.p);
+            Impl::Target& mask = g.need(g.mask, DXGI_FORMAT_R8G8_UNORM, g.rw, g.rh);
+            const float none[4] = {};
+            if (ms) {
+                c->ClearRenderTargetView(mask.rtv.p, none);
+                pass(mask.rtv.p, g.rw, g.rh, g.psMaskResolve.p, g.maskMs.srv.p, nullptr, base, true);
+            }
+            const bool glows = set.rim[0].glow[3] > 0 || set.rim[1].glow[3] > 0;
+            if (glows) {   // across at full size and down at a quarter: two passes, however wide it is
+                const int bw = std::max(g.rw / 4, 1), bh = std::max(g.rh / 4, 1);
+                for (auto& h : g.halo) c->ClearRenderTargetView(g.need(h, DXGI_FORMAT_R16G16_UNORM, bw, bh).rtv.p, none);
+                const float wide = std::max(27.1f * set.haloSize * float(g.rh) / 1440, 1.0f);   // in pixels
+                auto soften = [&](float px, float step, bool across) {   // px: how wide in pixels of the source
+                    PostCb q = base;
+                    q.tx = across ? step / float(g.rw) : 0;
+                    q.ty = across ? 0 : step / float(bh);
+                    q.sharpen = std::ceil(px * 3 / step);
+                    q.contrast = step * step / (2 * px * px);
+                    return q;
+                };
+                pass(g.halo[1].rtv.p, bw, bh, g.psSoften.p, mask.srv.p, nullptr, soften(wide, 2, true), true);
+                pass(g.halo[0].rtv.p, bw, bh, g.psSoften.p, g.halo[1].srv.p, nullptr, soften(wide / 4, 1, false), true);
+            }
+            Stage over;
+            over.blended = true;
+            over.src = Blend::One;
+            over.dst = Blend::InvSrcAlpha;
+            c->OMSetBlendState(g.blend(over), nullptr, ~0u);
+            PostCb q = base;
+            for (int i = 0; i < 2; i++) {
+                memcpy(q.rim[0][i], set.rim[i].glow, 16);
+                memcpy(q.rim[1][i], set.rim[i].line, 16);
+                if (q.rim[1][i][3] > 0) q.rim[1][i][3] = std::max(q.rim[1][i][3] * float(g.rh) / 1440, 1.0f);
+            }
+            pass(scene.rtv.p, g.rw, g.rh, g.psHalo[g.direct].p, glows ? g.halo[0].srv.p : nullptr, mask.srv.p, q, true);
+            c->OMSetBlendState(nullptr, nullptr, ~0u);
         }
-        Stage over;
-        over.blended = true;
-        over.src = Blend::One;
-        over.dst = Blend::InvSrcAlpha;
-        c->OMSetBlendState(g.blend(over), nullptr, ~0u);
-        q.tx = 1.0f / float(g.rw);
-        q.ty = 1.0f / float(g.rh);
-        for (int i = 0; i < 2; i++) {
-            memcpy(q.rim[0][i], set.rim[i].glow, 16);
-            memcpy(q.rim[1][i], set.rim[i].line, 16);
-            if (q.rim[1][i][3] > 0) q.rim[1][i][3] = std::max(q.rim[1][i][3] * float(g.rh) / 1440, 1.0f);
+        if (bloom) {
+            const int bw = std::max(g.rw / 4, 1), bh = std::max(g.rh / 4, 1);
+            for (auto& b : g.bloom) g.need(b, DXGI_FORMAT_R11G11B10_FLOAT, bw, bh);
+            PostCb p = base;
+            pass(g.bloom[0].rtv.p, bw, bh, g.psBright.p, scene.srv.p, nullptr, p);
+            for (int i = 0; i < 2; i++) {
+                p.tx = float(i + 1) / float(bw);
+                p.ty = 0;
+                pass(g.bloom[1].rtv.p, bw, bh, g.psBlur.p, g.bloom[0].srv.p, nullptr, p);
+                p.tx = 0;
+                p.ty = float(i + 1) / float(bh);
+                pass(g.bloom[0].rtv.p, bw, bh, g.psBlur.p, g.bloom[1].srv.p, nullptr, p);
+            }
         }
-        pass(g.hdrRtv.p, g.rw, g.rh, g.psHalo.p, g.haloSrv[0].p, g.haloMaskSrv.p, q);
-        c->OMSetBlendState(nullptr, nullptr, ~0u);
+        g.mark(4);
+        if (!g.direct)
+            pass(g.back.rtv.p, g.w, g.h, g.psPost.p, scene.srv.p, bloom ? g.bloom[0].srv.p : g.nothing.p, base);
+        else if (g.finish)
+            pass(g.back.rtv.p, g.w, g.h, g.psFinish.p, scene.srv.p, nullptr, base);
+        else if (ms || g.rimUsed)
+            c->OMSetRenderTargets(1, &g.back.rtv.p, nullptr);
+        g.mark(5);
     }
-    if (set.bloom) {
-        int bw = std::max(g.rw / 4, 1), bh = std::max(g.rh / 4, 1);
-        PostCb p{};
-        p.tx = 1.0f / float(g.rw);
-        p.ty = 1.0f / float(g.rh);
-        pass(g.bloomRtv[0].p, bw, bh, g.psBright.p, g.hdrSrv.p, nullptr, p);
-        for (int i = 0; i < 2; i++) {
-            p.tx = float(i + 1) / float(bw);
-            p.ty = 0;
-            pass(g.bloomRtv[1].p, bw, bh, g.psBlur.p, g.bloomSrv[0].p, nullptr, p);
-            p.tx = 0;
-            p.ty = float(i + 1) / float(bh);
-            pass(g.bloomRtv[0].p, bw, bh, g.psBlur.p, g.bloomSrv[1].p, nullptr, p);
-        }
-    }
-    g.mark(1);
-    PostCb p{
-        set.exposure,
-        1 / std::max(set.gamma, 0.1f),
-        set.saturation,
-        set.bloom ? set.look.bloom : 0,
-        1.0f / float(g.rw),
-        1.0f / float(g.rh),
-        set.contrast,
-        set.sharpen,
-        {},
-        std::clamp(set.shadowLift, 0.0f, 1.0f),
-        {}
-    };
-    pass(g.backRtv.p, g.w, g.h, g.psPost.p, g.hdrSrv.p, g.bloomSrv[0].p, p);
-    g.mark(2);
     if (!g.ui.empty()) {
         if (g.glyphs.dirty || !g.glyphTex) {
             if (!g.glyphTex) {
@@ -2297,12 +2504,16 @@ void Renderer::endFrame() {
                 GlyphCache::kSize, 0);
             g.glyphs.clean();
         }
-        g.uploadGrow(g.uiVb, g.uiCap, D3D11_BIND_VERTEX_BUFFER, g.ui.data(), g.ui.size() * sizeof(UiVert));
-        UINT st = sizeof(UiVert), of = 0;
+        g.uploadGrow(g.uiVb, g.uiCap, D3D11_BIND_VERTEX_BUFFER, g.ui.data(), g.ui.size() * sizeof(UiItem));
+        UINT st = sizeof(UiItem), of = 0;
         c->IASetInputLayout(g.ilUi.p);
         c->IASetVertexBuffers(0, 1, &g.uiVb.p, &st, &of);
         c->VSSetShader(g.vsUi.p, nullptr, 0);
         c->PSSetShader(g.psUi.p, nullptr, 0);
+        c->OMSetDepthStencilState(g.depthOff.p, 0);
+        c->RSSetViewports(1, &whole);
+        c->PSSetSamplers(2, 1, &g.sLin.p);
+        c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         Stage b;
         b.blended = true;
         b.src = Blend::SrcAlpha;
@@ -2310,11 +2521,11 @@ void Renderer::endFrame() {
         c->OMSetBlendState(g.blend(b), nullptr, ~0u);
         c->RSSetState(g.rasterUi.p);
         for (auto& r : g.uiRuns) {
-            ID3D11ShaderResourceView* s[2] = {r.tex == T_SDF ? g.font.srv.p : r.tex == T_GLYPH ? g.glyphSrv.p
-                : g.textures[size_t(r.tex)].srv.p, g.bloomSrv[0].p};
-            c->PSSetShaderResources(0, 2, s);
+            ID3D11ShaderResourceView* s = r.tex == T_SDF ? g.font.srv.p : r.tex == T_GLYPH ? g.glyphSrv.p
+                : g.textures[size_t(r.tex)].srv.p;
+            c->PSSetShaderResources(0, 1, &s);
             c->RSSetScissorRects(1, &r.clip);
-            c->Draw(r.count, r.first);
+            c->DrawInstanced(6, r.count, 0, r.first);
             stats.draws++;
         }
     }
@@ -2343,24 +2554,29 @@ void Renderer::endFrame() {
                     if (gap < g.clockGap || o.seen - g.gapAt > 2000000000LL) { g.clockGap = gap; g.gapAt = o.seen; }
                 }
                 if (o.began && g.clockGap < 1e17) stats.delayMs = done + g.clockGap - nsToMs(o.began);
-                // How long a finished frame waited before the card began with it. Anything beyond the usual hand-over
-                // means frames start too early and would arrive with old input, so the start moves back until the wait
-                // is gone.
-                if (o.sent && g.clockGap < 1e17) {
-                    const double wait = double(a) * 1000 / double(dj.Frequency) + g.clockGap - nsToMs(o.sent);
-                    if (wait < g.prompt || o.sent - g.promptAt > 1000000000LL) { g.prompt = wait; g.promptAt = o.sent; }
-                    g.hold = std::clamp(g.hold + (std::min(wait - g.prompt, 0.5) - 0.025) * 0.04, 0.0,
-                        std::max(g.cpuEst, 0.05));
+                // How long the card stood still before this frame, beyond the time that changing over always takes. If it did,
+                // frames start a little earlier from now on; if not, slowly later again, so none lies waiting for long.
+                const double start = double(a) * 1000 / double(dj.Frequency);
+                if (g.lastEnd > 0 && start > g.lastEnd - 1 && start - g.lastEnd < 50) {
+                    const double gap = std::max(start - g.lastEnd, 0.0);
+                    const i64 now = nowNs();
+                    if (gap < g.gapLeast || now - g.gapLeastAt > 1000000000LL) { g.gapLeast = gap; g.gapLeastAt = now; }
+                    g.lead = std::clamp(g.lead + (std::max(gap - g.gapLeast - 0.003, 0.0) - 0.015 * g.gpuEst) * 0.12, 0.0,
+                        g.gpuEst);
                 }
+                g.lastEnd = double(b) * 1000 / double(dj.Frequency);
             }
             o.seen = 0;
             if (o.full) {
-                UINT64 t[5] = {a, 0, 0, 0, b};
+                UINT64 t[8] = {a, 0, 0, 0, 0, 0, 0, b};
                 bool ok = true;
-                for (int i = 0; i < 3; i++) ok &= c->GetData(o.mid[i].p, &t[i + 1], 8, 0) == S_OK;
-                if (ok)
-                    for (int i = 0; i < 4; i++)
-                        stats.pass[i] = float(double(t[i + 1] - t[i]) * 1000 / double(dj.Frequency));
+                for (int i = 0; i < 6; i++) ok &= c->GetData(o.mid[i].p, &t[i + 1], 8, 0) == S_OK;
+                if (ok) {
+                    auto ms = [&](int from, int to) { return float(double(t[to] - t[from]) * 1000 / double(dj.Frequency)); };
+                    for (int i = 0; i < 7; i++) stats.part[i] = ms(i, i + 1);
+                    stats.pass[0] = ms(0, 4);
+                    for (int i = 1; i < 4; i++) stats.pass[i] = ms(i + 3, i + 4);
+                }
             }
         }
         o.live = false;
@@ -2370,7 +2586,6 @@ void Renderer::endFrame() {
     c->End(g.fences[g.sent & 3].p);
     g.sent++;
     g.sentAt = nowNs();
-    if (g.queries[(g.qi + 3) & 3].live) g.queries[(g.qi + 3) & 3].sent = g.sentAt;
     g.cpuEst += (nsToMs(g.sentAt - g.beganAt) - g.cpuEst) * 0.08;
     if (g.swap)
         g.swap->Present(set.vsync ? 1 : 0, !set.vsync && g.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
@@ -2380,14 +2595,14 @@ void Renderer::endFrame() {
 
 bool Renderer::capture(const std::string& path) {
     D3D11_TEXTURE2D_DESC t;
-    d->backTex->GetDesc(&t);
+    d->back.tex->GetDesc(&t);
     t.Usage = D3D11_USAGE_STAGING;
     t.BindFlags = 0;
     t.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     t.MiscFlags = 0;
     Ref<ID3D11Texture2D> s;
     if (FAILED(d->dev->CreateTexture2D(&t, nullptr, &s))) return false;
-    d->ctx->CopyResource(s.p, d->backTex.p);
+    d->ctx->CopyResource(s.p, d->back.tex.p);
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(d->ctx->Map(s.p, 0, D3D11_MAP_READ, 0, &m))) return false;
     Bytes px(size_t(t.Width) * t.Height * 4);

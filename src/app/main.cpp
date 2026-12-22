@@ -108,10 +108,10 @@ struct App : MessageSink {
             {"r_vsync", "0", ""},
             {"r_msaa", "4", "anti-aliasing samples: 1, 2, 4, 8"},
             {"r_renderScale", "1", "0.5 - 2"},
-            {"r_textureQuality", "2", "0 original, 1 filtered, 2 reworked"},
+            {"r_textureQuality", "1", "0 original, 1 filtered, 2 sharpened with relief"},
             {"r_picmip", "0", "flatten textures; 10 = plain colours"},
             {"r_vertexLight", "0", "smooth per-vertex light instead of light maps"},
-            {"r_bloom", "1", ""},
+            {"r_bloom", "0", ""},
             {"r_bump", "1", "surface relief strength"},
             {"r_specular", "1", "surface shine strength"},
             {"r_brightness", "1", "overall brightness"},
@@ -248,7 +248,7 @@ struct App : MessageSink {
         }
         if (!only && con.binds.empty()) defaults();
         logf("took over %d settings and %d binds from your Quake Live config", n, b);
-        if (n)
+        if (n && (!only || only->size() > 2))
             tell(only ? "Also took over your white walls, brightness and key display from Quake Live."
                 : "Took over your Quake Live settings and binds.", false);
     }
@@ -1386,6 +1386,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             a.con.execFile(cfg, true);
             if (a.I("cfg_version") < 3) a.con.set("r_fullscreen", "1");
             if (a.I("cfg_version") < 4) a.fromOldLooks();
+            // Until 0.11 the game's crosshair pictures were drawn smaller than in Quake Live. The size on screen stays.
+            if (const Cvar* z = a.con.find("cg_crosshairSize"); z && a.I("cfg_version") < 5) {
+                const float shape = float(GetSystemMetrics(SM_CYSCREEN)) / float(std::max(GetSystemMetrics(SM_CXSCREEN), 1));
+                a.con.set("cg_crosshairSize", strf("%.0f", double(std::clamp(z->f * shape * 2 / 3, 4.0f, 100.0f))));
+            }
+            if (a.I("cfg_version") < 6) {   // these did nothing until now, so take yours from Quake Live
+                static const std::set<std::string> view = {"cg_bob", "cg_kickscale"};
+                a.importQuakeLive(&view);
+            }
+            if (a.I("cfg_version") < 6)   // came with older presets and configs; both are off now unless you want them
+                for (auto n : {"r_sharpen", "cg_enemyGlow", "r_bloom"}) if (a.con.find(n)) a.con.set(n, "0");
             if (a.I("cfg_version") < 2) {
                 static const std::set<std::string> fresh = {"r_fullbright", "r_mapoverbrightbits", "r_mapoverbrightcap",
                     "cg_drawinputcmds", "cg_drawinputcmdsx", "cg_drawinputcmdsy", "cg_drawinputcmdssize",
@@ -1394,7 +1405,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             }
         } else
             a.importQuakeLive();
-        a.con.set("cfg_version", "4");
+        a.con.set("cfg_version", "6");
         a.con.locate = [](const std::string& n) {
             std::error_code e;
             std::vector<stdfs::path> at = {n, stdfs::path(g_app->home) / "configs" / n};

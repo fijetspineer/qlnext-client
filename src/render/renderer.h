@@ -91,6 +91,7 @@ struct FrameStats {
     double delayMs = 0;   // from the moment input may be read to the finished picture, measured on the card
     bool passes = false;
     float pass[4] = {};   // set passes to time the card: scene, effects, final picture, interface
+    float part[7] = {};   // finer: depth, map, players and effects, silhouettes, glow and bloom, final picture, interface
     int draws = 0, triangles = 0, batches = 0;
     double cpuMs = 0, gpuMs = 0, presentMs = 0, gameMs = 0;
     std::string lastLoad;
@@ -132,13 +133,11 @@ public:
     // 2D, in pixels of the output.
     void quad(float x, float y, float w, float h, float s0, float t0, float s1, float t1, int material, Color c);
     void rect(float x, float y, float w, float h, Color c);
-    void tri(Vec2 a, Vec2 b, Vec2 c, Color col);
     // supports ^1 colour codes; returns the width
     float text(float x, float y, float size, std::string_view s, Color c, int align = 0);
     float textWidth(float size, std::string_view s) const;
     // Interface drawing. Text is rasterised at its exact pixel size, so it is as crisp as the desktop's.
     void box(float x, float y, float w, float h, const Box& b);
-    void shadow(float x, float y, float w, float h, float radius, float size, Color c);
     void image(float x, float y, float w, float h, int material, Color c, float radius = 0, float u0 = 0, float v0 = 0,
         float u1 = 1, float v1 = 1);
     void line(float x0, float y0, float x1, float y1, float width, Color c);

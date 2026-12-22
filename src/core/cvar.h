@@ -2,13 +2,17 @@
 // config carries over unchanged.
 #pragma once
 #include "core/base.h"
+#include <atomic>
 #include <map>
+#include <memory>
+#include <mutex>
 
 struct Cvar {
     std::string name, value, def, help;
     float f = 0;
     int i = 0;
     bool archive = true, known = false, changed = false;
+    u32 edits = 0;   // how often it was set
 };
 
 class Console {
@@ -17,6 +21,19 @@ public:
     // registers or returns
     Cvar* cvar(const std::string& name, const std::string& def, const std::string& help = "", bool archive = true);
     Cvar* find(std::string_view name) const;
+    Cvar* find(const std::string& name) const { return find(std::string_view(name)); }
+
+    // For names written in the program, and only those: the text always lies at the same place in memory, so the place is
+    // enough to recognise it. Called a few hundred times a frame.
+    Cvar* find(const char* name) const {
+        const size_t at = size_t(reinterpret_cast<uintptr_t>(name) * 0x9e3779b97f4a7c15ull >> 52);
+        for (size_t i = at, n = 0; n < 32; i = (i + 1) & 4095, n++) {
+            const char* k = near_[i].name.load(std::memory_order_acquire);
+            if (k == name) return near_[i].var;
+            if (!k) break;
+        }
+        return remember(name, at);
+    }
     void set(const std::string& name, const std::string& value);
     void command(const std::string& name, const std::string& help, std::function<void(const Args&)> fn);
     void exec(const std::string& text);   // one or more commands, separated by ; or newlines
@@ -53,5 +70,9 @@ private:
     int depth_ = 0;
     mutable std::vector<std::pair<u32, Cvar*>> index_;
     mutable size_t indexed_ = 0;
+    Cvar* remember(const char* name, size_t at) const;
+    struct Near { std::atomic<const char*> name{nullptr}; Cvar* var = nullptr; };
+    mutable std::unique_ptr<Near[]> near_{new Near[4096]};   // only ever added to, so other threads can read it
+    mutable std::mutex nearM_;
 };
 u32 parseColor(const std::string& s, u32 def);   // "0xRRGGBBAA"

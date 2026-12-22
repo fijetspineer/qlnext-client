@@ -96,7 +96,7 @@ const int kNumItems = int(sizeof kItems / sizeof *kItems);
 enum {
     ANIM_DEATH1 = 0, ANIM_GESTURE = 6, ANIM_ATTACK, ANIM_ATTACK2, ANIM_DROP, ANIM_RAISE, ANIM_STAND, ANIM_STAND2,
     ANIM_WALKCR, ANIM_WALK, ANIM_RUN, ANIM_BACK, ANIM_SWIM, ANIM_JUMP, ANIM_LAND, ANIM_JUMPB, ANIM_LANDB, ANIM_IDLE,
-    ANIM_IDLECR, ANIM_TURN
+    ANIM_IDLECR, ANIM_TURN, ANIM_TALK, ANIM_BACKCR = 32, ANIM_BACKWALK
 };
 
 static Color mulc(Color c, float f) {
@@ -168,15 +168,14 @@ ClientGame::ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const M
         {"cg_teammateNames", "1", ""},
         {"cg_enemyCrosshairNames", "1", ""},
         {"cg_hudScale", "1", "HUD size"},
-        {"cg_kickScale", "1", "view kick on damage"},
+        {"cg_kickScale", "0.25", "view kick on damage"},
+        {"cg_bob", "0.25", "how much the view moves with your steps"},
         {"cg_drawFragMessages", "1", ""},
         {"cg_marks", "1", ""},
         {"cg_playVoiceChats", "1", ""},
         {"cg_drawStatus", "1", ""},
         {"cg_drawInputCmds", "0", "show the keys being pressed"},
         {"cg_lightningImpact", "1", "sparks and light where the beam hits"},
-        {"cg_strafeResponse", "50",
-            "ms for enemy legs and body to follow a strafe change; 12 is instant, 110 the original"},
         {"ui_hud", "0", "0 picks the layout by server, 1 LG, 2 classic"},
         {"cg_lgPanel", "1", "live lightning accuracy and damage"},
         {"cg_lgRecap", "1", "summary card after each fight"},
@@ -639,7 +638,7 @@ void ClientGame::transition(const Snapshot& s) {
             c.legs.yaw = c.torso.yaw = e.apos.trBase.y;
             c.prevEvent = e.eType > ET_EVENTS ? 0 : fresh && processed_ < 0 ? e.event : 0;
         }
-        if (tele) { c.legs.yaw = c.torso.yaw = e.apos.trBase.y; c.trail = s.serverTime; }
+        if (tele) { c.posed = false; c.trail = s.serverTime; }
         // Numbers are reused at once: a rocket or plasma ball with another path is a new one. Grenades change theirs
         // whenever they bounce.
         if (e.eType == ET_MISSILE && c.cur.eType == ET_MISSILE && e.weapon != WP_GRENADE
@@ -868,6 +867,7 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
     auto step = [&](const char* k) {
         S(strf("sound/player/footsteps/%s%d", k, 1 + random(4)), CHAN_BODY, 0.7f, SND_STEPS);
     };
+    if (me && ev >= EV_LAND && ev <= EV_FALL_FAR) { landChange_ = float(EV_LAND - 1 - ev) * 8; landAt_ = t; }
     switch (ev) {
     case 1: step("step"); break;
     case 2: step("clank"); break;
@@ -1031,6 +1031,12 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
     case 53: {
         if (me) break;
         int h = es.eventParm;
+        if (cl >= 0 && cl < 64) {   // at most twice a second, like the original
+            CEnt& c = ents_[size_t(cl)];
+            if (t - c.painTime >= 0 && t - c.painTime < 500) break;
+            c.painTime = t;
+            c.painSide = !c.painSide;
+        }
         S(playerSound(cl, h < 25 ? "pain25_1" : h < 50 ? "pain50_1" : h < 75 ? "pain75_1" : "pain100_1"), CHAN_VOICE);
         break;
     }
@@ -1087,7 +1093,6 @@ void ClientGame::predict(double t) {
         pred_.origin = lerp(cur_->ps.origin, nxt_->ps.origin, f);
         pred_.velocity = lerp(cur_->ps.velocity, nxt_->ps.velocity, f);
         pred_.viewangles = lerpAngles(cur_->ps.viewangles, nxt_->ps.viewangles, f);
-        viewHeight_ = lerp(float(cur_->ps.viewheight), float(nxt_->ps.viewheight), f);
         return;
     }
     // other players block where the server last put them, not where they are drawn
@@ -1134,7 +1139,7 @@ void ClientGame::predict(double t) {
     };
     auto step = [&](float up) {
         if (up <= 0) return;
-        double left = std::max(0.0, 1 - (t - stepTime_) / 120);
+        double left = std::max(0.0, 1 - (t - stepTime_) / 100);
         stepAmount_ = std::min(float(double(stepAmount_) * left) + up, 32.0f);
         stepTime_ = t;
     };
@@ -1204,8 +1209,6 @@ void ClientGame::predict(double t) {
     float k = std::max(0.0f, 1 - float(t - errTime_) / 100);
     pred_.origin += errOffset_ * k;
     for (int i = 0; i < 3; i++) pred_.viewangles[i] = input.rawAngles[i] + shortToAngle(i16(base_.delta_angles[i]));
-    if (float(pred_.viewheight) != viewHeightFrom_) { viewHeightFrom_ = float(pred_.viewheight); duckTime_ = t; }
-    viewHeight_ = lerp(viewHeight_, viewHeightFrom_, std::clamp(float(t - duckTime_) / 100, 0.0f, 1.0f));
 }
 
 // Jump pads: the server overwrites the speed of whoever touches one. Doing the same here means the jump starts under
@@ -1340,59 +1343,182 @@ ClientGame::PlayerModel& ClientGame::playerModel(const std::string& model, const
         int a, b, c;
         float fps;
         if (sscanf(l.c_str(), "%d %d %d %f", &a, &b, &c, &fps) == 4) {
-            if (fps <= 0) fps = 1;
-            m.anims[size_t(n)] = {a, std::max(b, 1), c, 1000 / fps};
+            if (fps == 0) fps = 1;
+            m.anims[size_t(n)] = {a, std::max(std::abs(b), 1), c, std::max(int(1000 / fps), 1), b < 0};
             n++;
-        }
+        } else if (l.starts_with("fixedlegs"))
+            m.fixedLegs = true;
+        else if (l.starts_with("fixedtorso"))
+            m.fixedTorso = true;
     }
     if (n >= 23) {
         int skip = m.anims[ANIM_WALKCR].first - m.anims[ANIM_GESTURE].first;
         for (int k = ANIM_WALKCR; k < 25; k++) m.anims[size_t(k)].first -= skip;
     }
     if (n < 25) m.anims[24] = m.anims[ANIM_IDLE];
+    for (int k = ANIM_TALK; k < ANIM_BACKCR; k++) m.anims[size_t(k)] = m.anims[ANIM_GESTURE];
+    m.anims[ANIM_BACKCR] = m.anims[ANIM_WALKCR];   // the same steps played backwards
+    m.anims[ANIM_BACKWALK] = m.anims[ANIM_WALK];
+    m.anims[ANIM_BACKCR].reversed = m.anims[ANIM_BACKWALK].reversed = true;
     m.ok = m.legs >= 0 && m.torso >= 0 && n >= 23;
     return m;
 }
 
-void ClientGame::runAnim(const PlayerModel& m, Lerp& l, int anim, double t, bool legs) {
-    int a = anim & 127;
-    if (a >= 25) a = legs ? ANIM_IDLE : ANIM_STAND;
-    const Anim& n = m.anims[size_t(a)];
-    if (l.anim != anim || t < l.start - 1000 || t > l.frameTime + 2000) {
-        bool jump = l.anim < 0 || t > l.frameTime + 2000 || t < l.start - 1000;
+// How players move, exactly as in Quake Live. The rules below were read from its own code (cgamex86.dll: frames at
+// 0x1003ee80, turning at 0x1003f140, the pose at 0x1003f350), so timing, turning, leaning and the twitch on a hit are
+// the same. There is no setting for any of it.
+void ClientGame::runAnim(const PlayerModel& m, Lerp& l, int anim, double t, float speed) {
+    size_t a = size_t(anim & 127);
+    if (a >= m.anims.size()) a = ANIM_IDLE;
+    const Anim& n = m.anims[a];
+    if (l.anim != anim) {   // the frame on screen blends into the first one of the new animation
         l.anim = anim;
-        l.start = t;
-        l.old = jump ? n.first : l.frame;
-        l.oldTime = t;
-        l.frameTime = t + double(n.ms);
-        if (jump)
-            l.frame = n.first;
-        else {
-            l.old = l.frame;
-            l.frame = n.first;
-        }
-        l.back = 1;
-        return;
+        l.start = l.frameTime + n.ms;
     }
     if (t >= l.frameTime) {
-        int k = int((t - l.start) / double(n.ms)) + 1;
-        double base = l.start + double(k - 1) * double(n.ms);
-        auto fr = [&](int q) {
-            if (q >= n.num) q = n.loop ? n.num - n.loop + (q - n.num) % n.loop : n.num - 1;
-            return n.first + std::max(q, 0);
-        };
-        l.old = fr(k - 1);
-        l.frame = fr(k);
-        l.oldTime = base;
-        l.frameTime = base + double(n.ms);
+        l.old = l.frame;
+        l.oldTime = l.frameTime;
+        l.frameTime = t < l.start ? l.start : l.oldTime + n.ms;
+        int f = int(float(std::floor((l.frameTime - l.start) / n.ms + 1e-6)) * speed);
+        if (f >= n.num) {
+            if (n.loop)
+                f = n.num - n.loop + (f - n.num) % n.loop;
+            else {   // the last frame stays
+                f = n.num - 1;
+                l.frameTime = t;
+            }
+        }
+        f = std::max(f, 0);
+        l.frame = n.reversed ? n.first + n.num - 1 - f : n.first + f;
+        if (t > l.frameTime) l.frameTime = t;
     }
-    l.back = std::clamp(1 - float((t - l.oldTime) / std::max(l.frameTime - l.oldTime, 1.0)), 0.0f, 1.0f);
+    if (l.frameTime > t + 200) l.frameTime = t;
+    if (l.oldTime > t) l.oldTime = t;
+    l.back = l.frameTime == l.oldTime ? 0 : 1 - float((t - l.oldTime) / (l.frameTime - l.oldTime));
+}
+
+// Angles are kept in 16 bits and differences brought into range the way the original does it, so results match bit for
+// bit.
+static float angle16(float a) { return float(360.0 / 65536 * double(int(double(a) * (65536 / 360.0)) & 65535)); }
+
+static float angleGap(float a, float b) {
+    a -= b;
+    while (a > 180) a -= 360;
+    while (a < -180) a += 360;
+    return a;
+}
+
+// Turns towards an angle: nothing happens inside the tolerance, then it follows faster the further it is behind.
+static void swing(float to, float tolerance, float most, float speed, float ms, float& at, bool& moving) {
+    if (!moving && std::fabs(angleGap(at, to)) > tolerance) moving = true;
+    if (!moving) return;
+    float off = angleGap(to, at);
+    const float far0 = std::fabs(off), scale = far0 < tolerance * 0.5f ? 0.5f : far0 < tolerance ? 1.0f : 2.0f;
+    float move = ms * scale * speed;
+    if (move >= far0) { move = far0; moving = false; }
+    at = angle16(off >= 0 ? at + move : at - move);
+    off = angleGap(to, at);
+    if (off > most)
+        at = angle16(to - (most - 1));
+    else if (off < -most)
+        at = angle16(to + (most - 1));
+}
+
+void ClientGame::poseAngles(CEnt& c, const PlayerModel& m, double t, bool self, Vec3& legs, Vec3& torso, Vec3& head,
+    Lerp& low, Lerp& up) {
+    const EntityState& e = c.cur;
+    const bool frozen = e.powerups & (1 << 15);
+    static const float offset[8] = {0, 22, 45, -22, 0, 22, -45, -22};
+    if (!c.posed || t < c.posedAt || t > c.posedAt + 1000) {   // just came into view
+        auto fresh = [&](Lerp& l, int anim, float pitch) {
+            size_t a = size_t(anim & 127);
+            if (a >= m.anims.size()) a = ANIM_IDLE;
+            l = {};
+            l.anim = anim;
+            l.frame = l.old = m.anims[a].reversed ? m.anims[a].first + m.anims[a].num - 1 : m.anims[a].first;
+            l.frameTime = l.oldTime = t;
+            l.start = t + m.anims[a].ms;
+            l.yaw = c.angles.y;
+            l.pitch = pitch;
+        };
+        fresh(c.legs, e.legsAnim, 0);
+        fresh(c.torso, e.torsoAnim, 0);
+        c.turnedAt = t;
+    }
+    c.posed = true;
+    c.posedAt = t;
+    head = {frozen ? 0 : c.angles.x, angle16(c.angles.y), 0};
+    const bool still = (e.legsAnim & 127) == ANIM_IDLE && (e.torsoAnim & 127) == ANIM_STAND;
+    const float turn = offset[e.eFlags & i32(EF_DEAD) ? 0 : std::clamp(int(e.angles2.y), 0, 7)];
+    const float pace = frozen ? 0.0f : e.powerups & (1 << 6) ? 1.5f : 1.0f;   // haste
+    auto step = [&](Lerp& l, Lerp& u, double at, float ms) {   // l the legs, u the upper body
+        if (!still) u.yawing = u.pitching = l.yawing = true;
+        swing(head.y + 0.25f * turn, 25, 90, 0.3f, ms, u.yaw, u.yawing);
+        swing(head.y + turn, 40, 90, 0.3f, ms, l.yaw, l.yawing);
+        if (!frozen) swing((head.x > 180 ? head.x - 360 : head.x) * 0.75f, 15, 30, 0.1f, ms, u.pitch, u.pitching);
+        runAnim(m, l, l.yawing && (e.legsAnim & 127) == ANIM_IDLE ? int(ANIM_TURN) : e.legsAnim, at, pace);
+        runAnim(m, u, e.torsoAnim, at, pace);
+    };
+    // The original turns once a frame and rounds every time, so its result depends on its frame rate, which ends at
+    // 250. The same 4 ms steps are taken here; what lies between two of them is only shown and never kept.
+    constexpr double kTurnStep = 4;
+    for (int n = 0; t - c.turnedAt >= kTurnStep && n < 256; n++) {
+        c.turnedAt += kTurnStep;
+        step(c.legs, c.torso, c.turnedAt, float(kTurnStep));
+    }
+    if (t - c.turnedAt >= kTurnStep) c.turnedAt = t;
+    low = c.legs;
+    up = c.torso;
+    if (t > c.turnedAt) step(low, up, t, float(t - c.turnedAt));
+    torso = {0, up.yaw, 0};
+    legs = {0, low.yaw, 0};
+    if (!frozen) {
+        torso.x = m.fixedTorso ? 0 : up.pitch;
+        const Vec3 v = self || previewing_ ? c.vel : e.pos.trDelta;   // leans into the direction it runs
+        const Axis ax = anglesToAxis(legs);
+        legs.z -= 0.05f * dot(v, ax.l);
+        legs.x += 0.05f * dot(v, ax.f);
+    }
+    if (m.fixedLegs) legs = {0, torso.y, 0};
+    if (const double p = t - c.painTime; p >= 0 && p < 200) torso.z += (c.painSide ? 20 : -20) * float(1 - p / 200);
+    auto minus = [](Vec3 a, Vec3 b) { return Vec3{angleGap(a.x, b.x), angleGap(a.y, b.y), angleGap(a.z, b.z)}; };
+    head = minus(head, torso);
+    torso = minus(torso, legs);
+}
+
+ClientGame::Pose ClientGame::posePlayer(const EntityState& e, Vec3 angles, double t, bool hurt,
+    std::vector<std::array<int, 5>>* anims) {
+    static CEnt c;
+    PlayerModel& m = playerModel("keel", "", "default");
+    if (anims) {
+        c = {};
+        for (auto& a : m.anims) anims->push_back({a.first, a.num, a.loop, a.ms, a.reversed});
+    }
+    c.cur = e;
+    c.angles = angles;
+    if (hurt) { c.painTime = t; c.painSide = !c.painSide; }
+    Pose p;
+    Lerp low, up;
+    poseAngles(c, m, t, false, p.legs, p.torso, p.head, low, up);
+    p.legsFrame = low.frame;
+    p.legsOld = low.old;
+    p.torsoFrame = up.frame;
+    p.legsBack = low.back;
+    return p;
 }
 
 // Picks the model a player is drawn with, after the viewer's forced-model settings.
 ClientGame::PlayerModel& ClientGame::modelFor(int cl, bool self, std::string* skinOut) {
     const Client& ci = clients_[size_t(cl)];
     const bool en = isEnemy(cl);
+    const Cvar *force = con_.find(en ? "cg_forceEnemyModel" : "cg_forceTeamModel"),
+        *forceSkin = con_.find(en ? "cg_forceEnemySkin" : "cg_forceTeamSkin");
+    Worn& w = worn_[size_t(cl)];
+    if (w.m && w.en == en && w.self == self && w.team == ci.team && w.edits == force->edits + forceSkin->edits
+        && w.model == ci.model && w.head == ci.head) {
+        if (skinOut) *skinOut = w.skin;
+        return *w.m;
+    }
     std::string model = ci.model.empty() ? "sarge" : ci.model, head = ci.head, skin = "default";
     auto split = [&](std::string& m) {
         size_t s = m.find('/');
@@ -1400,8 +1526,7 @@ ClientGame::PlayerModel& ClientGame::modelFor(int cl, bool self, std::string* sk
     };
     split(head);
     split(model);
-    std::string fm = lower(con_.find(en ? "cg_forceEnemyModel" : "cg_forceTeamModel")->value),
-        fs = lower(con_.find(en ? "cg_forceEnemySkin" : "cg_forceTeamSkin")->value);
+    std::string fm = lower(force->value), fs = lower(forceSkin->value);
     if (!self && !fm.empty()) {
         size_t s = fm.find('/');
         skin = s != fm.npos ? fm.substr(s + 1) : "default";
@@ -1410,8 +1535,10 @@ ClientGame::PlayerModel& ClientGame::modelFor(int cl, bool self, std::string* sk
     if (!self && !fs.empty()) skin = fs;
     if (skin == "default") skin = ci.team == TEAM_RED ? "red" : ci.team == TEAM_BLUE ? "blue" : skin;
     if (skinOut) *skinOut = skin;
-    PlayerModel& m = playerModel(model, head, skin);
-    return m.ok ? m : playerModel("sarge", "", "default");
+    PlayerModel& found = playerModel(model, head, skin);
+    PlayerModel& m = found.ok ? found : playerModel("sarge", "", "default");
+    w = {&m, ci.model, ci.head, skin, ci.team, force->edits + forceSkin->edits, en, self};
+    return m;
 }
 
 void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
@@ -1422,51 +1549,14 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     std::string skin;
     PlayerModel* pm = &modelFor(cl, self, &skin);
     if (!pm->ok) return;
-    runAnim(*pm, c.legs, e.legsAnim, t, true);
-    runAnim(*pm, c.torso, e.torsoAnim, t, false);
-    // Run cycles advance with the distance really covered, so feet grip the floor and slow down through a reversal.
-    if (int la0 = e.legsAnim & 127; la0 == ANIM_RUN || la0 == ANIM_BACK || la0 == ANIM_WALK || la0 == ANIM_WALKCR) {
-        const Anim& an = pm->anims[size_t(la0)];
-        float sp = std::hypot(c.vel.x, c.vel.y), full = la0 == ANIM_WALKCR ? 80.0f : la0 == ANIM_WALK ? 160.0f : 320.0f,
-            step = float(std::clamp(t - c.posedAt, 0.0, 100.0)) / an.ms * std::clamp(sp / full, 0.15f, 2.0f);
-        c.stride = std::fmod(c.stride + step, float(an.num));
-        int f0 = int(c.stride);
-        c.legs.old = an.first + f0;
-        c.legs.frame = an.first + (f0 + 1) % an.num;
-        c.legs.back = 1 - (c.stride - float(f0));
-    }
-    // Pose: legs point where the player is pressing, torso and head where they aim. The original eases into this over
-    // 125-200 ms, which hides a reversal for a while. Half of that still reads as one smooth turn and shows it much
-    // sooner.
-    static const float mv[8] = {0, 22, 45, -22, 0, 22, -45, -22};
-    Vec3 ha = c.angles;
-    const int dir = dead ? 0 : std::clamp(int(e.angles2.y), 0, 7);
-    const float hp = ha.x > 180 ? (ha.x - 360) * 0.75f : ha.x * 0.75f,
-        dt = float(std::clamp(t - c.posedAt, 0.0, 200.0)),
-        k = c.posed && t >= c.posedAt ? 1 - std::exp(-dt / std::max(con_.find("cg_strafeResponse")->f, 1.0f)) : 1;
-    c.posed = true;
-    c.posedAt = t;
-    c.legYaw += angleNormalize180(ha.y + mv[dir] - c.legYaw) * k;
-    c.torYaw += angleNormalize180(ha.y + 0.25f * mv[dir] - c.torYaw) * k;
-    c.torPitch += (hp - c.torPitch) * k;
-    c.legs.yaw = c.legYaw;
-    c.torso.yaw = c.torYaw;
-    c.torso.pitch = c.torPitch;
-    Vec3 lg{0, c.legs.yaw, 0}, tr{c.torso.pitch, c.torso.yaw, 0};
-    if (dead) {
-        lg.y = ha.y;
-        tr = {0, ha.y, 0};
-        ha = {0, ha.y, 0};
-    }
-    Vec3 hr{ha.x - tr.x, ha.y - tr.y, 0};
-    tr.y -= lg.y;
+    Vec3 lg, tr, hr;
+    Lerp low, up;
+    poseAngles(c, *pm, t, self, lg, tr, hr, low, up);
     Axis la3 = anglesToAxis(lg), ta3 = anglesToAxis(tr), ha3 = anglesToAxis(hr);
     const int style = self ? 0 : std::clamp(con_.find(en ? "cg_enemyStyle" : "cg_teamStyle")->i, 0, 6);
     const bool bright = skin.starts_with("bright") || skin == "sport" || skin == "color";
     auto colr = [&](const char* part) {
-        Color k =
-            unpackColor(parseColor(con_.find(std::string("cg_") + (en ? "enemy" : "team") + part + "Color")->value,
-            0xffffffff));
+        Color k = unpackColor(parseColor(con_.find(part)->value, 0xffffffff));
         if ((!bright && !style) || self) k = {};
         if (dead && con_.find("cg_deadBodyDarken")->i) k = mulc(k, 0.35f);
         return k;
@@ -1498,12 +1588,12 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     legs.skin = pm->skinL;
     legs.origin = c.origin;
     legs.axis = la3;
-    legs.frame = c.legs.frame;
-    legs.oldframe = c.legs.old;
-    legs.backlerp = c.legs.back;
+    legs.frame = low.frame;
+    legs.oldframe = low.old;
+    legs.backlerp = low.back;
     legs.lightOrigin = c.origin;
     legs.hasLightOrigin = true;
-    legs.color = colr("Lower");
+    legs.color = colr(en ? "cg_enemyLowerColor" : "cg_teamLowerColor");
     legs.flags = RF_MINLIGHT;
     legs.scale = modelScale_;
     if (legs.scale != 1) legs.origin.z += (legs.scale - 1) * 24;
@@ -1518,10 +1608,10 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     RefEntity tor = legs;
     tor.model = pm->torso;
     tor.skin = pm->skinU;
-    tor.frame = c.torso.frame;
-    tor.oldframe = c.torso.old;
-    tor.backlerp = c.torso.back;
-    tor.color = colr("Upper");
+    tor.frame = up.frame;
+    tor.oldframe = up.old;
+    tor.backlerp = up.back;
+    tor.color = colr(en ? "cg_enemyUpperColor" : "cg_teamUpperColor");
     if (!attach(tor, legs, "tag_torso", ta3)) return;
     r_.addEntity(tor);
     RefEntity hd = legs;
@@ -1529,7 +1619,7 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     hd.skin = pm->skinH;
     hd.frame = hd.oldframe = 0;
     hd.backlerp = 0;
-    hd.color = colr("Head");
+    hd.color = colr(en ? "cg_enemyHeadColor" : "cg_teamHeadColor");
     if (attach(hd, tor, "tag_head", ha3)) r_.addEntity(hd);
     if (e.powerups & (1 << 4)) {
         static const int q = r_.registerMaterial("powerups/quad", Surface::Model);
@@ -1639,6 +1729,13 @@ void ClientGame::lightning(int cl, Vec3 mz, Vec3 dir, double t) {
     const bool mine = previewing_ ? cl == -1 : cl == psClient_;
     Vec3 eye = mz;
     if (mine) eye = view_.origin;
+    if (!previewing_)
+        audio_.loop(sound("sound/weapons/lightning/lg_hum"), mz, cl, con_.find("s_beamHum")->f,
+            cl == psClient_ ? SND_WEAPONS : SND_ENEMY_WEAPONS);
+    int st = con_.find("cg_beam")->i;
+    if (const int o = mine ? -1 : con_.find("cg_enemyBeam")->i; o >= 0) st = o;
+    const bool impact = con_.find("cg_lightningImpact")->i;
+    if (st == 7 && !impact) return;   // nothing of it is shown
     Trace tr;
     map_.trace(tr, eye, eye + dir * 768, {}, {}, MASK_SHOT);
     Vec3 end = tr.endpos;
@@ -1652,13 +1749,11 @@ void ClientGame::lightning(int cl, Vec3 mz, Vec3 dir, double t) {
         for (auto& e : cur_->entities)
             if (e.eType == ET_PLAYER && e.number != cl && !(e.eFlags & i32(EF_DEAD)))
                 body(ents_[size_t(e.number)].origin, e.solid);
-    int st = con_.find("cg_beam")->i;
     float width = con_.find("cg_beamWidth")->f;
     Color bc = col("cg_beamColor");
     if (!mine) {
         width = con_.find("cg_enemyBeamWidth")->f;
         bc = col("cg_enemyBeamColor");
-        if (const int o = con_.find("cg_enemyBeam")->i; o >= 0) st = o;
     }
     if (mine && con_.find("cg_beamHit")->i
         && (previewing_ ? tr.fraction < 1 && std::fmod(t, 900.0) < 450 : t - hitTime_ >= 0 && t - hitTime_ < 90))
@@ -1670,16 +1765,11 @@ void ClientGame::lightning(int cl, Vec3 mz, Vec3 dir, double t) {
         beamPoly(matBolt_, mz, end, width, mulc(bc, bc.a / 255.0f), 45);
     else
         lineBeam(mz, end, width, bc);
-    const bool impact = con_.find("cg_lightningImpact")->i;
     if (impact && con_.find("cg_weaponLight")->i) r_.addLight(mz, 160, {0.35f, 0.45f, 0.9f});
     if (tr.fraction < 1 && impact) {
         sprite(matFlare_, end - dir * 4, 14 + 5 * frnd(), {150, 180, 255, 255}, frnd() * 360);
         r_.addLight(end, 80, {0.12f, 0.16f, 0.4f});
     }
-    if (!previewing_)
-        audio_.loop(sound("sound/weapons/lightning/lg_hum"), mz, cl, con_.find("s_beamHum")->f,
-            cl == psClient_ ? SND_WEAPONS : SND_ENEMY_WEAPONS);
-    (void)t;
 }
 
 void ClientGame::addItem(CEnt& c, double t) {
@@ -1916,18 +2006,23 @@ void ClientGame::viewWeapon(double t) {
     int w = pred_.weapon;
     RefEntity h;
     h.model = handModels_[w];
-    h.axis = view_.axis;
-    const float sway = con_.find("cg_gunBob")->f;
-    float bob = std::sin(float(t * 0.0012)) * 0.1f * sway,
-        spd = std::sqrt(pred_.velocity.x * pred_.velocity.x + pred_.velocity.y * pred_.velocity.y);
-    if (pred_.groundEntityNum != kEntNone) bob += std::sin(float(t * 0.011)) * std::min(spd / 320, 1.5f) * 0.25f * sway;
-    h.origin = view_.origin + view_.axis.f * (0.0f) + view_.axis.u * (bob - (zoom > 90 ? (zoom - 90) * 0.2f : 0));
+    Vec3 ang = viewAngles_;
+    h.origin = view_.origin;
+    if (const float sway = con_.find("cg_drawGun")->i == 2 ? 0 : con_.find("cg_gunBob")->f; sway > 0) {
+        const float side = bobOdd_ ? -speed_ : speed_, drift = (speed_ + 40) * std::sin(float(t * 0.001)) * 0.01f;
+        ang.x += sway * (speed_ * bobSin_ * 0.005f + drift);
+        ang.y += sway * (side * bobSin_ * 0.01f + drift);
+        ang.z += sway * (side * bobSin_ * 0.005f + drift);
+        h.origin.z += sway * land_ * 0.25f;
+    }
+    h.axis = anglesToAxis(ang);
+    if (const float fov = con_.find("cg_fov")->f; fov > 90) h.origin += h.axis.u * ((fov - 90) * -0.2f);
     int f = 0;
     int a = pred_.torsoAnim & 127;
     if (a == ANIM_DROP || a == ANIM_RAISE || a == ANIM_ATTACK || a == ANIM_ATTACK2) {
         PlayerModel& pm = playerModel("sarge", "", "default");
         if (pm.ok) {
-            runAnim(pm, self_.torso, pred_.torsoAnim, t, false);
+            runAnim(pm, self_.torso, pred_.torsoAnim, t, 1);
             int fr = self_.torso.frame;
             auto& D = pm.anims[ANIM_DROP];
             auto& T = pm.anims[ANIM_ATTACK];
@@ -2017,6 +2112,45 @@ void ClientGame::addEntities(double t) {
     }
 }
 
+// Where the eyes are and how the head moves, after the original (cgamex86.dll, 0x1004d160). None of it changes where shots
+// go: those start at the real eye and follow the mouse.
+void ClientGame::offsetView(Vec3& org, Vec3& ang, double t) {
+    const auto& p = pred_;
+    if (const int h = p.viewheight; h != duckTo_) {
+        duckChange_ = std::abs(h - duckTo_) < 20 ? float(h - duckTo_) : 0;   // not when you respawn
+        duckTo_ = h;
+        duckAt_ = t;
+    }
+    speed_ = std::hypot(p.velocity.x, p.velocity.y);
+    bobOdd_ = p.bobCycle & 128;
+    bobSin_ = std::fabs(std::sin(float(p.bobCycle & 127) / 127 * kPi));
+    const double down = t - landAt_;   // a landing: down for 150 ms, up again for 300
+    land_ = down < 0 || down >= 450 ? 0 : landChange_ * float(down < 150 ? down / 150 : (450 - down) / 300);
+    org.z += float(p.viewheight);
+    if (p.stats[STAT_HEALTH] <= 0 && p.pm_type != PM_SPECTATOR) {
+        ang = {-15, cur_->ps.viewangles.y, 40};
+        return;
+    }
+    if (const double k = t - kickAt_; k >= 0 && k < 500) {
+        const float r = float(k < 100 ? k / 100 : 1 - (k - 100) / 400) * con_.find("cg_kickScale")->f;
+        ang.x += r * kickPitch_;
+        ang.z += r * kickRoll_;
+    }
+    if (const float bob = con_.find("cg_bob")->f; bob != 0) {
+        const Axis a = anglesToAxis(p.viewangles);
+        ang.x += dot(p.velocity, a.f) * 0.002f;
+        ang.z -= dot(p.velocity, a.l) * 0.005f;
+        const float d = bobSin_ * bob * std::max(speed_, 200.0f) * (p.pm_flags & PMF_DUCKED ? 2 : 1);
+        ang.x += d * 0.002f;
+        ang.z += d * (bobOdd_ ? -0.002f : 0.002f);
+        org.z += std::min(d * 0.005f, 5.0f);
+    }
+    auto fall = [&](double since, float by) { return since >= 0 && since < 100 ? by * float(1 - since / 100) : 0; };
+    org.z -= fall(t - duckAt_, duckChange_) + fall(t - stepTime_, stepAmount_);
+    if (baseTime_ >= 0) org.z -= liveStep_;
+    org.z += land_;
+}
+
 // ---- frame -----------------------------------------------------------------------------------------------------
 void ClientGame::render(double t, double ms) {
     previewing_ = false;
@@ -2055,24 +2189,21 @@ void ClientGame::render(double t, double ms) {
     const WeaponTune wt = tune();
     float want = std::clamp(zooming ? wt.zoomFov > 0 ? wt.zoomFov : con_.find("cg_zoomfov")->f : wt.fov > 0 ? wt.fov
         : con_.find("cg_fov")->f, 10.0f, 150.0f);
-    if (zoom <= 0 || !con_.find("cg_zoomScaling")->i)
-        zoom = want;
-    else
-        zoom += (want - zoom) * float(std::min(ms / 40, 1.0));
+    if (zooming != zoomed_) { zoomed_ = zooming; zoomAt_ = t; zoomFrom_ = zoom; }
+    const float zoomed = float(t - zoomAt_) / 150;
+    zoom = zoom <= 0 || zoomed < 0 || zoomed >= 1 || !con_.find("cg_zoomScaling")->i ? want : lerp(zoomFrom_, want, zoomed);
     // cg_fov is defined for 4:3; widescreen shows more to the sides instead of cropping top and bottom.
     float tanV = std::tan(deg2rad(zoom) / 2) * 0.75f, asp = float(r_.width()) / float(r_.height());
     if (const int as = con_.find("r_aspect")->i; as > 0) asp = as == 1 ? 4.0f / 3 : as == 2 ? 1.25f : 1.6f;
     view_.fovY = 2 * rad2deg(std::atan(tanV));
     view_.fovX = 2 * rad2deg(std::atan(tanV * asp));
-    Vec3 org = pred_.origin;
-    org.z += viewHeight_;
-    float st = 1 - float((t - stepTime_) / 120);
-    if (st > 0 && st <= 1) org.z -= stepAmount_ * st;
-    if (baseTime_ >= 0) org.z -= liveStep_;
-    if (pred_.stats[STAT_HEALTH] <= 0 && pred_.pm_type != PM_SPECTATOR) org.z = pred_.origin.z - 8;
-    Vec3 ang = pred_.viewangles;
+    Vec3 org = pred_.origin, ang = pred_.viewangles;
+    offsetView(org, ang, t);
+    aimEye_ = pred_.origin + Vec3{0, 0, float(pred_.viewheight)};
+    aimDir_ = anglesToAxis(pred_.viewangles).f;
     view_.origin = org;
     view_.axis = anglesToAxis(ang);
+    viewAngles_ = ang;
     view_.timeMs = t;
     view_.areamask = cur_->areamask;
     self_.cur.weapon = pred_.weapon;
@@ -2114,6 +2245,20 @@ void ClientGame::trackFight(const Snapshot& s, bool same) {
     k.taken = p.damageEvent != damageTick_ ? std::max(totalHp_ - hp, 0) : 0;
     k.attacker = p.persistant[PERS_ATTACKER];
     if (k.attacker < 0 || k.attacker > 63 || k.attacker == p.clientNum) k.attacker = -1;
+    if (p.damageEvent != damageTick_ && p.damageCount) {   // how a hit throws the view
+        const float hp0 = float(p.stats[STAT_HEALTH]),
+            kick = std::clamp(float(p.damageCount) * (hp0 < 40 ? 1 : 40 / hp0), 5.0f, 10.0f);
+        kickPitch_ = -kick;
+        kickRoll_ = 0;
+        kickAt_ = s.serverTime;
+        if (p.damageYaw != 255 || p.damagePitch != 255) {
+            Vec3 from;
+            angleVectors({float(p.damagePitch) / 255 * 360, float(p.damageYaw) / 255 * 360, 0}, &from, nullptr, nullptr);
+            const Axis a = anglesToAxis(p.viewangles);
+            kickRoll_ = -kick * dot(from, a.l);
+            kickPitch_ = kick * dot(from, a.f);
+        }
+    }
     if (k.taken) {
         hurtAt_ = s.serverTime;
         if (p.damageYaw != 255 || p.damagePitch != 255) {

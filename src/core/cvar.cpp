@@ -6,6 +6,7 @@ static void assign(Cvar& c, const std::string& v) {
     c.f = float(atof(v.c_str()));
     c.i = v.starts_with("0x") ? int(strtoul(v.c_str(), nullptr, 16)) : atoi(v.c_str());
     c.changed = true;
+    c.edits++;
 }
 
 Cvar* Console::cvar(const std::string& n, const std::string& def, const std::string& help, bool archive) {
@@ -27,6 +28,20 @@ static u32 nameHash(std::string_view n) {
     u32 h = 2166136261u;
     for (char c : n) h = (h ^ small(c)) * 16777619u;
     return h;
+}
+
+Cvar* Console::remember(const char* n, size_t at) const {
+    Cvar* v = find(std::string_view(n));
+    if (!v) return v;
+    std::lock_guard l(nearM_);
+    for (size_t i = at, k = 0; k < 32; i = (i + 1) & 4095, k++) {
+        if (near_[i].name == n) break;
+        if (near_[i].name) continue;
+        near_[i].var = v;
+        near_[i].name.store(n, std::memory_order_release);
+        break;
+    }
+    return v;
 }
 
 Cvar* Console::find(std::string_view n) const {   // called a few hundred times per frame
@@ -238,9 +253,17 @@ std::string Console::helpFor(const std::string& n) const {
 
 u32 parseColor(const std::string& s, u32 def) {
     if (s.size() < 8) return def;
-    const char* p = s.c_str();
-    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
-    char* e = nullptr;
-    u32 v = u32(strtoul(p, &e, 16));
-    return e - p == 8 ? v : e - p == 6 ? v << 8 | 255 : def;
+    const size_t from = s[0] == '0' && (s[1] == 'x' || s[1] == 'X') ? 2 : 0;
+    u32 v = 0;
+    size_t n = 0;
+    for (size_t i = from; i < s.size() && n < 9; i++, n++) {
+        const char k = s[i];
+        if (k >= '0' && k <= '9')
+            v = v << 4 | u32(k - '0');
+        else if ((k | 32) >= 'a' && (k | 32) <= 'f')
+            v = v << 4 | u32((k | 32) - 'a' + 10);
+        else
+            break;
+    }
+    return n == 8 ? v : n == 6 ? v << 8 | 255 : def;
 }

@@ -86,6 +86,13 @@ public:
     const View& view() const { return view_; }   // what was actually drawn last
     // The room behind the main menu: the last map played, optionally with an enemy strafing at a chosen spot of the
     // screen (0-1).
+    struct Pose {
+        Vec3 legs, torso, head;
+        int legsFrame = 0, legsOld = 0, torsoFrame = 0;
+        float legsBack = 0;
+    };
+    // one step of a player's animation without drawing it, for the tests; numbers of the model's own animations in anims
+    Pose posePlayer(const EntityState& e, Vec3 angles, double t, bool hurt, std::vector<std::array<int, 5>>* anims);
     enum class Preview { None, Beam, Enemy, Fight };   // Fight: both sides fire
     // gameTime: during a match, shown instead of it while the menu has a preview
     void renderBackdrop(double ms, Preview p, float sx, float sy, double gameTime = -1);
@@ -138,9 +145,8 @@ private:
         bool yawing = false, pitching = false;
     };
     struct CEnt {
-        float legYaw = 0, torYaw = 0, torPitch = 0, stride = 0;
-        bool posed = false;
-        double posedAt = 0;
+        bool posed = false, painSide = false;
+        double posedAt = 0, turnedAt = 0;
         Vec3 vel;
         EntityState cur{}, next{};
         bool valid = false, hasNext = false;
@@ -151,17 +157,18 @@ private:
         float befGap = 0;
         double drawnAt = -1e9, driftAt = -1e9, drawnFor = 0;
         bool ran = false;
-        Lerp legs, torso;
+        Lerp legs, torso;   // as of the last step; what is drawn lies a little further
         double trail = 0, fireTime = -1e9, painTime = -1e9, spawn = 0, lastSeen = -1e9;
         int teleBit = 0;
         float nudge = 0;   // projectiles: ms drawn ahead, shrinking from nudgeAt on when it is the player's own
         double nudgeAt = -1;
     };
-    struct Anim { int first = 0, num = 1, loop = 0; float ms = 50; };
+    struct Anim { int first = 0, num = 1, loop = 0, ms = 50; bool reversed = false; };
     struct PlayerModel {
         bool ok = false, tried = false;
         int legs = -1, torso = -1, head = -1, skinL = -1, skinU = -1, skinH = -1;
-        std::array<Anim, 25> anims;
+        std::array<Anim, 34> anims;
+        bool fixedLegs = false, fixedTorso = false;
     };
     struct Client {
         bool valid = false;
@@ -220,7 +227,9 @@ private:
     void addMissile(CEnt& c, double t);
     void addMover(CEnt& c, double t);
     PlayerModel& modelFor(int client, bool self, std::string* skin = nullptr);
-    void runAnim(const PlayerModel& m, Lerp& l, int anim, double t, bool legs);
+    void runAnim(const PlayerModel& m, Lerp& l, int anim, double t, float speed);
+    void poseAngles(CEnt& c, const PlayerModel& m, double t, bool self, Vec3& legs, Vec3& torso, Vec3& head, Lerp& low,
+        Lerp& up);
     PlayerModel& playerModel(const std::string& model, const std::string& head, const std::string& skin);
     void addFx(double t);
     void explode(int weapon, Vec3 p, Vec3 n, double t);
@@ -328,8 +337,14 @@ private:
     double lastFireSound_ = -1e9;
     float modelScale_ = 1.1f;
     int reload_[16] = {};
-    float stepAmount_ = 0, liveStep_ = 0, viewHeight_ = 26, viewHeightFrom_ = 26;
-    double duckTime_ = 0;
+    float stepAmount_ = 0, liveStep_ = 0;
+    // how the view moves by itself
+    void offsetView(Vec3& org, Vec3& ang, double t);
+    int duckTo_ = 26;
+    float duckChange_ = 0, landChange_ = 0, land_ = 0, kickPitch_ = 0, kickRoll_ = 0, speed_ = 0, bobSin_ = 0, zoomFrom_ = 0;
+    double duckAt_ = -1e9, landAt_ = -1e9, kickAt_ = -1e9, zoomAt_ = -1e9;
+    bool bobOdd_ = false, zoomed_ = false;
+    Vec3 viewAngles_, aimEye_, aimDir_{1, 0, 0};   // the last two: where shots really start and go
     std::vector<const EntityState*> solids_;
     View view_;
     double now_ = 0;
@@ -350,6 +365,14 @@ private:
     float hudScale_ = 1;
     std::vector<float> speeds_;
     std::unordered_map<std::string, PlayerModel> models_;
+    struct Worn {   // what modelFor found last time, and for whom
+        PlayerModel* m = nullptr;
+        std::string model, head, skin;
+        int team = 0;
+        u32 edits = 0;
+        bool en = false, self = false;
+    };
+    std::array<Worn, 64> worn_;
     u32 rng_ = 1;
     int itemModels_[64][2], itemIcons_[64], weaponModels_[WP_COUNT], flashModels_[WP_COUNT], handModels_[WP_COUNT],
         weaponIcons_[WP_COUNT];

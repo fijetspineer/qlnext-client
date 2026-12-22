@@ -54,6 +54,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
                 130, 1, "%.0f"),
             C("Picture shape", "Stretching a narrower picture over the screen makes everyone look wider.", "r_aspect",
                 {{"Normal", "0"}, {"4:3", "1"}, {"5:4", "2"}, {"16:10", "3"}}),
+            N("View bob", "How much the view moves with your steps. Quake Live has 0.25.", "cg_bob", 0, 1, 0.05f, "%.2f"),
             N("View kick when hit", "0 keeps your aim perfectly still.", "cg_kickScale", 0, 1, 0.05f, "%.2f")
         },
         { C("Screen", "Alt+Enter or F11 switches at any time. Fullscreen has no extra delay.", "r_fullscreen",
@@ -153,9 +154,6 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             C("Weapon in their hands", "", "cg_enemyGun", inHand),
             N("Blink when hit", "The enemy lights up for a moment on each of your hits.", "cg_enemyHitFlash", 0, 1,
                 0.05f, "%.2f"),
-            C("Turning",
-                "How fast legs and body follow when an enemy reverses. Balanced takes half as long as the original.",
-                "cg_strafeResponse", {{"Instant", "12"}, {"Balanced", "50"}, {"Original", "110"}}),
             T("Light around firing players", "Guns light up the walls and floor while they fire.", "cg_weaponLight"),
             T("Name under the crosshair", "", "cg_enemyCrosshairNames"),
             T("Show hitboxes",
@@ -189,7 +187,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
         { C("Crosshair", "Your own is drawn from the parts below. The game has 29 pictures.", "cg_crosshairType",
             {{"Your own", "1"}, {"The game's", "0"}}),
             N("Picture number", "", "cg_drawCrosshair", 0, 29, 1, "%.0f", "!cg_crosshairType"),
-            N("Size", "", "cg_crosshairSize", 4, 100, 1, "%.0f", "!cg_crosshairType"),
+            N("Size", "The same as in Quake Live.", "cg_crosshairSize", 4, 100, 1, "%.0f", "!cg_crosshairType"),
             N("Line length", "", "cg_chLength", 0, 60, 1, "%.0f", "cg_crosshairType"),
             N("Gap", "A wider gap hides less of the target.", "cg_chGap", 0, 40, 1, "%.0f", "cg_crosshairType"),
             N("Thickness", "", "cg_chThickness", 1, 12, 1, "%.0f", "cg_crosshairType"),
@@ -780,27 +778,39 @@ float Menu::weaponTop(Rect q, float y) {
 }
 
 // ---- crosshair ---------------------------------------------------------------------------------------------------
-float Menu::crosshairTop(Rect q, float y) {   // designs to start from
+float Menu::crosshairTop(Rect q, float y) {   // shapes to start from; your colours stay
     const float w = q.w / float(kCrosshairs.size());
-    const std::string now = crosshairCode(crosshairFromSettings(*sh.con));
+    const Crosshair mine = crosshairFromSettings(*sh.con);
+    const std::string now = crosshairCode(mine);
     for (size_t i = 0; i < kCrosshairs.size(); i++) {
         const Rect b{q.x + float(i) * w, y, w, 56};
-        const bool on = now == crosshairCode(kCrosshairs[i].second);
+        Crosshair c = kCrosshairs[i].second;
+        c.color = mine.color;
+        c.opacity = mine.opacity;
+        c.dotColor = mine.dotColor;
+        c.dark = mine.dark;
+        const bool on = now == crosshairCode(c);
         ui.box(b, ui.hot(b) ? hover : panel, 0, on ? hi : clear, 2);
-        drawCrosshairAt(ui.r, kCrosshairs[i].second, {}, {}, (b.x + w / 2) * ui.s, (b.y + 28) * ui.s, 0.9f);
+        Crosshair show = c;   // a black one would be lost on this background
+        if (int(c.color.r) + c.color.g + c.color.b < 200) show.color = hi;
+        drawCrosshairAt(ui.r, show, {}, {}, (b.x + w / 2) * ui.s, (b.y + 28) * ui.s, 0.9f);
         if (ui.hot(b)) ui.tooltip(kCrosshairs[i].first);
-        if (ui.clicked(b)) { crosshairToSettings(*sh.con, kCrosshairs[i].second); sh.apply(); }
+        if (ui.clicked(b)) { crosshairToSettings(*sh.con, c); sh.apply(); }
     }
     return 68;
 }
 
 void Menu::crosshairPane(Rect o) {
-    // A short fight over and over: on target, slipping off, a kill. Drawn over the real game picture.
     const Crosshair now = crosshairFromSettings(*sh.con);
+    // At rest as long as you change its shape. On a setting about hits it shows a short fight over and over: on target,
+    // slipping off, a kill.
+    bool hits = false;
+    if (focus_)
+        for (auto n : {"Hit", "hitMarker", "Kill", "Pulse"}) hits |= focus_->var.find(n) != std::string::npos;
     const double t = nsToMs(nowNs()), ph = std::fmod(t, 4300.0), t0 = t - ph;
     CrosshairState s;
     s.t = t;
-    s.live = true;
+    s.live = hits;
     if (ph < 1900) {
         int k = int(ph / 50);
         s.streak = 1 + k % 23;
@@ -813,10 +823,11 @@ void Menu::crosshairPane(Rect o) {
     }
     s.damage = ph > 2850 ? 80 : 6;
     drawCrosshairAt(ui.r, now, reactionFromSettings(*sh.con), s, (o.x + o.w / 2) * ui.s, (o.y + o.h * 0.5f) * ui.s,
-        zoomCross_ ? 3.0f : 1.0f);
+        zoomCross_ ? 4.0f : 1.0f);
     const Rect strip{o.x, o.y + o.h - 52, o.w, 52};
     ui.box(strip, bg);
-    if (const int c = ui.choice(o.x + 20, strip.y + 10, {"Real size", "3x"}, zoomCross_); c >= 0) zoomCross_ = c;
+    if (const int c = ui.choice(o.x + 20, strip.y + 10, {"Real size", "4x"}, zoomCross_); c >= 0) zoomCross_ = c;
+    ui.text(Font::Body, 17, o.x + 180, strip.y + 17, hits ? "While you hit" : "At rest", mute);
     float x = ui.W - 48;
     const std::string code = crosshairCode(now);
     if (ui.link(x, strip.y + 16, "Copy code", true)) { sh.copy(code); ui.toast("Crosshair code copied"); }

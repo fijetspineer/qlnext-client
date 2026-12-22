@@ -29,6 +29,7 @@ int main(int argc, char** argv) {
     Console con;
     Audio au;
     std::string prefix = argv[2];
+    std::vector<std::pair<std::string, std::string>> over;
     std::vector<std::string> times;
     {
         std::string s = argv[3];
@@ -79,6 +80,7 @@ int main(int argc, char** argv) {
             r.set.bloom = atoi(v.c_str());
         else {
             con.set(k, v);
+            over.push_back({k, v});
             styled |= k.starts_with("r_");
         }
     }
@@ -99,9 +101,11 @@ int main(int argc, char** argv) {
     int shot = 0;
     if (!cfg.empty()) {
         con.execFile(cfg, true);
+        for (auto& [k, v] : over) con.set(k, v);
         r.set.msaa = con.find("r_msaa") ? std::max(con.find("r_msaa")->i, 1) : 4;
         r.set.textureQuality = con.find("r_textureQuality") ? con.find("r_textureQuality")->i : 2;
         r.set.bloom = con.find("r_bloom") ? con.find("r_bloom")->i : 1;
+        applyLook(con, r.set);   // before the map loads, or its textures would come in with other settings
         r.applySettings();
         styled = true;
     }
@@ -110,7 +114,7 @@ int main(int argc, char** argv) {
     Sampler smp;
     if (!profile.empty()) smp.start();
     std::vector<double> cpu, wait, game, late;
-    std::vector<float> pass[8];
+    std::vector<float> pass[7];
     std::vector<float> gpu;
     i64 loops = 0;
     for (auto& ts : times) {
@@ -139,7 +143,7 @@ int main(int argc, char** argv) {
             game.push_back(r.stats.gameMs);
             late.push_back(r.stats.delayMs);
             draws += r.stats.draws;
-            for (int i = 0; i < 4; i++) pass[i].push_back(r.stats.pass[i]);
+            for (int i = 0; i < 7; i++) pass[i].push_back(r.stats.part[i]);
             gpu.push_back(float(r.stats.gpuMs));
             loops++;
             if (t > d.last) break;
@@ -169,8 +173,9 @@ int main(int argc, char** argv) {
             std::nth_element(v.begin(), v.begin() + long(v.size() / 2), v.end());
             return double(v[v.size() / 2]);
         };
-        logf("ok   %lld draws a frame; on the card: scene %.3f, effects %.3f, final picture %.3f, interface " "%.3f ms",
-            static_cast<long long>(draws / i64(cpu.size())), mf(pass[0]), mf(pass[1]), mf(pass[2]), mf(pass[3]));
+        logf("ok   %lld draws a frame; on the card: depth %.3f, map %.3f, players %.3f, silhouettes %.3f, glow %.3f, "
+            "final picture %.3f, interface %.3f ms", static_cast<long long>(draws / i64(cpu.size())), mf(pass[0]),
+            mf(pass[1]), mf(pass[2]), mf(pass[3]), mf(pass[4]), mf(pass[5]), mf(pass[6]));
         std::vector<double> c(cpu.begin() + 60, cpu.end());
         std::sort(c.begin(), c.end());
         std::sort(gpu.begin(), gpu.end());

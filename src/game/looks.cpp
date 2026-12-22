@@ -5,10 +5,10 @@ static const LookVar kVars[] = {
     {"r_fullbright", "0", "plain white walls that keep their lighting"},
     {"r_picmip", "0", "flatten textures; 10 = plain colours"},
     {"r_vertexLight", "0", "smooth per-vertex light instead of light maps"},
-    {"r_textureQuality", "2", "0 original, 1 filtered, 2 sharpened with relief"},
+    {"r_textureQuality", "1", "0 original, 1 filtered, 2 sharpened with relief"},
     {"r_mapOverBrightBits", "2", "world light strength, 0-4"},
     {"r_mapOverBrightCap", "255", "limits how bright walls get, 0-255"},
-    {"r_bloom", "1", "glow around bright things"},
+    {"r_bloom", "0", "glow around bright things"},
     {"r_bloomStrength", "0.45", "0-1.5"},
     {"r_wallColor", "0xffffffff", "wall colour"},
     {"r_wallTint", "0", "how much the wall colour replaces the texture, 0-1"},
@@ -41,7 +41,7 @@ static const LookVar kVars[] = {
 
 const std::vector<MapStyle> kMapStyles = {
     {"Original", "How Quake Live ships.", "r_textureQuality 0;r_bloom 0"},
-    {"Sharpened", "The original art with more detail and relief.", "r_textureQuality 2;r_bloom 1"},
+    {"Sharpened", "The original art with more detail and relief.", "r_textureQuality 2"},
     {"Plain", "Every texture becomes one colour. The usual competitive setup.",
         "r_picmip 10;r_vertexLight 1;r_bloom 0"},
     {"White", "White walls with soft light. Nothing competes with the enemy.",
@@ -63,8 +63,8 @@ std::vector<std::string> lookVars() {
 }
 
 Color toColor(const std::string& h, Color fb) {
-    const u32 a = parseColor(h, 0x01020304), b = parseColor(h, 0x04030201);
-    if (a != b) return fb;
+    const u32 a = parseColor(h, 0x01020304);
+    if (a == 0x01020304 && parseColor(h, 0x04030201) != a) return fb;   // not a colour
     return {u8(a >> 24), u8(a >> 16), u8(a >> 8), 255};
 }
 

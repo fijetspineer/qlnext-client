@@ -3,6 +3,8 @@
 #pragma once
 #include "render/renderer.h"
 #include <windows.h>
+#include <array>
+#include <memory>
 #include <unordered_map>
 
 class GlyphCache {
@@ -25,6 +27,31 @@ public:
     }
 
     const Glyph& get(Font f, int size, u32 cp) {
+        if (cp >= 128) return find(f, size, cp);
+        const u32 key = u32(f) << 16 | u32(size);   // plain letters: a table for every font and size in use
+        if (!page_ || page_->key != key) {
+            page_ = nullptr;
+            for (auto& p : pages_) if (p->key == key) { page_ = p.get(); break; }
+            if (!page_) {
+                pages_.push_back(std::make_unique<Page>());
+                page_ = pages_.back().get();
+                page_->key = key;
+            }
+        }
+        Page* p = page_;
+        if (!p->known[cp]) {
+            const Glyph g = find(f, size, cp);   // may start the picture over, and every table with it
+            p->g[cp] = g;
+            p->known[cp] = true;
+        }
+        return p->g[cp];
+    }
+private:
+    struct Page { u32 key = 0; std::array<Glyph, 128> g; std::array<bool, 128> known{}; };
+    std::vector<std::unique_ptr<Page>> pages_;
+    Page* page_ = nullptr;
+
+    const Glyph& find(Font f, int size, u32 cp) {
         const u64 key = u64(f) << 56 | u64(u32(size)) << 32 | cp;
         auto it = map_.find(key);
         if (it != map_.end()) return it->second;
@@ -68,13 +95,14 @@ public:
             // full: start over, the visible text refills it at once
             if (y_ + g.h + 1 > kSize) {
                 map_.clear();
+                for (auto& p : pages_) p->known.fill(false);
                 x_ = y_ = 1;
                 row_ = 0;
                 std::fill(px.begin(), px.end(), u8(0));
                 y0 = 0;
                 y1 = kSize;
                 dirty = true;
-                return get(f, size, cp);
+                return find(f, size, cp);
             }
             g.u = x_;
             g.v = y_;
@@ -93,7 +121,6 @@ public:
         }
         return map_[key] = g;
     }
-private:
     struct Face { HFONT h[3] = {}; int ascent = 0; };
 
     Face& face(Font f, int size) {

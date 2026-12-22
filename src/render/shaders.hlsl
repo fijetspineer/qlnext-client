@@ -1,6 +1,12 @@
 // All GPU programs. Compiled to bytecode at build time by tools/hlslc.cpp.
 // Colour maths runs in the same space as the original art so every blend mode looks right,
 // but in 16-bit float, so bright light rolls off smoothly instead of clipping.
+//
+// Some programs exist in several versions, compiled with these switches set to 0 or 1 (see tools/hlslc.cpp):
+//   DIRECT    the picture is finished right here, instead of in a pass of its own over the whole screen
+//   TEXTURED  a map surface that shows its texture; without it the colour comes from the settings alone
+//   LIGHTMAP  light from the map's light maps instead of from its corners
+//   RELIEF    a surface with a normal map
 
 struct Light {
     float3 pos;
@@ -29,6 +35,8 @@ cbuffer Frame : register(b0) {
     float4 fadeColor;   // what the map fades into far away, a = how much
     float4 edgeColor;   // lines on corners
     float4 edgeParm;   // width in pixels, picture size, 1 / fade distance
+    float4 finalParm;   // exposure, saturation, contrast, 1 / gamma
+    float4 finalMore;   // how much dark parts are lifted
     Light lights[16];
 };
 
@@ -74,6 +82,8 @@ cbuffer StageCb : register(b2) {
 #define F_ENTCOLOR 4096u
 #define F_VALPHA_INV 8192u
 #define F_ADDITIVE 16384u
+#define F_ADDS 32768u     // lies on the picture as light
+#define F_TINTS 65536u   // multiplies what is behind it
 
 Texture2D tex0 : register(t0);
 Texture2DArray lightmaps : register(t1);
@@ -83,6 +93,36 @@ SamplerState sWrap : register(s0);
 SamplerState sClamp : register(s1);
 SamplerState sLinClamp : register(s2);
 ByteAddressBuffer modelVerts : register(t4);
+
+// ---- from light to the colour on the screen --------------------------------------------------------------------
+static const float3 kLuma = float3(0.299, 0.587, 0.114);
+
+float3 tonemap(float3 c) {   // identity up to 0.75, then a soft shoulder: no clipped lights, no grey wash
+    float m = max(c.r, max(c.g, c.b));
+    const float k = 0.75;
+    [branch] if (m > k) c *= (k + (1 - k) * (1 - exp(-(m - k) / (1 - k) * 0.6))) / m;
+    return c;
+}
+
+float3 picture(float3 c, float2 at, float4 k, float lift) {   // k: exposure, saturation, contrast, 1 / gamma
+    c = tonemap(c * k.x);
+    [branch] if (lift > 0) c *= 1 + lift * 1.6 * exp(-6 * dot(c, kLuma));   // dark corners only
+    c = saturate(lerp(dot(c, kLuma).xxx, c, k.y));
+    c = saturate((c - 0.5) * k.z + 0.5);
+    [branch] if (k.w != 1) c = pow(c, k.w);
+    // breaks up banding in dark gradients
+    return c + (frac(52.9829189 * frac(dot(at, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+}
+
+float4 shown(float3 c, float a, float2 at) {   // what a program for the scene returns
+#if DIRECT
+    if (flags & F_ADDS)
+        c = lerp(dot(c, kLuma).xxx, c, finalParm.y) * finalParm.x * finalParm.z;
+    else if (!(flags & F_TINTS))
+        c = picture(c, at, finalParm, finalMore.x);
+#endif
+    return float4(c, a);
+}
 
 struct VsOut {
     float4 pos : SV_Position;
@@ -292,7 +332,7 @@ float4 PsStage(VsOut i) : SV_Target {
     if (objStyle > 0) {
         float3 k = entColor.rgb;
         if (objDetail > 0) k *= lerp(1, clamp(dot(t.rgb, float3(0.3, 0.59, 0.11)) * 2.4 + 0.12, 0, 1.25), objDetail);
-        return float4(lerp(modelStyle(objStyle, k, n, v), 1, objFlash), 1);
+        return shown(lerp(modelStyle(objStyle, k, n, v), 1, objFlash), 1, i.pos.xy);
     }
 
     float3 nb = n;
@@ -360,7 +400,49 @@ float4 PsStage(VsOut i) : SV_Target {
         else
             c = lerp(c, fogColor.rgb, f);
     }
-    return float4(c, a);
+    return shown(c, a, i.pos.xy);
+}
+
+// ---- the solid map ------------------------------------------------------------------------------------------------
+// Nearly every pixel on the screen is one of these, so they get programs with nothing in them that is not needed.
+// Nothing is ever cut out of them either, which lets the card drop hidden pixels before it colours them.
+[earlydepthstencil] float4 PsSolid(VsOut i) : SV_Target {
+    float3 n = normalize(i.nrm), nb = n, extra = 0;
+#if LIGHTMAP
+    float3 l = sampleLightmap(i.lm) * lightScale;
+#else
+    float3 l = i.col.rgb * lightScale;
+#endif
+    float lm = max(l.r, max(l.g, l.b));   // keep the hue when a light is capped
+    if (lm > lightCap) l *= lightCap / lm;
+    l *= lightPost;
+#if RELIEF
+    float3 m = normalTex.Sample(sWrap, i.uv).xyz, v = normalize(eye - i.wpos);
+    float2 xy = (m.xy * 2 - 1) * bumpScale;
+    nb = normalize(mul(float3(xy, sqrt(saturate(1 - dot(xy, xy)))), cotangent(n, i.wpos, i.uv)));
+    float3 L = normalize(gridDirTex.SampleLevel(sLinClamp, ((i.wpos - gridOrigin) * gridInvSize + 0.5) * gridInvDim,
+        0).xyz * 2 - 1 + n * 0.35);
+    l *= clamp(1 + 0.75 * (dot(nb, L) - dot(n, L)), 0.6, 1.4);
+    extra = pow(saturate(dot(nb, normalize(L + v))), 32) * m.z * m.z * specScale * l * 0.22;
+#endif
+#if TEXTURED
+    float3 c = styled(tex0.Sample(sWrap, i.uv).rgb * color.rgb, n) + extra;
+#else
+    float3 c = styled(color.rgb, n) + extra;
+#endif
+    for (int k = 0; k < numLights; k++) {
+        float3 d = lights[k].pos - i.wpos;
+        float q = dot(d, d) / (lights[k].radius * lights[k].radius);
+        if (q < 1) l += lights[k].color * ((1 - q) * (1 - q)) * saturate(dot(nb, normalize(d)) * 0.8 + 0.2);
+    }
+    c *= l;
+    [branch] if (patColor.a > 0) c = grid(c, i.wpos, n, length(fwidth(i.wpos)) * 0.6);
+    [branch] if (fadeColor.a > 0) c = lerp(c, fadeColor.rgb, fadeAmount(i.wpos));
+    [branch] if (fogColor.a > 0) c = lerp(c, fogColor.rgb, fogAmount(i.wpos));
+#if DIRECT
+    c = picture(c, i.pos.xy, finalParm, finalMore.x);
+#endif
+    return float4(c, 1);
 }
 
 // the visible silhouettes: enemies in red, teammates in green
@@ -416,12 +498,16 @@ float4 PsEdge(EdgeOut i) : SV_Target {
     float a = saturate(edgeParm.x * 0.5 + 0.5 - abs(i.side)) * edgeColor.a;
     a *= lerp(1, 0.3, saturate(length(i.wpos - eye) / 3500));   // many lines meet far away
     if (fadeColor.a > 0) a *= 1 - fadeAmount(i.wpos);
+#if DIRECT
+    return float4(picture(edgeColor.rgb, i.pos.xy, finalParm, finalMore.x), a);
+#else
     return float4(edgeColor.rgb, a);
+#endif
 }
 
 // ---- sky: the cloud layer is evaluated per pixel instead of on a coarse dome ------------------------------------
 float4 PsSky(VsOut i) : SV_Target {
-    if (skyFlat.a > 0) return float4(skyFlat.rgb, 1);
+    if (skyFlat.a > 0) return shown(skyFlat.rgb, 1, i.pos.xy);
     float3 d = normalize(i.wpos - eye);
     const float R = 4096;
     float h = vec0.x, t = -d.z * R + sqrt(max(d.z * d.z * R * R + 2 * R * h + h * h, 0));
@@ -432,7 +518,8 @@ float4 PsSky(VsOut i) : SV_Target {
         uv += float2(sin(((i.wpos.x + i.wpos.z) / 1024.0 + turb.y) * 6.2831853),
             sin((i.wpos.y / 1024.0 + turb.y) * 6.2831853)) * turb.x;
     uv = float2(dot(float3(uv, 1), tc0.xyz), dot(float3(uv, 1), tc1.xyz));
-    return tex0.Sample(sWrap, uv) * color;
+    float4 q = tex0.Sample(sWrap, uv) * color;
+    return shown(q.rgb, q.a, i.pos.xy);
 }
 
 // ---- polys, sprites, beams --------------------------------------------------------------------------------------
@@ -454,15 +541,16 @@ VsOut VsPoly(PolyIn i) {
 }
 
 // ---- 2D -----------------------------------------------------------------------------------------------------------
-// One vertex format draws everything: images, text, boxes, shadows, lines and rings.
+// One block for every image, letter, box, line and ring; its four corners are worked out here.
 struct UiIn {
-    float2 pos : POSITION;
-    float2 uv : TEXCOORD0;
-    float2 loc : TEXCOORD1;
+    float4 place : PLACE;   // middle and half its size, in pixels
+    float4 turn : TURN;   // direction of its long side, then 2 / screen size
+    float4 uv : UV;
+    float4 shape : SHAPE;
     float4 col : COLOR0;
     float4 col2 : COLOR1;
-    float4 shape : TEXCOORD2;
-    float2 misc : TEXCOORD3;
+    float2 misc : MISC;
+    uint id : SV_VertexID;
 };
 struct UiOut {
     float4 pos : SV_Position;
@@ -475,10 +563,14 @@ struct UiOut {
 };
 
 UiOut VsUi(UiIn i) {
+    static const float2 corner[6] = {float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1),
+        float2(-1, 1)};
     UiOut o;
-    o.pos = float4(i.pos.x * 2 - 1, 1 - i.pos.y * 2, 0, 1);
-    o.uv = i.uv;
-    o.loc = i.loc;
+    float2 k = corner[i.id], a = k * i.place.zw,
+        p = i.place.xy + float2(a.x * i.turn.x - a.y * i.turn.y, a.x * i.turn.y + a.y * i.turn.x);
+    o.pos = float4(p.x * i.turn.z - 1, 1 - p.y * i.turn.w, 0, 1);
+    o.uv = lerp(i.uv.xy, i.uv.zw, k * 0.5 + 0.5);
+    o.loc = a;
     o.col = i.col;
     o.col2 = i.col2;
     o.shape = i.shape;
@@ -528,6 +620,28 @@ struct FsOut {
     float2 uv : TEXCOORD0;
 };
 
+cbuffer Rects : register(b1) { float4 rects[8]; };   // parts of the screen, 0 to 1
+
+FsOut VsRects(uint id : SV_VertexID) {
+    static const float2 corner[6] = {float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0),
+        float2(1, 1)};
+    FsOut o;
+    float4 r = rects[id / 6];
+    o.uv = lerp(r.xy, r.zw, corner[id % 6]);
+    o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return o;
+}
+
+Texture2DMS<float2> maskMs : register(t0);
+
+float2 PsMaskResolve(FsOut i) : SV_Target {   // the average of all samples, but only where it is needed
+    uint w, h, n;
+    maskMs.GetDimensions(w, h, n);
+    float2 c = 0;
+    for (uint k = 0; k < n; k++) c += maskMs.Load(int2(i.pos.xy), k);
+    return c / n;
+}
+
 FsOut VsFull(uint id : SV_VertexID) {
     FsOut o;
     o.uv = float2((id << 1) & 2, id & 2);
@@ -546,13 +660,6 @@ cbuffer Post : register(b0) {
 
 Texture2D bloomTex : register(t1);
 
-float3 tonemap(float3 c) {   // identity up to 0.75, then a soft shoulder: no clipped lights, no grey wash
-    float m = max(c.r, max(c.g, c.b));
-    const float k = 0.75;
-    if (m > k) c *= (k + (1 - k) * (1 - exp(-(m - k) / (1 - k) * 0.6))) / m;
-    return c;
-}
-
 float4 PsPost(FsOut i) : SV_Target {
     float3 c = tex0.SampleLevel(sLinClamp, i.uv, 0).rgb;
     if (sharpen > 0) {
@@ -563,12 +670,20 @@ float4 PsPost(FsOut i) : SV_Target {
         c = max(c + (c - s * 0.25) * sharpen, 0);
     }
     if (bloomAmount > 0) c += bloomTex.SampleLevel(sLinClamp, i.uv, 0).rgb * bloomAmount;
-    c = tonemap(c * exposure);
-    if (lift > 0) c *= 1 + lift * 1.6 * exp(-6 * dot(c, float3(0.299, 0.587, 0.114)));   // dark corners only
-    c = saturate(lerp(dot(c, float3(0.299, 0.587, 0.114)).xxx, c, saturation));
-    c = pow(saturate((c - 0.5) * contrast + 0.5), gammaInv);
-    // breaks up banding in dark gradients
-    return float4(c + (frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0, 1);
+    return float4(picture(c, i.pos.xy, float4(exposure, saturation, contrast, gammaInv), lift), 1);
+}
+
+float4 PsFinish(FsOut i) : SV_Target {   // the colours are final already: only sharpened, or brought to screen size
+    float3 c = tex0.SampleLevel(sLinClamp, i.uv, 0).rgb;
+    if (sharpen > 0) {
+        // Each of these two reads four pixels at once: the middle and its neighbours on one side. Taking the middle out
+        // again leaves all four neighbours, for less than half the reads.
+        float3 s = tex0.SampleLevel(sLinClamp, i.uv - texel * 0.5, 0).rgb + tex0.SampleLevel(sLinClamp, i.uv + texel * 0.5,
+            0).rgb;
+        s = (s * 4 - c * 2) / 6;
+        c = saturate(c + (c - s) * sharpen);
+    }
+    return float4(c, 1);
 }
 
 float4 PsBright(FsOut i) : SV_Target {
@@ -590,10 +705,26 @@ float4 PsBlur(FsOut i) : SV_Target {
     return c;
 }
 
+// A soft blur in one direction. texel: one step, sharpen: how many to each side, contrast: how fast the weight falls.
+float2 PsSoften(FsOut i) : SV_Target {
+    float2 c = tex0.SampleLevel(sLinClamp, i.uv, 0).rg;
+    float sum = 1;
+    [loop] for (float k = 1; k <= sharpen; k++) {
+        float w = exp(-k * k * contrast);
+        c += (tex0.SampleLevel(sLinClamp, i.uv + texel * k, 0).rg + tex0.SampleLevel(sLinClamp, i.uv - texel * k, 0).rg)
+            * w;
+        sum += w * 2;
+    }
+    return c / sum;
+}
+
 // Glow and outline around silhouettes, laid over the picture so they show on white walls too.
 float4 PsHalo(FsOut i) : SV_Target {
-    float2 g = tex0.SampleLevel(sLinClamp, i.uv, 0).rg;
-    if (g.x + g.y < 0.002) discard;   // nobody near
+    float2 g = 0;
+    if (rimGlow[0].a + rimGlow[1].a > 0) {
+        g = tex0.SampleLevel(sLinClamp, i.uv, 0).rg;
+        if (g.x + g.y < 0.002) discard;   // nobody near
+    }
     float2 body = bloomTex.SampleLevel(sLinClamp, i.uv, 0).rg;
     float inside = saturate(body.x + body.y);
     float4 o = 0;
@@ -618,5 +749,8 @@ float4 PsHalo(FsOut i) : SV_Target {
             o = o * (1 - e) + float4(rimLine[j].rgb * e, e);
         }
     }
+#if DIRECT
+    o.rgb = lerp(dot(o.rgb, kLuma).xxx, o.rgb, saturation) * exposure * contrast;   // light on top of the picture
+#endif
     return o;
 }

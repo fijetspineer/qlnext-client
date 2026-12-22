@@ -1,5 +1,5 @@
 // Interface tests without a window or a network: config import, fight statistics, and every menu page rendered
-// offscreen and clicked through.   test_ui <workdir> [outPrefix] [WxH] [pages|clicks|styles|presets]
+// offscreen and clicked through.   test_ui <workdir> [outPrefix] [WxH] [pages|clicks|styles|presets|export]
 // "pages" and "clicks" are the two halves, to run side by side in different folders; without a word both run.
 #include "ui/menu.h"
 #include "game/looks.h"
@@ -138,6 +138,153 @@ static void testAim() {
     check(a.ok && hitsIn(a) == int(a.shots.size()) && std::fabs(a.behind) < 0.5f, "aim report: a perfect hand");
     check(b.ok && hitsIn(b) < hitsIn(a) * 3 / 4 && b.behind > 4 && b.react > 90 && b.react < 180,
         "aim report: a late hand is measured as late");
+}
+
+// The original's animation code as it was written, in whole milliseconds and 16-bit angles. Ours has to give the same
+// picture for the same input.
+namespace original {
+    struct LerpFrame {
+        int oldFrame, oldFrameTime, frame, frameTime;
+        float backlerp, yawAngle;
+        bool yawing;
+        float pitchAngle;
+        bool pitching;
+        int animationNumber, animationTime;
+    };
+    using Anims = std::vector<std::array<int, 5>>;
+    static int now, frametime;
+    static float mod(float a) { return float(360.0 / 65536 * double(int(double(a) * (65536 / 360.0)) & 65535)); }
+
+    static float subtract(float a, float b) {
+        float d = a - b;
+        while (d > 180) d -= 360;
+        while (d < -180) d += 360;
+        return d;
+    }
+
+    static void run(const Anims& an, LerpFrame& lf, int number) {
+        const auto& a = an[size_t(number & 127)];
+        if (number != lf.animationNumber) {
+            lf.animationNumber = number;
+            lf.animationTime = lf.frameTime + a[3];
+        }
+        if (now >= lf.frameTime) {
+            lf.oldFrame = lf.frame;
+            lf.oldFrameTime = lf.frameTime;
+            lf.frameTime = now < lf.animationTime ? lf.animationTime : lf.oldFrameTime + a[3];
+            int f = (lf.frameTime - lf.animationTime) / a[3];
+            if (f >= a[1]) {
+                f -= a[1];
+                if (a[2]) {
+                    f %= a[2];
+                    f += a[1] - a[2];
+                } else {
+                    f = a[1] - 1;
+                    lf.frameTime = now;
+                }
+            }
+            lf.frame = a[4] ? a[0] + a[1] - 1 - f : a[0] + f;
+            if (now > lf.frameTime) lf.frameTime = now;
+        }
+        if (lf.frameTime > now + 200) lf.frameTime = now;
+        if (lf.oldFrameTime > now) lf.oldFrameTime = now;
+        lf.backlerp = lf.frameTime == lf.oldFrameTime ? 0
+            : 1 - float(now - lf.oldFrameTime) / float(lf.frameTime - lf.oldFrameTime);
+    }
+
+    static void swing(float destination, float tolerance, float clampTo, float speed, float& angle, bool& swinging) {
+        if (!swinging) {
+            const float s = subtract(angle, destination);
+            if (s > tolerance || s < -tolerance) swinging = true;
+        }
+        if (!swinging) return;
+        float s = subtract(destination, angle), scale = std::fabs(s), move;
+        scale = scale < tolerance * 0.5f ? 0.5f : scale < tolerance ? 1.0f : 2.0f;
+        if (s >= 0) {
+            move = float(frametime) * scale * speed;
+            if (move >= s) { move = s; swinging = false; }
+            angle = mod(angle + move);
+        } else {
+            move = float(frametime) * scale * -speed;
+            if (move <= s) { move = s; swinging = false; }
+            angle = mod(angle + move);
+        }
+        s = subtract(destination, angle);
+        if (s > clampTo)
+            angle = mod(destination - (clampTo - 1));
+        else if (s < -clampTo)
+            angle = mod(destination + (clampTo - 1));
+    }
+}
+
+static void testAnimations(ClientGame& game) {
+    using namespace original;
+    frametime = 4;   // the original runs at 250 fps at most
+    Anims an;
+    EntityState e{};
+    e.eType = ET_PLAYER;
+    e.legsAnim = 22;
+    e.torsoAnim = 11;
+    now = 1000;
+    game.posePlayer(e, {}, now, false, &an);
+    LerpFrame legs{an[22][0], now, an[22][0], now, 0, 0, false, 0, false, 22, now + an[22][3]},
+        torso{an[11][0], now, an[11][0], now, 0, 0, false, 0, false, 11, now + an[11][3]};
+    u32 rng = 11;
+    auto rnd = [&](int n) { rng = rng * 1664525u + 1013904223u; return int((rng >> 16) % u32(n)); };
+    static const int moves[] = {15, 15, 15, 16, 14, 33, 13, 32, 22, 23, 18, 19};
+    float yaw = 0, pitch = 0, turn = 0, worst = 0, worstBack = 0, jump = 0;
+    int frames = 0, between = 0, wrong = 0, pain = -1000, side = 0, next = 0;
+    for (; now < 121000; frames++) {
+        // whatever is drawn between two of its frames must stay near them and must not change what comes later
+        const Vec3 before = game.posePlayer(e, {pitch < 0 ? pitch + 360 : pitch, yaw, 0}, now, false, nullptr).legs;
+        for (double t = now + 0.1 + rnd(30) * 0.1; t < now + 4; t += 0.1 + rnd(30) * 0.1, between++) {
+            const Vec3 l = game.posePlayer(e, {pitch < 0 ? pitch + 360 : pitch, yaw, 0}, t, false, nullptr).legs;
+            jump = std::max(jump, std::fabs(subtract(l.y, before.y)));
+        }
+        now += frametime;
+        if (now > next) {   // strafes, turns around, walks backwards, jumps, stands, gets hit
+            next = now + 120 + rnd(500);
+            e.legsAnim = moves[rnd(12)] | (rnd(2) << 7);
+            e.torsoAnim = (rnd(4) ? 11 : 7) | (rnd(2) << 7);
+            e.angles2.y = float(rnd(8));
+            e.pos.trDelta = {float(rnd(640) - 320), float(rnd(640) - 320), 0};
+            turn = float(rnd(300) - 150) * 0.001f;
+        }
+        yaw = mod(yaw + turn * float(frametime) + 360);
+        pitch = std::clamp(pitch + float(rnd(100) - 50) * 0.02f, -60.0f, 60.0f);
+        const bool hurt = rnd(120) == 0 && now - pain >= 500;
+        if (hurt) { pain = now; side ^= 1; }
+        const float up = pitch < 0 ? pitch + 360 : pitch;   // as a snapshot carries it
+        const auto p = game.posePlayer(e, {up, yaw, 0}, now, hurt, nullptr);
+        // CG_PlayerAngles
+        const float facing = mod(yaw);
+        static const int offsets[8] = {0, 22, 45, -22, 0, 22, -45, -22};
+        if ((e.legsAnim & 127) != 22 || (e.torsoAnim & 127) != 11)
+            torso.yawing = torso.pitching = legs.yawing = true;
+        const int dir = int(e.angles2.y);
+        swing(facing + 0.25f * float(offsets[dir]), 25, 90, 0.3f, torso.yawAngle, torso.yawing);
+        swing(facing + float(offsets[dir]), 40, 90, 0.3f, legs.yawAngle, legs.yawing);
+        swing((up > 180 ? up - 360 : up) * 0.75f, 15, 30, 0.1f, torso.pitchAngle, torso.pitching);
+        Vec3 l{0, legs.yawAngle, 0}, t{torso.pitchAngle, torso.yawAngle, 0};
+        const Axis ax = anglesToAxis(l);
+        l.z -= 0.05f * dot(e.pos.trDelta, ax.l);
+        l.x += 0.05f * dot(e.pos.trDelta, ax.f);
+        if (const int q = now - pain; q < 200) t.z += (side ? 20 : -20) * (1 - float(q) / 200);
+        const Vec3 h{subtract(up, t.x), subtract(facing, t.y), subtract(0, t.z)},
+            b{subtract(t.x, l.x), subtract(t.y, l.y), subtract(t.z, l.z)};
+        float off = 0;
+        for (int i = 0; i < 3; i++)
+            off = std::max({off, std::fabs(subtract(p.legs[i], l[i])), std::fabs(subtract(p.torso[i], b[i])),
+                std::fabs(subtract(p.head[i], h[i]))});
+        worst = std::max(worst, off);
+        run(an, legs, legs.yawing && (e.legsAnim & 127) == 22 ? 24 : e.legsAnim);
+        run(an, torso, e.torsoAnim);
+        wrong += p.legsFrame != legs.frame || p.legsOld != legs.oldFrame || p.torsoFrame != torso.frame;
+        worstBack = std::max(worstBack, std::fabs(p.legsBack - legs.backlerp));
+    }
+    logf("     %d frames of the original and %d of ours in between: %d with another picture, %.6f degrees apart at most",
+        frames, between, wrong, double(worst));
+    check(!wrong && worst < 0.0001f && worstBack < 0.0001f && jump < 2.6f, "players move exactly as in Quake Live");
 }
 
 int main(int argc, char** argv) {
@@ -354,6 +501,20 @@ int main(int argc, char** argv) {
             shot(strf("material_%d", k));
         }
         menu.tab = Menu::Crosshairs;
+        for (auto [n, len, gap, thick, dot] : std::initializer_list<std::tuple<const char*, float, float, float, float>>{
+            {"plus", 5, 0, 2, 0}, {"open", 6, 4, 1, 2}, {"thick", 8, 3, 3, 3}, {"dot", 0, 0, 2, 5}}) {
+            Crosshair x;
+            x.length = len;
+            x.gap = gap;
+            x.thick = thick;
+            x.dot = dot;
+            crosshairToSettings(con, x);
+            shot(std::string("own_") + n);
+        }
+        con.set("cg_crosshairType", "0");
+        con.set("cg_crosshairSize", "19");
+        shot("own_picture");
+        con.set("cg_crosshairSize", "32");
         for (size_t k = kCrosshairs.size() - 3; k < kCrosshairs.size(); k++) {
             crosshairToSettings(con, kCrosshairs[k].second);
             con.set("cg_crosshairHitStyle", "4");
@@ -361,6 +522,13 @@ int main(int argc, char** argv) {
             check(crosshairFromCode(crosshairCode(kCrosshairs[k].second), back)
                 && crosshairCode(back) == crosshairCode(kCrosshairs[k].second), kCrosshairs[k].first);
             shot(strf("crosshair_%d", int(k)));
+        }
+        return 0;
+    }
+    if (part == "export") {   // every preset as a settings file, for test_demo
+        for (auto& p : kPresets) {
+            std::ofstream f(dir + "/" + p.name + ".cfg");
+            for (auto& [k, v] : presetValues(p, PRESET_ALL, con)) f << "seta " << k << " \"" << v << "\"\n";
         }
         return 0;
     }
@@ -376,6 +544,7 @@ int main(int argc, char** argv) {
         }
         return fails ? 1 : 0;
     }
+    testAnimations(game);
     testAim();
     game.lastAim = followLate(48);
     frame(5);

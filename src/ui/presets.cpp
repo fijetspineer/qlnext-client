@@ -17,7 +17,6 @@ using namespace theme;
 #define PATTERN(where, shape, colour, strength, size) "r_grid " where ";r_gridStyle " shape ";r_gridColor 0x" colour \
     "ff;r_gridStrength " strength ";r_gridSize " size ";"
 #define OUTLINE(colour, width) "cg_enemyOutline " width ";cg_enemyOutlineColor 0x" colour "ff;"
-#define GLOW(strength) "cg_enemyGlow " strength ";"
 #define FLAT "cg_enemyStyle 1;"
 #define MATTE "cg_enemyStyle 4;"
 #define COMIC "cg_enemyStyle 5;"
@@ -29,7 +28,7 @@ const std::vector<Preset> kPresets = {
     {"Night", "Slate walls, lime enemy",
         "Dark and even, so a bright enemy stands out. The faint floor lines let you feel your own speed.",
         PLAIN("56627e", "39415a", "2a3046", "141a2c") PATTERN("2", "0", "7f93c0", "0.16", "64")
-        "r_worldSaturation 0.55;r_corners 0.35", GLOW("0.3"), 0xffffff, 0xa8ff1e, 0x3f6fd8, 0xffffff, 0xff5a1e},
+        "r_worldSaturation 0.55;r_corners 0.35", "", 0xffffff, 0xa8ff1e, 0x3f6fd8, 0xffffff, 0xff5a1e},
     {"Ink", "White paper, black enemy",
         "After x76's beamless config, with every corner drawn in. Black on white is the strongest contrast there is.",
         PLAIN("e2e2e0", "c9c9c7", "d6d6d4", "f4f4f2") EDGES("101012", "0.85", "1.75") "r_corners 0.3;r_mapOverBrightCap 235;r_worldBrightness 1.15", FLAT, 0x0c0c0e,
@@ -71,16 +70,16 @@ const std::vector<Preset> kPresets = {
     {"Signal", "Navy walls, yellow enemy",
         "Made for colour-blind players too: enemy, walls and hits also differ in how bright they are.",
         PLAIN("2a3f70", "1c2b4f", "141f3b", "0b1124") PATTERN("2", "0", "8fa8e0", "0.14", "64") "r_corners 0.5",
-        GLOW("0.2"), 0xffffff, 0xffe600, 0x7d8db0, 0xffffff, 0x1f66ff},
+        "", 0xffffff, 0xffe600, 0x7d8db0, 0xffffff, 0x1f66ff},
     {"Blueprint", "White lines on blue, white enemy",
         "A plan of the map: every corner drawn, a fine grid, and one solid figure.",
         PLAIN("2458b0", "1b458c", "173a78", "0f2a5c") EDGES("e4f0ff", "0.95", "1.75")
         PATTERN("1", "0", "cfe2ff", "0.13", "64") "r_corners 0.2", FLAT, 0xffb01e, 0xffffff, 0x6fbcff, 0xffe14a,
         0xff1414},
     {"Deep sea", "Teal into darkness, orange enemy",
-        "The map gets darker with distance and the enemy keeps glowing. Orange is the opposite of teal.",
+        "The map gets darker with distance and the enemy stays bright. Orange is the opposite of teal.",
         PLAIN("1f6470", "154852", "0f343c", "03121a") FADE("03121a", "0.85", "1500")
-        PATTERN("2", "0", "7fd0d8", "0.12", "64") "r_corners 0.4", GLOW("0.35"), 0xffe0b0, 0xff7a1a, 0x8fb3ff,
+        PATTERN("2", "0", "7fd0d8", "0.12", "64") "r_corners 0.4", "", 0xffe0b0, 0xff7a1a, 0x8fb3ff,
         0xffffff, 0x1f2cff},
     {"Forest", "Green haze, pink enemy",
         "Pink is the furthest thing from green there is, and the haze lifts far targets off the walls.",
@@ -89,11 +88,11 @@ const std::vector<Preset> kPresets = {
     {"Plum", "Purple walls, cyan enemy",
         "Cyan is the enemy colour in four of x76's twelve configs. Here it comes without the glare of white walls.",
         PLAIN("5a3a64", "3e2848", "2e1d37", "2c0a24") PATTERN("2", "0", "c79ad6", "0.12", "64") "r_corners 0.4",
-        GLOW("0.3"), 0xd0f7ff, 0x00d5ff, 0xb58cff, 0xffffff, 0xff2a2a},
+        "", 0xd0f7ff, 0x00d5ff, 0xb58cff, 0xffffff, 0xff2a2a},
     {"Sunset", "Dusk into orange, turquoise enemy",
         "Dark walls close by, a burning horizon far away. The enemy is the only cold colour.",
         PLAIN("54294a", "3a1c38", "30162f", "ff9a5a") FADE("ff8a4a", "0.7", "2400") "r_corners 0.5",
-        OUTLINE("062a30", "1.5") GLOW("0.15"), 0xd8fffa, 0x25f0dc, 0xd89ad0, 0xffffff, 0xff1f3d},
+        OUTLINE("062a30", "1.5"), 0xd8fffa, 0x25f0dc, 0xd89ad0, 0xffffff, 0xff1f3d},
     {"Vapor", "Violet and pink, white enemy",
         "Cyan floor lines running into a pink horizon.",
         PLAIN("33226e", "1f1450", "281a5c", "ff74b4") FADE("ff5fa2", "0.65", "2200")
@@ -101,36 +100,36 @@ const std::vector<Preset> kPresets = {
         0xa08cff, 0xffe14a, 0xff1f3d},
     {"Blackout", "Nearly black, mint enemy",
         "For OLED screens and dark rooms. Thin grey lines are all you see of the map.",
-        PLAIN("1a1c20", "111215", "0c0d0f", "000000") EDGES("aab4c4", "0.7", "1.5") "r_corners 0.4", GLOW("0.25"),
+        PLAIN("1a1c20", "111215", "0c0d0f", "000000") EDGES("aab4c4", "0.7", "1.5") "r_corners 0.4", "",
         0xffffff, 0x46ffb4, 0x7a6cff, 0xffffff, 0xff1f3d},
     {"Ember", "Ember lines, ice enemy",
         "Warm lines on cold dark walls, and an enemy in the opposite colour.",
-        PLAIN("26282d", "191a1e", "141518", "0b0c0e") EDGES("ff7030", "1", "2") "r_corners 0.5", GLOW("0.3"),
+        PLAIN("26282d", "191a1e", "141518", "0b0c0e") EDGES("ff7030", "1", "2") "r_corners 0.5", "",
         0xffffff, 0x8fe3ff, 0xb0a090, 0xffffff, 0xff1f1f},
     {"Gold", "Black and gold",
         "Fine gold lines and an enemy made of polished metal.",
         PLAIN("1b1e27", "12141b", "0f1117", "07080c") EDGES("e6b04a", "0.9", "1.5") "r_corners 0.5",
-        METAL OUTLINE("ffe6a0", "1") GLOW("0.3"), 0xffe9b0, 0xffb81e, 0x9aa4b8, 0xffffff, 0xff1f3d},
+        METAL OUTLINE("ffe6a0", "1"), 0xffe9b0, 0xffb81e, 0x9aa4b8, 0xffffff, 0xff1f3d},
     {"Eclipse", "Dark red, burning outline",
         "The enemy is a dark figure with a burning edge, so you always see exactly where the body ends.",
         PLAIN("3a171b", "270f12", "1f0c0e", "0c0405") FADE("0c0405", "0.7", "1600") "r_corners 0.5",
-        RIM OUTLINE("ffb45a", "2") GLOW("0.6"), 0xff9a3c, 0xff7a1e, 0xa08088, 0xffffff, 0x00e5ff},
+        RIM OUTLINE("ffb45a", "2"), 0xff9a3c, 0xff7a1e, 0xa08088, 0xffffff, 0x00e5ff},
     {"Wireframe", "Green lines, amber enemy",
         "Nothing left of the map but its corners.",
-        PLAIN("060807", "050606", "040505", "000000") EDGES("39ff88", "1", "1.75"), FLAT GLOW("0.3"), 0xffe2a0,
+        PLAIN("060807", "050606", "040505", "000000") EDGES("39ff88", "1", "1.75"), FLAT, 0xffe2a0,
         0xffb000, 0x3fa0ff, 0xffffff, 0xff1f1f},
-    {"Neon", "Glowing lines, pink enemy",
-        "The showy one. Its bloom costs some fps.",
+    {"Neon", "Bright cyan lines, pink enemy",
+        "Bright lines on black, and an enemy you cannot overlook.",
         PLAIN("180e30", "100a20", "0c0718", "1b0636") EDGES("00d8ff", "1", "2.5")
-        PATTERN("2", "0", "00c8ff", "0.35", "128") "r_bloom 1;r_bloomStrength 0.7", GLOW("0.6"), 0xffe0f8, 0xff2bd6,
+        PATTERN("2", "0", "00c8ff", "0.35", "128"), "", 0xffe0f8, 0xff2bd6,
         0x3c7bff, 0xffffff, 0x2bff5a},
     {"Noir", "Black and white map, red enemy",
         "Every texture stays, but only the players have colour.",
-        "r_textureQuality 2;r_bloom 0;r_worldSaturation 0;r_worldBrightness 0.6;r_contrast 1.1",
+        "r_textureQuality 1;r_bloom 0;r_worldSaturation 0;r_worldBrightness 0.6;r_contrast 1.1",
         OUTLINE("000000", "2.5"), 0xff9c8c, 0xff2a1e, 0x9aa0a8, 0xffffff, 0x00e5ff},
     {"Relic", "Old stone in teal, gold enemy",
         "The original textures, graded like a film: cold stone, warm players.",
-        "r_textureQuality 2;r_bloom 0;r_worldSaturation 0.5;r_worldBrightness 0.75;r_wallTint 0.4;"
+        "r_textureQuality 1;r_bloom 0;r_worldSaturation 0.5;r_worldBrightness 0.75;r_wallTint 0.4;"
         "r_wallColor 0x2a7a88ff;r_floorTint 0.4;r_floorColor 0x1c5a68ff;r_ceilingTint 0.4;r_ceilingColor 0x1c5a68ff;"
         "r_sky 1;r_skyColor 0x0c2a34ff", MATTE OUTLINE("140a00", "2") "cg_enemyDetail 0.35", 0xffe2a0, 0xffb020,
         0x8fb0c0, 0xffffff, 0x1f2cff}

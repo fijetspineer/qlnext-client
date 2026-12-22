@@ -450,9 +450,7 @@ void ClientGame::hudNames(double t) {
     if (!cur_) return;
     auto& u = u_;
     const Vec3 f = view_.axis.f;
-    Trace tr;
-    map_.trace(tr, view_.origin, view_.origin + f * 8192, {}, {}, CONTENTS_SOLID);
-    float best = tr.fraction;
+    float best = 1;
     int hit = -1;
     // only what is actually in line of sight
     for (auto& e : cur_->entities)
@@ -465,7 +463,11 @@ void ClientGame::hudNames(double t) {
                 o + Vec3{15, 15, 32}, CONTENTS_BODY);
             if (k.fraction < best) { best = k.fraction; hit = e.clientNum; }
         }
-    if (hit >= 0) { crossClient_ = hit; crossTime_ = t; }
+    if (hit >= 0) {   // somebody is there; is a wall in between?
+        Trace tr;
+        map_.trace(tr, view_.origin, view_.origin + f * (8192 * best), {}, {}, CONTENTS_SOLID);
+        if (tr.fraction >= 1) { crossClient_ = hit; crossTime_ = t; }
+    }
     const int me = clients_[size_t(pred_.clientNum & 63)].team;
     const double q = t - crossTime_;
     if (crossClient_ >= 0 && q >= 0 && q < 500) {
