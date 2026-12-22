@@ -1,4 +1,4 @@
-// Settings, commands, key bindings and config files. Names match Quake Live's, so an existing
+// Settings, commands and key bindings; the file they are kept in is core/settings.h. Names match Quake Live's, so an existing
 // config carries over unchanged.
 #pragma once
 #include "core/base.h"
@@ -37,22 +37,28 @@ public:
     void set(const std::string& name, const std::string& value);
     void command(const std::string& name, const std::string& help, std::function<void(const Args&)> fn);
     void exec(const std::string& text);   // one or more commands, separated by ; or newlines
-    // configOnly takes settings and binds, never actions; returns lines used
-    int execFile(const std::string& path, bool configOnly = false);
-    bool save(const std::string& path);
-    struct State { std::map<std::string, std::string> vars, binds; };
-    State state() const;
+    bool execFile(const std::string& path);   // runs every line, commands too
+    struct State { std::map<std::string, std::string> vars, binds, own; };   // names in small letters, keys in capitals
+    State state() const;   // everything that is kept
+    std::map<std::string, std::string> names() const;   // how each setting is spelled
     void restore(const State& s);   // for undo
     std::vector<std::string> complete(const std::string& prefix) const;
     std::string helpFor(const std::string& name) const;
-    void bind(const std::string& key, const std::string& cmd) { binds[upper(key)] = cmd; }
+    void bind(const std::string& key, const std::string& cmd) { binds[upper(key)] = cmd; revision++; }
+    void unbindCommand(const std::string& cmd) {
+        std::erase_if(binds, [&](auto& b) { return iequals(b.second, cmd); });
+        revision++;
+    }
+    void setBinds(std::map<std::string, std::string> b) { binds = std::move(b); revision++; }
 
     std::string binding(const std::string& key) const {
         auto it = binds.find(upper(key));
         return it == binds.end() ? "" : it->second;
     }
 
-    std::map<std::string, std::string> binds;
+    std::map<std::string, std::string> binds;   // change them only through the functions above
+    std::map<std::string, std::string> own;   // your own look, kept while a preset is in use
+    u64 revision = 1;   // goes up with every change that has to be saved
     std::function<void(const std::string&)> unknown;   // commands we do not own go to the server
     std::function<std::string(const std::string&)> locate;   // where "exec name" finds its file
 

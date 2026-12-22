@@ -73,7 +73,10 @@ Cvar* Console::find(std::string_view n) const {   // called a few hundred times 
 void Console::set(const std::string& n, const std::string& v) {
     auto& p = vars_[lower(n)];
     if (!p) { p = std::make_unique<Cvar>(); p->name = n; }
-    if (p->value != v) assign(*p, v);
+    if (p->value != v) {
+        assign(*p, v);
+        if (p->archive) revision++;
+    }
 }
 
 void Console::command(const std::string& n, const std::string& help, std::function<void(const Args&)> fn) {
@@ -119,8 +122,8 @@ void Console::run(const Args& a) {
         }
         return;
     }
-    if (n == "unbind" && a.size() == 2) { binds.erase(upper(a[1])); return; }
-    if (n == "unbindall") { binds.clear(); return; }
+    if (n == "unbind" && a.size() == 2) { binds.erase(upper(a[1])); revision++; return; }
+    if (n == "unbindall") { setBinds({}); return; }
     if (n == "vstr" && a.size() == 2) {
         if (Cvar* c = find(a[1])) exec(c->value);
         return;
@@ -187,52 +190,32 @@ void Console::exec(const std::string& t) {
     depth_--;
 }
 
-int Console::execFile(const std::string& path, bool configOnly) {
+bool Console::execFile(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
-    if (!f) {
-        if (!configOnly) logf("cannot open %s", path.c_str());
-        return 0;
-    }
+    if (!f) { logf("cannot open %s", path.c_str()); return false; }
     std::string l;
-    int n = 0;
-    while (std::getline(f, l)) {
-        Args a = split(l);
-        if (a.empty()) continue;
-        std::string k = lower(a[0]);
-        if (configOnly && !k.starts_with("set") && k != "bind") continue;
-        if (configOnly && k.starts_with("set") && a.size() >= 2
-            && (lower(a[1]).find("password") != std::string::npos || lower(a[1]).find("rcon") != std::string::npos))
-            continue;
-        if (configOnly)
-            run(a);
-        else
-            exec(l);
-        n++;
-    }
-    return n;
-}
-
-bool Console::save(const std::string& path) {
-    std::ofstream f(path);
-    if (!f) return false;
-    f << "// written by qlnext; edit while it is closed\n";
-    for (auto& [k, c] : vars_)
-        if (c->archive && c->known && c->value != c->def) f << "seta " << c->name << " \"" << c->value << "\"\n";
-    f << "unbindall\n";
-    for (auto& [k, v] : binds) f << "bind " << k << " \"" << v << "\"\n";
-    return bool(f);
+    while (std::getline(f, l)) exec(l);
+    return true;
 }
 
 Console::State Console::state() const {
     State s;
-    for (auto& [k, c] : vars_) s.vars[k] = c->value;
+    for (auto& [k, c] : vars_) if (c->known && c->archive) s.vars[k] = c->value;
     s.binds = binds;
+    s.own = own;
     return s;
+}
+
+std::map<std::string, std::string> Console::names() const {
+    std::map<std::string, std::string> r;
+    for (auto& [k, c] : vars_) if (c->known) r[k] = c->name;
+    return r;
 }
 
 void Console::restore(const State& s) {
     for (auto& [k, v] : s.vars) set(k, v);
-    binds = s.binds;
+    own = s.own;
+    setBinds(s.binds);
 }
 
 std::vector<std::string> Console::complete(const std::string& p) const {

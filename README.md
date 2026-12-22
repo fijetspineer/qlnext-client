@@ -24,7 +24,7 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 
 You need 64-bit Windows 10 or 11 and Quake Live installed on Steam. Steam has to be running to play online.
 
-Get the zip from [releases](../../releases), unpack it and start `qlnext.exe`. Settings, demos and stats are saved next to it.
+Get the zip from [releases](../../releases), unpack it and start `qlnext.exe`. Every change is saved right away. Settings, demos and stats are in `Saved Games\qlnext` in your user folder, so you can start the exe from anywhere.
 It only reads your Quake Live folder and never changes it.
 
 ## Build

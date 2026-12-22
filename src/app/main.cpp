@@ -6,6 +6,7 @@
 #include "ui/menu.h"
 #include "app/priority.h"
 #include "app/practice.h"
+#include "app/home.h"
 #include "game/looks.h"
 #include <windowsx.h>
 #include <shellapi.h>
@@ -40,7 +41,9 @@ struct App : MessageSink {
     int hz = 60;
     std::string sentInfo;
     i64 infoAt = 0;
-    std::string ql, home;
+    std::string ql, home, exeDir;
+    SettingsStore store;
+    bool keep = false;   // the settings file is written
     bool quit = false, active = true, noGrab = false;
     enum Mode { Menu, Live, Demo } mode = Menu;
     enum Overlay { None, MenuOv, ConsoleOv, ChatOv } overlay = MenuOv;
@@ -85,7 +88,6 @@ struct App : MessageSink {
     // ---- settings ----
     void registerCvars() {
         registerLookVars(con);
-        con.cvar("ui_look", "", "");
         maxfps = cv("com_maxfps", "0", "frame cap; 0 = twice the monitor refresh, -1 = unlimited");
         sens = cv("sensitivity", "3", "mouse sensitivity, same scale as Quake Live");
         mYaw = cv("m_yaw", "0.022", "");
@@ -138,9 +140,14 @@ struct App : MessageSink {
             {"cg_zoomToggle", "0", "1: press once to zoom in, again to zoom out"},
             {"s_headphones", "0", "1: sound placed around you for headphones"},
             {"password", "", "server password (not saved)"},
-            {"ui_recent", "", ""}
+            {"ui_recent", "", ""},
+            {"ui_servers", "", "server list: filter, sorted by, downwards"},
+            {"ui_practice", "", "practice: map, bots, skill, lightning only"},
+            {"ui_window", "", "window: left, top, maximised"},
+            {"cl_showHitches", "0", "log frames slower than 6 ms and why"}
         })
             con.cvar(n, d, h, std::string(n) != "password");
+        registerGameVars(con);
     }
 
     void applyRender(bool first = false) {
@@ -239,35 +246,17 @@ struct App : MessageSink {
             ConfigFile c;
             if (!loadConfig(dir + f, con, c)) continue;
             if (only) {
-                for (auto& [k, v] : c.vars) if (only->count(k) && configPart(k)) { con.set(k, v); n++; }
+                for (auto& [k, v] : c.data.vars) if (only->count(k)) con.set(k, v);
             } else {
                 importConfig(c, PART_ALL, con);
                 n += c.used;
-                b += int(c.binds.size());
+                b += int(c.data.binds.size());
             }
         }
-        if (!only && con.binds.empty()) defaults();
+        if (only) return;
+        if (con.binds.empty()) defaults();
         logf("took over %d settings and %d binds from your Quake Live config", n, b);
-        if (n && (!only || only->size() > 2))
-            tell(only ? "Also took over your white walls, brightness and key display from Quake Live."
-                : "Took over your Quake Live settings and binds.", false);
-    }
-
-    // Styles that no longer exist become the nearest one that does.
-    void fromOldLooks() {
-        auto fix = [&](const char* n, int least, int most, const char* to) {
-            if (const Cvar* c = con.find(n); c && c->i >= least && c->i <= most) con.set(n, to);
-        };
-        fix("cg_enemyStyle", 4, 99, "1");
-        fix("cg_teamStyle", 4, 99, "1");
-        fix("cg_beam", 2, 6, "1");
-        fix("cg_enemyBeam", 2, 99, "1");
-        fix("cg_railStyle", 1, 2, "0");
-        fix("cg_crosshairHitStyle", 4, 99, "1");
-        fix("r_sky", 2, 99, "0");
-        const std::string l = con.find("ui_look")->value;
-        con.set("ui_look", l == "Clean white" ? "White" : l == "Graphite" ? "Dark" : l == "Reworked" ? "Sharpened"
-            : l == "Original" ? l : "");
+        if (n) tell("Took over your Quake Live settings and binds.", false);
     }
 
     void defaults() {
@@ -357,14 +346,21 @@ struct App : MessageSink {
             const std::string f = con.locate ? con.locate(a[1]) : a[1];
             std::error_code ec;
             if (!stdfs::exists(f, ec)) { logf("cannot find a config called %s", a[1].c_str()); return; }
-            // old frame caps and network workarounds stay out
-            if (lower(f).starts_with(lower(ql))) {
-                ConfigFile c;
-                if (loadConfig(f, con, c)) { logf("%s", importConfig(c, PART_ALL, con).c_str()); input.rebind(); }
-            } else
+            // whole configs, ours or Quake Live's, are loaded like in the menu; anything else is a list of commands
+            ConfigFile c;
+            if (loadConfig(f, con, c) && (c.version || lower(f).starts_with(lower(ql))))
+                logf("%s", importConfig(c, PART_ALL, con).c_str());
+            else
                 con.execFile(f);
+            if (game) { applyRender(); input.rebind(); }
         });
-        C("writeconfig", "save settings now", [&](auto&) { save(); });
+        C("writeconfig", "writeconfig [name]: save now, or keep these settings under a name", [&](auto& a) {
+            if (a.size() < 2) { save(); return; }
+            std::error_code ec;
+            stdfs::create_directories(home + "/configs", ec);
+            const std::string n = stdfs::path(a[1]).stem().string();
+            logf(saveConfig(con, home + "/configs/" + n + ".cfg") ? "saved as %s" : "could not save %s", n.c_str());
+        });
         C("importconfig", "take over your Quake Live settings again", [&](auto&) {
             importQuakeLive();
             input.rebind();
@@ -396,10 +392,43 @@ struct App : MessageSink {
     }
 
     void save() {
+        if (keep && !store.flush(con)) logf("could not save the settings to %s", store.path.c_str());
+    }
+
+    void setRecent(std::vector<std::string> r) {
+        recent = std::move(r);
         std::string l;
         for (auto& s : recent) l += (l.empty() ? "" : " ") + s;
         con.set("ui_recent", l);
-        con.save(home + "/qlnext.cfg");
+    }
+
+    // Everything you change is written within a second, by another thread.
+    void autosave() {
+        if (!keep) return;
+        const bool before = store.failed();
+        if (store.tick(con, nowNs())) {   // the file was edited, or another qlnext wrote to it
+            applyRender();
+            input.rebind();
+            infoAt = 0;
+        }
+        if (store.failed() && !before) tell("Your settings cannot be saved. Is " + home + " write-protected?");
+    }
+
+    // The size and place of the window, for the next start.
+    void windowMoved() {
+        if (full || !wnd || IsIconic(wnd)) return;
+        RECT w, c;
+        GetWindowRect(wnd, &w);
+        GetClientRect(wnd, &c);
+        const bool most = IsZoomed(wnd);
+        if (!most) {
+            con.set("r_width", std::to_string(c.right));
+            con.set("r_height", std::to_string(c.bottom));
+            con.set("ui_window", strf("%ld %ld 0", w.left, w.top));
+        } else if (const std::string s = con.find("ui_window")->value; !s.empty())
+            con.set("ui_window", s.substr(0, s.rfind(' ')) + " 1");
+        else
+            con.set("ui_window", "0 0 1");
     }
 
     // ---- sessions ----
@@ -454,7 +483,7 @@ struct App : MessageSink {
         const auto keep = recent;
         connectTo(PracticeServer::kAddress, true);
         if (mode != Live) practice.stop();
-        recent = keep;
+        setRecent(keep);
     }
 
     void sendIdentity() {
@@ -475,9 +504,11 @@ struct App : MessageSink {
             return;
         }
         if (a.find(':') == a.npos) a += ":27960";
-        std::erase(recent, a);
-        recent.insert(recent.begin(), a);
-        if (recent.size() > 8) recent.pop_back();
+        auto last = recent;
+        std::erase(last, a);
+        last.insert(last.begin(), a);
+        if (last.size() > 8) last.pop_back();
+        setRecent(std::move(last));
         AuthTicket t = steam.newTicket();
         if (!steam.ready()) {
             t.steamId = 76561197960265729ull;
@@ -1046,6 +1077,7 @@ struct App : MessageSink {
         sh.fs = &fs;
         sh.ql = ql;
         sh.home = home;
+        sh.exeDir = exeDir;
         sh.connect = [&](auto& s) { pending = [this, s] { sh.waiting.clear(); connectTo(s); }; };
         sh.waitFor = [&](auto& s) {
             sh.waiting = s;
@@ -1285,10 +1317,15 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_SIZE:
         if (w != SIZE_MINIMIZED && a->game) a->r.resize(LOWORD(l), HIWORD(l));
+        if (a->keep && a->game && (w == SIZE_MAXIMIZED || w == SIZE_RESTORED)) a->windowMoved();
         return 0;
     case WM_ACTIVATE:
         a->active = LOWORD(w) != WA_INACTIVE;
         if (a->game) a->updateCapture();
+        if (a->active) a->store.reread();
+        return 0;
+    case WM_ENDSESSION:
+        if (w) a->save();
         return 0;
     case WM_MOUSEMOVE: a->mouse = {float(GET_X_LPARAM(l)), float(GET_Y_LPARAM(l))}; a->mouseMovedAt = nowNs(); return 0;
     case WM_LBUTTONDOWN:
@@ -1322,7 +1359,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_SYSCHAR: return 0;
     case WM_DISPLAYCHANGE:
-    case WM_EXITSIZEMOVE: a->readRefresh(); break;
+    case WM_EXITSIZEMOVE: a->readRefresh(); if (a->keep) a->windowMoved(); break;
     case WM_KEYDOWN:
         if (w == VK_F11 && !(l & (1 << 30)) && a->con.binding("F11").empty()) { a->setFullscreen(!a->full); return 0; }
         if (a->overlay == App::ConsoleOv && !a->history.empty()) {
@@ -1351,7 +1388,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     };
     wchar_t p[MAX_PATH];
     GetModuleFileNameW(nullptr, p, MAX_PATH);
-    a.home = stdfs::path(p).parent_path().string();
+    a.exeDir = stdfs::path(p).parent_path().string();
     int argc;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     std::vector<std::string> args;
@@ -1360,6 +1397,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, b, 1024, nullptr, nullptr);
         args.push_back(b);
     }
+    bool bench = false;
+    for (size_t i = 0; i + 1 < args.size(); i++) {
+        if (args[i] == "--home") a.home = args[i + 1];
+        if (args[i] == "--bench") bench = true;
+    }
+    a.keep = !bench || !a.home.empty();   // measuring never touches your own settings
+    if (a.home.empty()) a.home = findHome(a.exeDir);
     auto die = [&](const wchar_t* m) { MessageBoxW(nullptr, m, L"qlnext", MB_ICONERROR); return 1; };
     a.ql = findQuakeLive();
     if (a.ql.empty())
@@ -1379,34 +1423,26 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     wc.lpszClassName = L"qlnext";
     RegisterClassW(&wc);
     {
-        std::string cfg = a.home + "/qlnext.cfg";
         std::error_code ec;
-        a.con.cvar("cg_fov", "100", "horizontal field of view");
-        a.con.cvar("cg_drawInputCmds", "0", "");
-        if (stdfs::exists(cfg, ec)) {
-            a.con.execFile(cfg, true);
-            if (a.I("cfg_version") < 3) a.con.set("r_fullscreen", "1");
-            if (a.I("cfg_version") < 4) a.fromOldLooks();
-            // Until 0.11 the game's crosshair pictures were drawn smaller than in Quake Live. The size on screen stays.
-            if (const Cvar* z = a.con.find("cg_crosshairSize"); z && a.I("cfg_version") < 5) {
-                const float shape = float(GetSystemMetrics(SM_CYSCREEN)) / float(std::max(GetSystemMetrics(SM_CXSCREEN), 1));
-                a.con.set("cg_crosshairSize", strf("%.0f", double(std::clamp(z->f * shape * 2 / 3, 4.0f, 100.0f))));
-            }
-            if (a.I("cfg_version") < 6) {   // these did nothing until now, so take yours from Quake Live
+        a.store.path = a.home + "/qlnext.cfg";
+        const bool moved = !stdfs::exists(a.store.path, ec) && takeOver(a.exeDir, a.home);
+        ConfigFile was;
+        if (a.store.load(a.con, was)) {
+            const int version = was.version;
+            const float shape = float(GetSystemMetrics(SM_CYSCREEN)) / float(std::max(GetSystemMetrics(SM_CXSCREEN), 1));
+            upgradeConfig(was, shape);
+            for (auto& [k, v] : was.data.vars) if (const Cvar* c = a.con.find(k); c && c->known) a.con.set(k, v);
+            a.con.setBinds(was.data.binds);
+            a.con.own = was.data.own;
+            if (version < 6) {   // these did nothing until then, so take yours from Quake Live
                 static const std::set<std::string> view = {"cg_bob", "cg_kickscale"};
                 a.importQuakeLive(&view);
             }
-            if (a.I("cfg_version") < 6)   // came with older presets and configs; both are off now unless you want them
-                for (auto n : {"r_sharpen", "cg_enemyGlow", "r_bloom"}) if (a.con.find(n)) a.con.set(n, "0");
-            if (a.I("cfg_version") < 2) {
-                static const std::set<std::string> fresh = {"r_fullbright", "r_mapoverbrightbits", "r_mapoverbrightcap",
-                    "cg_drawinputcmds", "cg_drawinputcmdsx", "cg_drawinputcmdsy", "cg_drawinputcmdssize",
-                    "cg_lightningimpact", "cg_impactsparks", "cg_gunx", "cg_guny", "cg_gunz"};
-                a.importQuakeLive(&fresh);
-            }
+            if (ConfigFile own; version < 7 && readConfig(a.exeDir + "/own-look.cfg", own)) a.con.own = own.data.vars;
+            if (moved) a.tell("Your settings, stats and demos now have one place, wherever you start qlnext from: " + a.home, false);
         } else
             a.importQuakeLive();
-        a.con.set("cfg_version", "6");
+        a.con.set("cfg_version", std::to_string(kConfigVersion));
         a.con.locate = [](const std::string& n) {
             std::error_code e;
             std::vector<stdfs::path> at = {n, stdfs::path(g_app->home) / "configs" / n};
@@ -1416,10 +1452,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
                 for (auto x : {"", ".cfg"}) if (auto q = p.string() + x; stdfs::is_regular_file(q, e)) return q;
             return n;
         };
-        if (std::string au = a.home + "/configs/autoexec.cfg"; stdfs::exists(au, ec)) a.con.execFile(au);
-        // --bench never takes over the mouse and never saves settings
+        if (std::string au = a.home + "/configs/autoexec.cfg"; stdfs::exists(au, ec)) a.con.exec("exec \"" + au + "\"");
     }
-    a.con.cvar("cl_showHitches", "0", "log frames slower than 6 ms and why");
     double benchSecs = 0;
     std::string run;
     for (size_t i = 0; i < args.size(); i++) {
@@ -1428,6 +1462,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             a.noGrab = true;
         } else if (args[i] == "--shot" && i + 1 < args.size())
             run = args[++i];
+        else if (args[i] == "--home")
+            i++;
         else if (args[i][0] == '+') {
             std::string c = args[i].substr(1);
             while (i + 1 < args.size() && args[i + 1][0] != '+' && !args[i + 1].starts_with("--"))
@@ -1455,6 +1491,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         x = y = CW_USEDEFAULT;
         w = rc.right - rc.left;
         h = rc.bottom - rc.top;
+        long wx = 0, wy = 0;
+        int most = 0;
+        if (sscanf(a.con.find("ui_window")->value.c_str(), "%ld %ld %d", &wx, &wy, &most) == 3) {
+            const RECT at{wx, wy, wx + w, wy + h};
+            if (MonitorFromRect(&at, MONITOR_DEFAULTTONULL)) { x = int(wx); y = int(wy); }   // unless that screen is gone
+            if (most) st |= WS_MAXIMIZE;
+        }
     }
     if (benchSecs > 0) st &= ~DWORD(WS_VISIBLE);
     a.wnd = CreateWindowExW(benchSecs > 0 ? WS_EX_NOACTIVATE : 0, L"qlnext", L"qlnext", st, x, y, w, h, nullptr,
@@ -1524,6 +1567,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         if (a.frameMs.size() > 240) a.frameMs.erase(a.frameMs.begin());
         a.game->net.frames = a.frameMs;
         a.frame(ms);
+        a.autosave();
         if (now - loopAt > 30000000 && a.I("cl_showHitches"))
             logf(
                 "hitch before the frame at %.1f s: windows messages %.1f ms, waiting for the display %.1f ms, " "frame cap %.1f ms", double(now - start) / 1e9, nsToMs(pumped - loopAt), nsToMs(waited - pumped), nsToMs(now - waited));
@@ -1556,7 +1600,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     a.practice.stop();
     a.input.stop();
     a.audio.shutdown();
-    if (benchSecs <= 0) a.save();
+    a.save();
     g_app = nullptr;
     g_logSink = nullptr;
     fflush(stdout);

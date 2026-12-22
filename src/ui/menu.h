@@ -5,6 +5,7 @@
 #include "ui/ui.h"
 #include "game/cgame.h"
 #include "net/steam.h"
+#include "core/settings.h"
 #include <map>
 #include <set>
 
@@ -33,27 +34,15 @@ struct Shell {
     ServerBrowser* browser = nullptr;
     Steam* steam = nullptr;
     const Vfs* fs = nullptr;
-    std::string ql, home;
+    std::string ql, home, exeDir;   // home: settings, stats, demos
     bool inGame = false, isLive = false;
 };
 
-struct ConfigFile {
-    std::string path, name, owner;
-    i64 time = 0;
-    std::map<std::string, std::string> vars, binds;
-    int used = 0, unused = 0;
-
-    std::string get(const std::string& k, const std::string& d = "") const {
-        auto i = vars.find(k);
-        return i == vars.end() ? d : i->second;
-    }
-};
-enum ConfigPart { PART_MOUSE = 1, PART_VIDEO = 2, PART_GAME = 4, PART_SOUND = 8, PART_BINDS = 16, PART_PLAYER = 32,
-    PART_ALL = 63 };
-int configPart(const std::string& var);   // 0 when a setting is never imported
+// used and unused are filled in with what this program knows
 bool loadConfig(const std::string& path, const Console& con, ConfigFile& out);
-std::vector<ConfigFile> findConfigs(const std::string& ql, const std::string& home, const Console& con);
-std::string importConfig(const ConfigFile& c, int parts, Console& con);   // returns a one-line summary
+std::vector<ConfigFile> findConfigs(const std::string& ql, const std::string& home, const std::string& exeDir,
+    const Console& con);
+std::string importConfig(ConfigFile c, int parts, Console& con);   // returns a one-line summary
 
 bool isLgServer(const ServerInfo& s);
 
@@ -129,10 +118,11 @@ private:
     void presetsTab(Rect left, Rect help);
     void usePreset(const Preset* p);   // null: back to the player's own look
     void togglePresetPart(int part);
-    void readOwnLook();
     void keepOwnLook(int parts);
     void restoreOwnLook(int parts);
     void saveConfigRow(Rect q);
+    void findAll() { configs_ = findConfigs(sh.ql, sh.home, sh.exeDir, *sh.con); }
+    void keepPlace();   // list filter and practice settings
     void question();
     int levelshot(const std::string& map);
     bool listKeys(int& index, int count, int scrollId, float rowH, float viewH);
@@ -149,10 +139,11 @@ private:
     i64 listAt_ = 0;
     std::string search_, selected_, lastClick_, asked_;
     int filter_ = 0, sort_ = 0;
-    bool sortDown_ = false, scanned_ = false, favsRead_ = false;
+    bool sortDown_ = false, scanned_ = false, stateRead_ = false;
     std::set<std::string> favs_;
     bool practice_ = false, lgOnly_ = true;
-    int practiceMap_ = 0, practiceSkill_ = 2, practiceBots_ = 3;
+    std::string practiceMap_ = "thunderstruck";
+    int practiceSkill_ = 2, practiceBots_ = 3;
     std::map<std::string, int> shots_;
     // match
     std::string voteMap_;
@@ -175,12 +166,10 @@ private:
     std::string find_, openShown_, colorVar_, hex_, hexVar_, focusVar_, capture_, crossCode_, name_, senseText_, saveName_,
         configSel_;
     const Setting* focus_ = nullptr;
-    int weapon_ = WP_LIGHTNING, senseGame_ = 0, parts_ = PART_ALL & ~PART_PLAYER;
+    int weapon_ = WP_LIGHTNING, senseGame_ = 0, parts_ = PART_ALL & ~PART_PLAYER, oursParts_ = PART_ALL & ~PART_PLAYER;
     bool killSound_ = false, zoomCross_ = false, configsRead_ = false, canUndo_ = false;
     i64 captureAt_ = 0, soundsAt_ = 0;
     std::vector<std::string> sounds_, models_;
     std::vector<ConfigFile> configs_;
     Console::State undo_;
-    std::map<std::string, std::string> own_;   // your look from before a preset
-    bool ownRead_ = false;
 };

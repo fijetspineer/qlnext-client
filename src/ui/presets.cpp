@@ -195,27 +195,16 @@ static const Preset* presetNamed(const std::string& n) {
 }
 
 // ---- the player's own look, which presets never overwrite --------------------------------------------------------
-void Menu::readOwnLook() {
-    if (ownRead_) return;
-    ownRead_ = true;
-    ConfigFile c;
-    if (loadConfig(sh.home + "/own-look.cfg", *sh.con, c)) own_ = c.vars;
-}
-
 void Menu::keepOwnLook(int parts) {
-    readOwnLook();
-    for (auto& [k, v] : presetValues(kPresets[0], parts, *sh.con)) own_[lower(k)] = var(k);
-    std::ofstream f(sh.home + "/own-look.cfg", std::ios::binary);
-    f << "// How the game looked before a preset was picked. \"Your own look\" under Presets brings it back.\n";
-    for (auto& [k, v] : own_) f << "seta " << k << " \"" << v << "\"\n";
-    if (!f.flush()) ui.toast("Your own look could not be saved to disk", bad);
+    for (auto& [k, v] : presetValues(kPresets[0], parts, *sh.con)) sh.con->own[lower(k)] = var(k);
+    sh.con->revision++;
 }
 
 void Menu::restoreOwnLook(int parts) {
-    readOwnLook();
+    auto& own = sh.con->own;
     for (auto& [k, v] : presetValues(kPresets[0], parts, *sh.con)) {
-        auto i = own_.find(lower(k));
-        sh.con->set(k, i != own_.end() ? i->second : sh.con->find(k)->def);
+        auto i = own.find(lower(k));
+        sh.con->set(k, i != own.end() ? i->second : sh.con->find(k)->def);
     }
 }
 
@@ -293,7 +282,6 @@ static void stamp(Ui& ui, Rect q, const Stamp& p) {
 void Menu::presetsTab(Rect q, Rect help) {
     const Preset* now = presetNamed(var("ui_preset"));
     const int parts = sh.con->find("ui_presetParts")->i & PRESET_ALL;
-    readOwnLook();
     // which parts to take over
     float x = q.x + 12 + ui.text(Font::Body, 18, q.x + 12, q.y + 6, "Take over", dim) + 16;
     static const std::pair<int, const char*> kParts[] = {
@@ -355,8 +343,8 @@ void Menu::presetsTab(Rect q, Rect help) {
         const bool on = i == sel;
         if (on || ui.hot(b)) ui.box(b, on ? hi : panel);
         stamp(ui, {b.x + 7, b.y + 6, 92, 42}, i ? stamps[size_t(i - 1)] : stampOf([&](const std::string& k) {
-            auto o = own_.find(lower(k));
-            return (now || gone) && o != own_.end() ? o->second : var(k);
+            auto o = sh.con->own.find(lower(k));
+            return (now || gone) && o != sh.con->own.end() ? o->second : var(k);
         }));
         const Preset* p = i ? &kPresets[size_t(i - 1)] : nullptr;
         ui.text(Font::Strong, 19, b.x + 110, b.y + 6, p ? p->name : "Your own look", on ? ink : hi);

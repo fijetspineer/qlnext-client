@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(qlnext VERSION 0.12.1 LANGUAGES CXX)
+project(qlnext VERSION 0.13.0 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS ON)
@@ -20,7 +20,7 @@ add_compile_options(-ffile-prefix-map=${CMAKE_SOURCE_DIR}/= -ffile-prefix-map=${
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _WIN32_WINNT=0x0A00 WINVER=0x0A00 NTDDI_VERSION=0x0A000007)
 include_directories(src)
 
-add_library(core STATIC src/core/base.cpp src/core/fs.cpp src/core/cvar.cpp src/net/protocol.cpp src/map/bsp.cpp src/render/material.cpp)
+add_library(core STATIC src/core/base.cpp src/core/fs.cpp src/core/cvar.cpp src/core/settings.cpp src/net/protocol.cpp src/map/bsp.cpp src/render/material.cpp)
 target_link_libraries(core PUBLIC winmm ole32 oleaut32 windowscodecs uuid ws2_32 advapi32)
 
 add_executable(test_net tests/test_net.cpp)
@@ -63,7 +63,7 @@ add_library(ui STATIC src/ui/menu.cpp src/ui/settings.cpp src/ui/stats.cpp src/u
 target_link_libraries(ui PUBLIC game live)
 add_executable(test_ui tests/test_ui.cpp)
 target_link_libraries(test_ui ui)
-add_executable(qlnext WIN32 src/app/main.cpp src/app/practice.cpp src/app/input.cpp)
+add_executable(qlnext WIN32 src/app/main.cpp src/app/home.cpp src/app/practice.cpp src/app/input.cpp src/app/qlnext.rc)
 target_link_options(qlnext PRIVATE -municode -s)
 target_link_libraries(qlnext ui game live shell32 comdlg32)
 add_executable(test_view tests/test_view.cpp)

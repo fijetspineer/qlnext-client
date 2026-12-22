@@ -35,11 +35,24 @@ bool Menu::escape() {
 }
 
 void Menu::draw() {
-    if (!favsRead_) {
-        favsRead_ = true;
+    if (!stateRead_) {
+        stateRead_ = true;
         Lexer lx(var("ui_favorites"));
         std::string t;
         while (lx.next(t)) favs_.insert(t);
+        int f = 0, s = 0, d = 0, bots = 0, skill = 0, lg = 0;
+        if (sscanf(var("ui_servers").c_str(), "%d %d %d", &f, &s, &d) == 3) {
+            filter_ = std::clamp(f, 0, 6);
+            sort_ = std::clamp(s, 0, 4);
+            sortDown_ = d;
+        }
+        char map[64];
+        if (sscanf(var("ui_practice").c_str(), "%63s %d %d %d", map, &bots, &skill, &lg) == 4) {
+            practiceMap_ = map;
+            practiceBots_ = std::clamp(bots, 1, 7);
+            practiceSkill_ = std::clamp(skill, 0, 4);
+            lgOnly_ = lg;
+        }
     }
     if (page == Match && !sh.isLive) page = Play;
     ui.blocked = bool(ask_.go);
@@ -179,6 +192,11 @@ void Menu::favourite(const std::string& a) {
     sh.con->set("ui_favorites", l);
 }
 
+void Menu::keepPlace() {
+    sh.con->set("ui_servers", strf("%d %d %d", filter_, sort_, int(sortDown_)));
+    sh.con->set("ui_practice", strf("%s %d %d %d", practiceMap_.c_str(), practiceBots_, practiceSkill_, int(lgOnly_)));
+}
+
 void Menu::playPage(Rect q) {
     if (!scanned_) { scanned_ = true; sh.exec("findservers"); }
     if (nowNs() - listAt_ > 250000000LL) {   // sorted into groups a few times a second, not every frame
@@ -201,7 +219,7 @@ void Menu::playPage(Rect q) {
     const float pw = 420, lw = q.w - pw - 40;
     std::vector<std::string> tabs;
     for (int i = 0; i < 7; i++) tabs.push_back(strf("%s  %d", names[i], counts[i]));
-    if (const int c = ui.choice(q.x, q.y, tabs, filter_, lw - 300, 36); c >= 0) filter_ = c;
+    if (const int c = ui.choice(q.x, q.y, tabs, filter_, lw - 300, 36); c >= 0) { filter_ = c; keepPlace(); }
     const bool enter = ui.field({q.x + lw - 280, q.y, 280, 36}, search_, "Search, or an address to join");
     if (enter && search_.find('.') != search_.npos && search_.find(' ') == search_.npos) {
         const std::string t = search_;
@@ -257,6 +275,7 @@ void Menu::playPage(Rect q) {
                 sortDown_ = true;
             else
                 sort_ = 0;
+            keepPlace();
         }
     };
     head(1, cp, "Ping", 0);
@@ -391,6 +410,7 @@ void Menu::practicePane(Rect q) {   // a private game on this PC
     if (maps.empty())
         for (std::string m : {"thunderstruck", "campgrounds", "aerowalk", "bloodrun", "toxicity"})
             if (sh.fs->exists("maps/" + m + ".bsp")) maps.push_back(m);
+    if (std::find(maps.begin(), maps.end(), practiceMap_) == maps.end() && !maps.empty()) practiceMap_ = maps[0];
     ui.text(Font::Title, 26, q.x, q.y, "Play against bots", hi);
     float y = ui.paragraph(Font::Body, 17, q.x, q.y + 40, q.w,
         "A private game on this PC. Hitboxes can be shown here, and results stay out of your stats.", dim) + 18;
@@ -398,27 +418,34 @@ void Menu::practicePane(Rect q) {   // a private game on this PC
     row("Map");
     for (size_t i = 0; i < maps.size(); i++) {
         const Rect b{q.x, y, q.w, 32};
-        const bool on = int(i) == practiceMap_;
+        const bool on = maps[i] == practiceMap_;
         if (on || ui.hot(b)) ui.box(b, on ? hi : panel);
         ui.text(Font::Strong, 18, q.x + 12, y + 6, maps[i], on ? ink : hi);
-        if (ui.clicked(b)) practiceMap_ = int(i);
+        if (ui.clicked(b)) { practiceMap_ = maps[i]; keepPlace(); }
         y += 32;
     }
     y += 20;
     row("Bots");
-    if (const int c = ui.choice(q.x, y, {"1", "2", "3", "4", "5", "6", "7"}, practiceBots_ - 1, q.w); c >= 0)
+    if (const int c = ui.choice(q.x, y, {"1", "2", "3", "4", "5", "6", "7"}, practiceBots_ - 1, q.w); c >= 0) {
         practiceBots_ = c + 1;
+        keepPlace();
+    }
     y += 52;
     row("Skill");
-    if (const int c = ui.choice(q.x, y, {"Easy", "Medium", "Hard", "Expert", "Brutal"}, practiceSkill_, q.w); c >= 0)
+    if (const int c = ui.choice(q.x, y, {"Easy", "Medium", "Hard", "Expert", "Brutal"}, practiceSkill_, q.w); c >= 0) {
         practiceSkill_ = c;
+        keepPlace();
+    }
     y += 52;
     row("Weapons");
-    if (const int c = ui.choice(q.x, y, {"Lightning only", "All"}, lgOnly_ ? 0 : 1, q.w); c >= 0) lgOnly_ = !c;
+    if (const int c = ui.choice(q.x, y, {"Lightning only", "All"}, lgOnly_ ? 0 : 1, q.w); c >= 0) {
+        lgOnly_ = !c;
+        keepPlace();
+    }
     const bool go = ui.button({q.x, q.y + q.h - 92, q.w, 50}, "Start", Ui::Primary, !maps.empty());
     if (go || (ui.key == "ENTER" && !maps.empty())) {
         practice_ = false;
-        sh.practice(maps[size_t(std::clamp(practiceMap_, 0, int(maps.size()) - 1))], practiceBots_, practiceSkill_ + 1,
+        sh.practice(practiceMap_, practiceBots_, practiceSkill_ + 1,
             lgOnly_);
     }
     float x = q.x;

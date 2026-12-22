@@ -52,6 +52,7 @@ const std::vector<MapStyle> kMapStyles = {
 
 void registerLookVars(Console& con) {
     for (auto& v : kVars) con.cvar(v.name, v.def, v.help);
+    con.cvar("ui_look", "", "the map style in use");
     con.cvar("ui_preset", "", "the preset in use, empty for your own look");
     con.cvar("ui_presetParts", "15", "1 map, 2 players, 4 no beams, 8 crosshair colours");
 }

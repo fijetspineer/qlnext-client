@@ -141,7 +141,7 @@ Both settings live on the server and are not sent to clients, so a server that c
 
 * Local retail server, six game types with bots: no view snaps outside spawns and match end, no camera jumps, and the
   scoreboard lists every player.
-* `test_ui` renders every page offscreen, clicks through all of them, and checks config import, undo and fight
+* `test_ui` renders every page offscreen, clicks through all of them, and checks config import, undo, automatic saving (`core/settings.h`) and fight
   statistics.
 
 * 56,800 messages from nine real demos decode without error.

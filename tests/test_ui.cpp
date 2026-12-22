@@ -4,6 +4,7 @@
 #include "ui/menu.h"
 #include "game/looks.h"
 #include "audio/audio.h"
+#include <windows.h>
 #include <filesystem>
 #include <fstream>
 namespace stdfs = std::filesystem;
@@ -20,7 +21,7 @@ static void testConfigs(const std::string& dir, Console& con) {
     }
     ConfigFile c;
     check(loadConfig(p, con, c), "config file is read");
-    check(c.binds.size() == 3 && c.binds["W"] == "+forward", "binds are found");
+    check(c.data.binds.size() == 3 && c.data.binds["W"] == "+forward", "binds are found");
     check(c.get("cg_fov") == "110", "settings without set are found");
     con.set("com_maxfps", "0");
     con.set("password", "");
@@ -30,7 +31,7 @@ static void testConfigs(const std::string& dir, Console& con) {
     con.set("cg_playerLean", "0");
     con.binds.clear();
     con.bind("f", "+zoom");
-    importConfig(c, PART_VIDEO | PART_GAME, con);
+    importConfig(c, PART_VIDEO | PART_GAME, con);   // Quake Live file
     check(con.find("cg_fov")->i == 110 && con.find("r_fullbright")->i == 1 && con.find("r_mapOverBrightCap")->i == 190,
         "chosen parts are imported");
     check(con.find("sensitivity")->f == 3 && con.find("s_volume")->f == 0.5f && con.binding("w").empty(),
@@ -46,6 +47,73 @@ static void testConfigs(const std::string& dir, Console& con) {
     check(con.find("sensitivity")->f == 3 && con.binding("f") == "+zoom" && con.binding("w").empty(),
         "undo restores settings and binds");
     check(!loadConfig(dir + "/missing.cfg", con, c), "a missing file is refused");
+}
+
+// The settings file while the program runs: every change ends up in it, whatever else happens to the file.
+static void testStore(const std::string& dir) {
+    const std::string p = dir + "/store.cfg";
+    std::error_code ec;
+    stdfs::remove(p, ec);
+    auto fresh = [] {
+        auto c = std::make_unique<Console>();
+        registerGameVars(*c);
+        for (auto n : {"sensitivity", "r_msaa", "name", "ui_recent", "com_maxfps"}) c->cvar(n, "3");
+        c->cvar("password", "", "", false);
+        return c;
+    };
+    auto settle = [](SettingsStore& s, Console& c) {
+        bool in = false;
+        for (int i = 0; i < 90; i++) { in |= s.tick(c, nowNs()); Sleep(10); }
+        return in;
+    };
+    auto a = fresh();
+    SettingsStore sa;
+    sa.path = p;
+    ConfigFile was;
+    check(!sa.load(*a, was), "a new start has no settings file");
+    a->set("sensitivity", "1.25");
+    a->set("password", "secret");
+    a->bind("mouse4", "+zoom");
+    settle(sa, *a);
+    ConfigFile f;
+    check(readConfig(p, f) && f.get("sensitivity") == "1.25" && f.data.binds["MOUSE4"] == "+zoom" && f.version == kConfigVersion
+        && !f.data.vars.count("password"), "a change is saved without closing the program, passwords are not");
+    int odd = 0;
+    for (auto& [k, n] : a->names()) if (k != "password" && !settingPart(k)) { odd++; logf("no section: %s", n.c_str()); }
+    check(!odd && f.data.vars.size() + 1 >= a->names().size(), "every setting is in the file and has a section");
+    // two programs, and an editor, at the same time
+    auto b = fresh();
+    SettingsStore sb;
+    sb.path = p;
+    check(sb.load(*b, was), "a second program reads the same file");
+    for (auto& [k, v] : was.data.vars) b->set(k, v);
+    b->setBinds(was.data.binds);
+    b->set("cg_fov", "111");
+    a->set("cg_zoomfov", "44");
+    settle(sa, *a);
+    settle(sb, *b);
+    {
+        std::ofstream o(p, std::ios::app);
+        o << "seta r_msaa \"8\"\nseta newer_thing \"5\"\n";
+    }
+    sa.reread();
+    const bool in = settle(sa, *a);
+    a->set("cg_drawGun", "0");
+    settle(sa, *a);
+    readConfig(p, f);
+    check(in && a->find(std::string("cg_fov"))->i == 111 && a->find(std::string("r_msaa"))->i == 8, "changes from outside come in");
+    check(f.get("cg_fov") == "111" && f.get("cg_zoomfov") == "44" && f.get("cg_drawgun") == "0" && f.get("newer_thing") == "5"
+        && f.get("sensitivity") == "1.25", "and nobody's changes are lost");
+    // a saved config brings everything back, also what was at its default
+    a->set("ui_recent", "1.2.3.4");
+    check(saveConfig(*a, dir + "/kept.cfg") && readConfig(dir + "/kept.cfg", f) && !f.data.vars.count("ui_recent"),
+        "a saved config leaves out servers you were on");
+    a->set("r_bloom", "1");
+    a->set("r_msaa", "2");
+    a->set("sensitivity", "9");
+    importConfig(f, PART_ALL, *a);
+    check(a->find(std::string("r_bloom"))->i == 0 && a->find(std::string("r_msaa"))->i == 8 && a->find(std::string("sensitivity"))->f == 1.25f,
+        "loading it restores all of them");
 }
 
 static void testFights(const std::string& dir) {
@@ -318,6 +386,8 @@ int main(int argc, char** argv) {
         {"r_bump", "1"},
         {"r_renderScale", "1"},
         {"com_maxfps", "0"},
+        {"ui_servers", ""},
+        {"ui_practice", ""},
         {"password", ""},
         {"r_bloom", "0"},
         {"r_fullbright", "0"},
@@ -345,6 +415,7 @@ int main(int argc, char** argv) {
     if (!r.init(nullptr, W, H, &fs, &lib)) return 1;
     ClientGame game(r, au, con, fs, lib);
     testConfigs(dir, con);
+    testStore(dir);
     testFights(dir);
 
     // Sample data that looks like the real thing.
@@ -399,7 +470,7 @@ int main(int argc, char** argv) {
     sh.steam = &steam;
     sh.fs = &fs;
     sh.ql = findQuakeLive();
-    sh.home = dir;
+    sh.home = sh.exeDir = dir;
     sh.connect = [&](auto& a) { did = "connect " + a; };
     sh.waitFor = [&](auto& a) { did = "wait " + a; sh.waiting = a; };
     sh.playDemo = [&](auto& a) { did = "demo " + a; };

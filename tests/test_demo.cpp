@@ -3,6 +3,7 @@
 // Skips quickly to two seconds before each time; bench=1 renders every frame for reliable percentiles.
 #include "game/cgame.h"
 #include "net/demo.h"
+#include "core/settings.h"
 #include "sampler.h"
 #include <filesystem>
 
@@ -100,7 +101,9 @@ int main(int argc, char** argv) {
     double t = 0;
     int shot = 0;
     if (!cfg.empty()) {
-        con.execFile(cfg, true);
+        ConfigFile file;
+        readConfig(cfg, file);
+        for (auto& [k, v] : file.data.vars) con.set(k, v);
         for (auto& [k, v] : over) con.set(k, v);
         r.set.msaa = con.find("r_msaa") ? std::max(con.find("r_msaa")->i, 1) : 4;
         r.set.textureQuality = con.find("r_textureQuality") ? con.find("r_textureQuality")->i : 2;

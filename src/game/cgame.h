@@ -45,6 +45,8 @@ struct ScoreLine {
     bool alive = true;
 };
 
+void registerGameVars(Console& con);   // before the settings are read
+
 class ClientGame {
 public:
     ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const MaterialLib& lib);

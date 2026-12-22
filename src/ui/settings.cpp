@@ -981,7 +981,7 @@ void Menu::giveKey(const std::string& k) {
     capture_.clear();
     if (k == "ESCAPE") return;
     if (k == "BACKSPACE" || k == "DEL")
-        std::erase_if(sh.con->binds, [&](auto& b) { return iequals(b.second, cmd); });
+        sh.con->unbindCommand(cmd);
     else
         sh.con->bind(k, cmd);
     sh.rebind();
@@ -1158,7 +1158,7 @@ void Menu::offerConfig(const std::string& p) {
         return;
     }
     c.owner = "Opened file";
-    if (!configsRead_) { configs_ = findConfigs(sh.ql, sh.home, *sh.con); configsRead_ = true; }
+    if (!configsRead_) { findAll(); configsRead_ = true; }
     std::erase_if(configs_, [&](auto& x) { return x.path == c.path; });
     configs_.insert(configs_.begin(), c);
     configSel_ = c.path;
@@ -1167,7 +1167,7 @@ void Menu::offerConfig(const std::string& p) {
 }
 
 void Menu::saveConfigRow(Rect q) {
-    const bool enter = ui.field({q.x, q.y, q.w - 132, 40}, saveName_, "Save your settings as");
+    const bool enter = ui.field({q.x, q.y, q.w - 132, 40}, saveName_, "Keep these settings under a name");
     if (!(ui.button({q.x + q.w - 120, q.y, 120, 40}, "Save", Ui::Secondary, !saveName_.empty())
         || (enter && !saveName_.empty())))
         return;
@@ -1175,18 +1175,19 @@ void Menu::saveConfigRow(Rect q) {
     for (char ch : saveName_) if (isalnum(u8(ch)) || ch == ' ' || ch == '-' || ch == '_') n += ch;
     std::error_code ec;
     stdfs::create_directories(sh.home + "/configs", ec);
-    if (n.empty() || !sh.con->save(sh.home + "/configs/" + n + ".cfg")) { ui.toast("Could not save it", bad); return; }
+    if (n.empty() || !saveConfig(*sh.con, sh.home + "/configs/" + n + ".cfg")) { ui.toast("Could not save it", bad); return; }
     ui.toast("Saved as " + n);
     saveName_.clear();
     ui.editing = nullptr;
-    configs_ = findConfigs(sh.ql, sh.home, *sh.con);
+    findAll();
+    for (auto& c : configs_) if (c.owner == "Saved by you" && iequals(c.name, n)) configSel_ = c.path;
 }
 
 void Menu::configsTab(Rect q, Rect p) {
-    if (!configsRead_) { configsRead_ = true; configs_ = findConfigs(sh.ql, sh.home, *sh.con); }
-    ui.text(Font::Body, 18, q.x + 12, q.y + 8, "Any Quake Live config works. You can also drop one onto the window.",
-        dim);
+    if (!configsRead_) { configsRead_ = true; findAll(); }
+    ui.text(Font::Body, 18, q.x + 12, q.y + 8, "Every change is saved by itself. Quake Live configs work here too.", dim);
     float lx = q.x + q.w;
+    if (ui.link(lx, q.y + 8, "Open the folder", true)) sh.openFolder(sh.home);
     if (ui.link(lx, q.y + 8, "Open a file", true)) if (std::string f = sh.pickFile(); !f.empty()) offerConfig(f);
     if (configSel_.empty() && !configs_.empty()) configSel_ = configs_[0].path;
     const Rect lv{q.x, q.y + 44, q.w, q.h - 100};
@@ -1234,56 +1235,67 @@ void Menu::configsTab(Rect q, Rect p) {
     y += 20;
     ui.text(Font::Title, 21, p.x, y, "Take over", hi);
     y += 36;
-    static const struct {
-        int part;
-        const char *l, *d;
-    } kinds[] = {
-        {PART_MOUSE, "Mouse", "sensitivity, acceleration"},
-        {PART_VIDEO, "Look", "textures, white walls, brightness"},
-        {PART_GAME, "Game and HUD", "field of view, enemies, crosshair, beam"},
-        {PART_SOUND, "Sound", "volume, hit sounds"},
-        {PART_BINDS, "Keys", "every bind"},
-        {PART_PLAYER, "Player", "name, model, rail colours"}
-    };
-    for (auto& t : kinds) {
+    const bool ours = c.version > 0;
+    int& parts = ours ? oursParts_ : parts_;
+    for (auto& t : kSettingParts) {
+        if (t.part == PART_SYSTEM && !ours) continue;
         int n = 0;
         if (t.part == PART_BINDS)
-            n = int(c.binds.size());
+            n = int(c.data.binds.size());
         else
-            for (auto& [k, v] : c.vars) if (configPart(k) == t.part) { Cvar* x = sh.con->find(k); n += x && x->known; }
-        const bool on = (parts_ & t.part) && n;
-        if (ui.choice(p.x, y, {"No", "Yes"}, on, 120) >= 0 && n) parts_ ^= t.part;
-        const float w = ui.text(Font::Strong, 18, p.x + 122, y + 6, t.l, n ? hi : mute);
-        ui.textFit(Font::Body, 17, p.x + 134 + w, y + 7, p.w - 140 - w, strf("%s (%d)", t.d, n), mute);
+            for (auto& [k, v] : c.data.vars)
+                if (settingPart(k) == t.part && (ours || fromQuakeLive(k))) { Cvar* x = sh.con->find(k); n += x && x->known; }
+        const bool on = (parts & t.part) && n;
+        if (ui.choice(p.x, y, {"No", "Yes"}, on, 120) >= 0 && n) parts ^= t.part;
+        const float w = ui.text(Font::Strong, 18, p.x + 134, y + 6, t.title, n ? hi : mute);
+        ui.textFit(Font::Body, 17, p.x + 146 + w, y + 7, p.w - 152 - w, n ? t.about : "not in this config", mute);
         y += 40;
     }
-    if (c.unused)
+    if (!ours && c.unused)
         ui.paragraph(Font::Body, 16, p.x, y + 10, p.w,
-            strf("%d settings only the old engine uses are left out. So are passwords, frame caps and network "
-            "workarounds.", c.unused), mute);
+            strf("%d settings stay out: what only the old engine uses, passwords, fps limits and network workarounds.",
+            c.unused), mute);
     const float by = p.y + p.h - 92;
-    if (ui.button({p.x, by, p.w, 50}, "Import", Ui::Primary)) {
-        sh.con->save(sh.home + "/qlnext-before-import.cfg");
-        undo_ = sh.con->state();
-        ui.toast(importConfig(c, parts_, *sh.con));
-        canUndo_ = true;
+    auto after = [&] {
         sh.rebind();
         sh.apply();
+        sh.identity();
+        name_.clear();
+    };
+    if (ui.button({p.x, by, p.w, 50}, "Load", Ui::Primary)) {
+        const ConfigFile pick = c;
+        const int take = parts;
+        std::error_code ec;
+        stdfs::create_directories(sh.home + "/configs", ec);
+        saveConfig(*sh.con, sh.home + "/configs/Before the last load.cfg");   // so that it can be undone tomorrow, too
+        undo_ = sh.con->state();
+        ui.toast(importConfig(pick, take, *sh.con));
+        canUndo_ = true;
+        after();
+        findAll();
+        return;
     }
     lx = p.x;
-    if (canUndo_ && ui.link(lx, p.y + p.h - 26, "Undo the import")) {
+    if (canUndo_ && ui.link(lx, p.y + p.h - 26, "Undo")) {
         sh.con->restore(undo_);
         canUndo_ = false;
-        sh.rebind();
-        sh.apply();
+        after();
         ui.toast("Your previous settings are back");
     }
-    if (c.owner == "qlnext" && ui.link(lx, p.y + p.h - 26, "Delete this file")) {
+    if (c.owner == "Saved by you" && ui.link(lx, p.y + p.h - 26, "Save over it")) {
+        const std::string path = c.path, name = c.name;
+        ask_ = {"Save over " + name + "?", "It will hold your settings as they are now.", "Save", [this, path] {
+            ui.toast(saveConfig(*sh.con, path) ? "Saved" : "Could not save it");
+            findAll();
+        }};
+        return;
+    }
+    if (c.owner == "Saved by you" && ui.link(lx, p.y + p.h - 26, "Delete")) {
         const std::string path = c.path;
         ask_ = {"Delete " + c.name + "?", "The file is removed for good.", "Delete", [this, path] {
             std::error_code ec;
             stdfs::remove(path, ec);
-            configs_ = findConfigs(sh.ql, sh.home, *sh.con);
+            findAll();
             configSel_.clear();
         }};
     }

@@ -122,8 +122,8 @@ static Color palette(int i) {   // the game's 26-step weapon colour wheel
     return {c(0), c(2 / 3.0f), c(1 / 3.0f), 255};
 }
 
-ClientGame::ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const MaterialLib& lib) : r_(r), audio_(a),
-    con_(c), fs_(fs), lib_(lib) {
+void registerGameVars(Console& con) {
+    registerLookVars(con);
     for (auto [n, v, h] : std::initializer_list<std::array<const char*, 3>>{
         {"cg_fov", "100", "horizontal field of view"},
         {"cg_zoomfov", "30", "field of view while zoomed"},
@@ -280,7 +280,7 @@ ClientGame::ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const M
         {"s_items", "1", "pickups and respawns"},
         {"s_other", "1", "teleporters, jump pads, messages"}
     })
-        con_.cvar(n, v, h);
+        con.cvar(n, v, h);
     for (auto [n, v, h] : std::initializer_list<std::array<const char*, 3>>{
         {"cg_projectileNudge", "-1",
             "draws rockets and plasma this many ms further along, where they will be when your dodge "
@@ -291,15 +291,20 @@ ClientGame::ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const M
         {"cg_drawTeamOverlay", "1", "health and armour of your team"},
         {"cg_weaponConfig", "", "commands run when you change to any weapon"}
     })
-        con_.cvar(n, v, h);
+        con.cvar(n, v, h);
     for (int w = 1; w < WP_COUNT; w++) {
         const std::string k = kWeaponKeys[w];
-        con_.cvar("w_" + k + "_sens", "100", "sensitivity with this weapon, in percent");
-        con_.cvar("w_" + k + "_fov", "0", "field of view with this weapon, 0 = the normal one");
-        con_.cvar("w_" + k + "_zoom", "0", "zoomed field of view with this weapon, 0 = the normal one");
-        con_.cvar("w_" + k + "_crosshair", "", "crosshair code for this weapon, empty = the normal one");
-        con_.cvar("cg_weaponConfig_" + k, "", "commands run when you change to this weapon");
+        con.cvar("w_" + k + "_sens", "100", "sensitivity with this weapon, in percent");
+        con.cvar("w_" + k + "_fov", "0", "field of view with this weapon, 0 = the normal one");
+        con.cvar("w_" + k + "_zoom", "0", "zoomed field of view with this weapon, 0 = the normal one");
+        con.cvar("w_" + k + "_crosshair", "", "crosshair code for this weapon, empty = the normal one");
+        con.cvar("cg_weaponConfig_" + k, "", "commands run when you change to this weapon");
     }
+}
+
+ClientGame::ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const MaterialLib& lib) : r_(r), audio_(a),
+    con_(c), fs_(fs), lib_(lib) {
+    registerGameVars(con_);
     auto M = [&](const char* n, Surface k = Surface::Ui) { return r_.registerMaterial(n, k); };
     for (int i = 0; i < 64; i++) {
         itemModels_[i][0] = itemModels_[i][1] = itemIcons_[i] = -1;
@@ -342,7 +347,6 @@ ClientGame::ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const M
     matShadow_ = M("markShadow");
     mBeamCore_ = M("*beamcore");
     mBeamGlow_ = M("*beamglow");
-    registerLookVars(con_);
     matNail_ = M("nailtrail");
     crosshairs_[0] = -1;
     for (int i = 1; i < 30; i++) crosshairs_[i] = M(strf("gfx/2d/crosshair%d", i).c_str());
