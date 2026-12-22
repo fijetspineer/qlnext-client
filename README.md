@@ -23,14 +23,6 @@ You need 64-bit Windows 10 or 11 and Quake Live installed on Steam. Steam has to
 Get the zip from [releases](../../releases), unpack it and start `qlnext.exe`. Settings, demos and stats are saved next to it.
 It only reads your Quake Live folder and never changes it.
 
-## Good to know
-
-- Escape opens the menu. The keys for each page are at the bottom.
-- Press `W` on a full server and it joins when someone leaves.
-- In demos, `N` and `P` jump to the next or last frag.
-- `bind x "+weapon 6"` holds the LG only while you press x. `bind x "weapon 6 8 3"` picks the first one with ammo.
-- The console knows the Quake Live commands. Type `cvarlist crosshair` to search.
-
 ## Build
 
 Install CMake, Ninja and [WinLibs](https://winlibs.com) GCC, then:
