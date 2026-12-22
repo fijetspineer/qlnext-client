@@ -31,16 +31,6 @@ It only reads your Quake Live folder and never changes it.
 - `bind x "+weapon 6"` holds the LG only while you press x. `bind x "weapon 6 8 3"` picks the first one with ammo.
 - The console knows the Quake Live commands. Type `cvarlist crosshair` to search.
 
-## Fair play
-
-No wallhacks and no aim help. Hitboxes only show in demos, when you watch, and on your own server.
-
-## Missing
-
-- downloading workshop maps (join once with the normal game first)
-- voice chat and friends
-- wall marks, portals and some game mode extras
-
 ## Build
 
 Install CMake, Ninja and [WinLibs](https://winlibs.com) GCC, then:
