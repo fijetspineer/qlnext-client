@@ -2,12 +2,19 @@
 
 A Quake Live client written from scratch, mostly for LG duels. You play on the normal servers with your Steam account.
 
+![LG fight on white walls](docs/images/duel.jpg)
+
 - jumps, shots and weapon switches show up right away instead of after your ping
 - runs at thousands of fps, and fps doesn't change how you move
 - own sensitivity, fov, zoom and crosshair for every weapon
 - saves your LG fights: accuracy, damage, who won, where your shots went
 - white, dark or plain walls, enemy colours, custom crosshairs and hit sounds
 - takes over your Quake Live config and binds
+
+| | |
+|---|---|
+| ![Dark walls](docs/images/close.jpg) | ![Settings for one weapon](docs/images/weapons.jpg) |
+| ![Enemy colours](docs/images/enemies.jpg) | ![Crosshair settings](docs/images/crosshair.jpg) |
 
 ## Install
 
@@ -46,4 +53,4 @@ Notes on the netcode, movement and hitboxes are in [docs/ANALYSIS.md](docs/ANALY
 
 ## Licence
 
-[GPL-2.0-or-later](LICENSE). Not made or approved by id Software, Bethesda or Valve. No game files in here.
+[GPL-2.0-or-later](LICENSE). Not made or approved by id Software, Bethesda or Valve. No game files in here, the pictures are screenshots.
