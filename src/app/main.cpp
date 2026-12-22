@@ -1,0 +1,1553 @@
+#include <winsock2.h>
+#include "app/input.h"
+#include "game/cgame.h"
+#include "net/demo.h"
+#include "net/steam.h"
+#include "ui/menu.h"
+#include "app/priority.h"
+#include "app/practice.h"
+#include "game/looks.h"
+#include <windowsx.h>
+#include <shellapi.h>
+#include <commdlg.h>
+#include <filesystem>
+#include <csignal>
+namespace stdfs = std::filesystem;
+
+static struct App* g_app = nullptr;
+static std::deque<std::string> g_log;
+static std::mutex g_logM;
+
+struct App : MessageSink {
+    // ---- parts ----
+    HWND wnd = nullptr;
+    Console con;
+    Vfs fs;
+    MaterialLib lib;
+    Renderer r;
+    Audio audio;
+    Input input;
+    std::unique_ptr<ClientGame> game;
+    LiveClient live;
+    Steam steam;
+    ServerBrowser browser;
+    DemoReader demo;
+    Gamestate liveGs;
+    PracticeServer practice;
+    Priority priority;
+    bool full = false;
+    RECT windowed{};
+    int hz = 60;
+    std::string sentInfo;
+    i64 infoAt = 0;
+    std::string ql, home;
+    bool quit = false, active = true, noGrab = false;
+    enum Mode { Menu, Live, Demo } mode = Menu;
+    enum Overlay { None, MenuOv, ConsoleOv, ChatOv } overlay = MenuOv;
+    std::string typed, chatCmd = "say";
+    std::vector<std::string> history;
+    size_t histPos = 0;
+    int conScroll = 0;
+    double demoTime = 0, demoSpeed = 1;
+    bool demoPaused = false;
+    Shell sh;
+    Ui ui{r};
+    ::Menu pages{ui, sh};
+    Vec2 mouse;
+    bool click = false, dbl = false, mouseDown = false, hand = false;
+    int wheel = 0;
+    std::string uiKey;
+    i64 ignoreClick = 0;
+    std::function<void()> pending;
+    std::vector<std::string> recent;
+    int weapon = 0, lastSpawn = -1, weaponBefore = 0;
+    std::map<std::string, int> heldWeapon;   // key -> the weapon to go back to when it is let go
+    bool zoomOn = false;   // for cg_zoomToggle
+    i64 waitAsked = 0;
+    // demo timeline: every frag of the watched player, found by reading the file once in the background
+    struct Mark { int time; bool frag; };
+    std::vector<Mark> marks;
+    std::mutex marksM;
+    std::thread marker;
+    std::atomic<bool> markStop{false};
+    i64 mouseMovedAt = 0;
+    std::atomic<int> cmdWeapon{0}, cmdFov{100};
+    std::atomic<bool> cmdTalk{false};
+    std::vector<float> frameMs;
+    std::string autoShot;
+    double autoQuit = 0;
+    Cvar *maxfps, *sens, *mYaw, *mPitch, *mAccel, *zoomSens, *vol, *name, *rate, *cmdrate, *dup, *nudge, *viewAhead,
+        *autorec;
+    Cvar* cv(const char* n, const char* d, const char* h) { return con.cvar(n, d, h); }
+    int I(const char* n) { return con.find(n)->i; }
+    float F(const char* n) { return con.find(n)->f; }
+
+    // ---- settings ----
+    void registerCvars() {
+        registerLookVars(con);
+        con.cvar("ui_look", "", "");
+        maxfps = cv("com_maxfps", "0", "frame cap; 0 = twice the monitor refresh, -1 = unlimited");
+        sens = cv("sensitivity", "3", "mouse sensitivity, same scale as Quake Live");
+        mYaw = cv("m_yaw", "0.022", "");
+        mPitch = cv("m_pitch", "0.022", "negative inverts");
+        mAccel = cv("cl_mouseAccel", "0", "");
+        zoomSens = cv("cg_zoomSensitivity", "1", "0 keeps raw sensitivity while zoomed, 1 scales with the view");
+        vol = cv("s_volume", "0.5", "");
+        name = cv("name", "", "player name; empty uses your Steam name");
+        rate = cv("rate", "25000", "bytes per second");
+        cmdrate = cv("cl_cmdrate", "250", "movement commands per second, 60-500; independent of frame rate");
+        dup = cv("cl_packetdup", "1", "repeat recent commands to survive packet loss, 0-5");
+        nudge = cv("cl_extraDelay", "0", "extra ms of smoothing on bad connections");
+        viewAhead = cv("cl_viewAhead", "-1",
+            "show enemies this many ms earlier, 0-25; -1 = as much as your ping needs");
+        autorec = cv("cl_autoRecordDemo", "0", "record every match");
+        for (auto [n, d, h] : std::initializer_list<std::array<const char*, 3>>{
+            {"r_fullscreen", "1", "borderless fullscreen"},
+            {"r_width", "1600", "window size"},
+            {"r_height", "900", ""},
+            {"r_vsync", "0", ""},
+            {"r_msaa", "4", "anti-aliasing samples: 1, 2, 4, 8"},
+            {"r_renderScale", "1", "0.5 - 2"},
+            {"r_textureQuality", "2", "0 original, 1 filtered, 2 reworked"},
+            {"r_picmip", "0", "flatten textures; 10 = plain colours"},
+            {"r_vertexLight", "0", "smooth per-vertex light instead of light maps"},
+            {"r_bloom", "1", ""},
+            {"r_bump", "1", "surface relief strength"},
+            {"r_specular", "1", "surface shine strength"},
+            {"r_brightness", "1", "overall brightness"},
+            {"r_gamma", "1", ""},
+            {"r_saturation", "1.05", ""},
+            {"r_contrast", "1", ""},
+            {"r_sharpen", "0", "0 - 1"},
+            {"r_fullbright", "0", "plain white walls that keep their lighting"},
+            {"r_mapOverBrightBits", "2", "world light strength, 0-4"},
+            {"r_mapOverBrightCap", "255", "limits how bright walls get, 0-255"},
+            {"ui_dpi", "800", "your mouse's DPI, used to show cm per turn"},
+            {"ui_favorites", "", ""},
+            {"ui_backdrop", "", "map shown behind the menu"},
+            {"cfg_version", "0", ""},
+            {"model", "sarge", ""},
+            {"headmodel", "sarge", ""},
+            {"color1", "7", "weapon colour"},
+            {"color2", "25", ""},
+            {"handicap", "100", ""},
+            {"cg_autoHop", "1", "hold jump to keep hopping"},
+            {"cg_autoAction", "0", ""},
+            {"cg_predictItems", "1", ""},
+            {"cg_switchOnEmpty", "1", "change weapon when out of ammo"},
+            {"cg_zoomToggle", "0", "1: press once to zoom in, again to zoom out"},
+            {"s_headphones", "0", "1: sound placed around you for headphones"},
+            {"password", "", "server password (not saved)"},
+            {"ui_recent", "", ""}
+        })
+            con.cvar(n, d, h, std::string(n) != "password");
+    }
+
+    void applyRender(bool first = false) {
+        RenderSettings o = r.set;
+        auto& s = r.set;
+        s.msaa = std::clamp(I("r_msaa"), 1, 8);
+        s.renderScale = std::clamp(F("r_renderScale"), 0.5f, 2.0f);
+        applyLook(con, s);
+        s.vsync = I("r_vsync");
+        s.bump = F("r_bump");
+        s.specular = F("r_specular");
+        s.exposure = std::max(F("r_brightness"), 0.1f);
+        s.gamma = F("r_gamma");
+        if (first) return;
+        if (bool(I("r_fullscreen")) != full) setFullscreen(I("r_fullscreen"));
+        if (o.msaa != s.msaa || o.renderScale != s.renderScale) r.applySettings();
+        if (o.textureQuality != s.textureQuality || o.picmip != s.picmip) r.reloadTextures();
+    }
+
+    // ---- window ----
+    void readRefresh() {
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof mi;
+        GetMonitorInfoW(MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST), &mi);
+        DEVMODEW dm{};
+        dm.dmSize = sizeof dm;
+        if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm))
+            hz = std::max(int(dm.dmDisplayFrequency), 60);
+    }
+
+    void setFullscreen(bool on) {
+        // covers the monitor the window is on; Windows then shows frames directly, without its own compositing
+        con.set("r_fullscreen", on ? "1" : "0");
+        if (on == full || !wnd) return;
+        MONITORINFO mi{};
+        mi.cbSize = sizeof mi;
+        GetMonitorInfoW(MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST), &mi);
+        const RECT &m = mi.rcMonitor, &w = mi.rcWork;
+        full = on;
+        const bool held = input.captured();
+        if (held) ClipCursor(nullptr);
+        if (on) {
+            GetWindowRect(wnd, &windowed);
+            SetWindowLongPtrW(wnd, GWL_STYLE, LONG_PTR(WS_POPUP | WS_VISIBLE));
+            SetWindowPos(wnd, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top,
+                SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        } else {
+            RECT r0 = windowed;
+            if (r0.right <= r0.left) {
+                r0 = {0, 0, std::max(I("r_width"), 640), std::max(I("r_height"), 360)};
+                AdjustWindowRect(&r0, WS_OVERLAPPEDWINDOW, FALSE);
+                const LONG rw = std::min(r0.right - r0.left, w.right - w.left),
+                    rh = std::min(r0.bottom - r0.top, w.bottom - w.top);
+                r0 = {w.left + (w.right - w.left - rw) / 2, w.top + (w.bottom - w.top - rh) / 2, 0, 0};
+                r0.right = r0.left + rw;
+                r0.bottom = r0.top + rh;
+            }
+            SetWindowLongPtrW(wnd, GWL_STYLE, LONG_PTR(WS_OVERLAPPEDWINDOW | WS_VISIBLE));
+            SetWindowPos(wnd, HWND_NOTOPMOST, r0.left, r0.top, r0.right - r0.left, r0.bottom - r0.top,
+                SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        }
+        if (held) {
+            RECT c;
+            GetClientRect(wnd, &c);
+            MapWindowPoints(wnd, nullptr, reinterpret_cast<POINT*>(&c), 2);
+            ClipCursor(&c);
+        }
+        readRefresh();
+    }
+
+    std::string gameConfig() {
+        std::error_code ec;
+        stdfs::path best;
+        stdfs::file_time_type t{};
+        for (auto& e : stdfs::directory_iterator(ql, ec))
+            if (e.is_directory(ec))
+                for (auto n : {"repconfig.cfg", "qzconfig.cfg"}) {
+                    auto p = e.path() / "baseq3" / n;
+                    if (stdfs::exists(p, ec)) {
+                        auto w = stdfs::last_write_time(p, ec);
+                        if (best.empty() || w > t) { best = p; t = w; }
+                    }
+                }
+        return best.empty() ? "" : best.parent_path().string();
+    }
+
+    void importQuakeLive(const std::set<std::string>* only = nullptr) {
+        // carries over the player's own binds and settings; `only` limits it to settings that are new in this version
+        const std::string dir = gameConfig();
+        if (dir.empty()) {
+            if (!only) defaults();
+            return;
+        }
+        int n = 0, b = 0;
+        for (auto f : {"/qzconfig.cfg", "/repconfig.cfg"}) {
+            ConfigFile c;
+            if (!loadConfig(dir + f, con, c)) continue;
+            if (only) {
+                for (auto& [k, v] : c.vars) if (only->count(k) && configPart(k)) { con.set(k, v); n++; }
+            } else {
+                importConfig(c, PART_ALL, con);
+                n += c.used;
+                b += int(c.binds.size());
+            }
+        }
+        if (!only && con.binds.empty()) defaults();
+        logf("took over %d settings and %d binds from your Quake Live config", n, b);
+        if (n)
+            tell(only ? "Also took over your white walls, brightness and key display from Quake Live."
+                : "Took over your Quake Live settings and binds.", false);
+    }
+
+    // Styles that no longer exist become the nearest one that does.
+    void fromOldLooks() {
+        auto fix = [&](const char* n, int least, int most, const char* to) {
+            if (const Cvar* c = con.find(n); c && c->i >= least && c->i <= most) con.set(n, to);
+        };
+        fix("cg_enemyStyle", 4, 99, "1");
+        fix("cg_teamStyle", 4, 99, "1");
+        fix("cg_beam", 2, 6, "1");
+        fix("cg_enemyBeam", 2, 99, "1");
+        fix("cg_railStyle", 1, 2, "0");
+        fix("cg_crosshairHitStyle", 4, 99, "1");
+        fix("r_sky", 2, 99, "0");
+        const std::string l = con.find("ui_look")->value;
+        con.set("ui_look", l == "Clean white" ? "White" : l == "Graphite" ? "Dark" : l == "Reworked" ? "Sharpened"
+            : l == "Original" ? l : "");
+    }
+
+    void defaults() {
+        con.exec(
+            "bind w +forward;bind s +back;bind a +moveleft;bind d +moveright;bind SPACE +moveup;bind CTRL " "+movedown;bind SHIFT +speed;bind MOUSE1 +attack;bind MOUSE2 +zoom;bind TAB +scores;bind ENTER " "messagemode;bind t messagemode2;bind ` toggleconsole;bind ESCAPE togglemenu;bind MWHEELUP " "weapnext;bind MWHEELDOWN weapprev;bind 1 \"weapon 1\";bind 2 \"weapon 2\";bind 3 \"weapon " "3\";bind 4 \"weapon 4\";bind 5 \"weapon 5\";bind 6 \"weapon 6\";bind 7 \"weapon 7\";bind 8 " "\"weapon 8\";bind 9 \"weapon 9\";bind F1 \"vote yes\";bind F2 \"vote no\";bind F3 readyup");
+    }
+
+    void registerCommands() {
+        auto C = [&](const char* n, const char* h, std::function<void(const Console::Args&)> f) {
+            con.command(n, h, std::move(f));
+        };
+        C("quit", "leave the program", [&](auto&) { quit = true; });
+        C("connect", "connect <address>", [&](auto& a) {
+            if (a.size() > 1) connectTo(a[1]);
+        });
+        C("disconnect", "leave the server or demo", [&](auto&) { leave(""); });
+        C("reconnect", "join the last server again", [&](auto&) {
+            if (!live.address.empty()) connectTo(live.address);
+        });
+        C("demo", "demo <file>", [&](auto& a) {
+            if (a.size() > 1) playDemo(a[1]);
+        });
+        C("toggleconsole", "", [&](auto&) {
+            overlay = overlay == ConsoleOv ? (mode == Menu ? MenuOv : None) : ConsoleOv;
+            typed.clear();
+        });
+        C("togglemenu", "", [&](auto&) {
+            overlay = overlay == MenuOv && mode != Menu ? None : MenuOv;
+            ui.editing = nullptr;
+            if (mode == Live && overlay == MenuOv) { pages.open(::Menu::Match); live.command("score"); }
+        });
+        C("togglefullscreen", "same as Alt+Enter", [&](auto&) { setFullscreen(!full); });
+        C("practice", "practice <map> [bots] [skill] [lg|all]", [&](auto& a) {
+            startPractice(a.size() > 1 ? a[1] : "thunderstruck", a.size() > 2 ? atoi(a[2].c_str()) : 3,
+                a.size() > 3 ? atoi(a[3].c_str()) : 3, a.size() < 5 || a[4] != "all");
+        });
+        C("ui_page", "ui_page <play|match|stats|demos|settings> [section]", [&](auto& a) {
+            static const char* n[] = {"play", "match", "stats", "demos", "settings"};
+            for (int i = 0; i < ::Menu::PageCount; i++)
+                if (a.size() > 1 && iequals(a[1], n[i])) {
+                    overlay = MenuOv;
+                    pages.open(::Menu::Page(i));
+                    if (a.size() > 2) pages.tab = std::clamp(atoi(a[2].c_str()), 0, int(::Menu::TabCount) - 1);
+                }
+        });
+        C("messagemode", "chat to everyone", [&](auto&) {
+            if (mode == Live) {
+                overlay = ChatOv;
+                chatCmd = "say";
+                typed.clear();
+            }
+        });
+        C("messagemode2", "chat to your team", [&](auto&) {
+            if (mode == Live) {
+                overlay = ChatOv;
+                chatCmd = "say_team";
+                typed.clear();
+            }
+        });
+        C("weapon", "weapon <n> [n...]: the first of these you have and have ammo for", [&](auto& a) {
+            pickWeapon(a);
+        });
+        C("weapnext", "", [&](auto&) { cycleWeapon(1); });
+        C("weapprev", "", [&](auto&) { cycleWeapon(-1); });
+        C("weaplast", "previous weapon", [&](auto&) {
+            if (weaponBefore) selectWeapon(weaponBefore);
+        });
+        C("next_frag", "jump to the next frag in a demo", [&](auto&) { seekFrag(1); });
+        C("prev_frag", "", [&](auto&) { seekFrag(-1); });
+        C("screenshot", "save a PNG", [&](auto&) {
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            stdfs::create_directories(home + "/screenshots");
+            autoShot = home + strf("/screenshots/%04d%02d%02d-%02d%02d%02d-%03d.png", t.wYear, t.wMonth, t.wDay,
+                t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+        });
+        C("vid_restart", "", [&](auto&) { r.applySettings(); r.reloadTextures(); });
+        C("findservers", "refresh the server list", [&](auto&) {
+            std::string why;
+            steam.init(why);
+            if (!steam.ready()) tell(why);
+            browser.steam = &steam;
+            browser.refresh(recent);
+        });
+        C("exec", "exec <name>: run a config from this folder's configs, or import one from Quake Live", [&](auto& a) {
+            if (a.size() < 2) return;
+            const std::string f = con.locate ? con.locate(a[1]) : a[1];
+            std::error_code ec;
+            if (!stdfs::exists(f, ec)) { logf("cannot find a config called %s", a[1].c_str()); return; }
+            // old frame caps and network workarounds stay out
+            if (lower(f).starts_with(lower(ql))) {
+                ConfigFile c;
+                if (loadConfig(f, con, c)) { logf("%s", importConfig(c, PART_ALL, con).c_str()); input.rebind(); }
+            } else
+                con.execFile(f);
+        });
+        C("writeconfig", "save settings now", [&](auto&) { save(); });
+        C("importconfig", "take over your Quake Live settings again", [&](auto&) {
+            importQuakeLive();
+            input.rebind();
+        });
+        C("cvarlist", "search settings", [&](auto& a) {
+            for (auto& n : con.complete(""))
+                if (a.size() < 2 || lower(n).find(lower(a[1])) != n.npos)
+                    logf("%-28s %s", n.c_str(), con.helpFor(n).c_str());
+        });
+        C("demo_seek", "demo_seek <seconds>", [&](auto& a) {
+            if (a.size() > 1) seekDemo(demoTime + atof(a[1].c_str()) * 1000);
+        });
+        C("demo_pause", "", [&](auto&) { demoPaused = !demoPaused; });
+        C("demo_speed", "", [&](auto& a) {
+            if (a.size() > 1) demoSpeed = std::clamp(atof(a[1].c_str()), 0.05, 16.0);
+        });
+        for (auto n : {
+            "+forward", "+back", "+moveleft", "+moveright", "+moveup", "+movedown", "+speed", "+attack", "+zoom",
+            "+scores", "+button2", "+button3", "+chat", "+left", "+right", "+lookup", "+lookdown", "+mlook", "+strafe",
+            "+acc", "+weapon"
+        })
+            C(n, "", [](auto&) {});
+        con.unknown = [&](const std::string& s) {
+            if (mode == Live)
+                live.command(s);
+            else
+                logf("unknown command \"%s\"", s.c_str());
+        };
+    }
+
+    void save() {
+        std::string l;
+        for (auto& s : recent) l += (l.empty() ? "" : " ") + s;
+        con.set("ui_recent", l);
+        con.save(home + "/qlnext.cfg");
+    }
+
+    // ---- sessions ----
+    void onGamestate() override {
+        if (mode == Live) {
+            game->setGamestate(liveGs);
+            if (!game->mapError.empty()) {
+                std::string e = game->mapError;
+                live.disconnect();
+                game->loadBackdrop(con.find("ui_backdrop")->value);
+                leave("You do not have the map \"" + game->mapName
+                    + "\". Join once with Quake Live so Steam downloads it, then try again.");
+                return;
+            }
+            live.loaded();
+            lastSpawn = -1;
+            con.set("ui_backdrop", game->mapName);
+        } else
+            game->setGamestate(demo.parser.gs);
+    }
+
+    void onServerCommand(int, const std::string& s) override { game->serverCommand(s); }
+    void onSnapshot(const Snapshot& s) override { game->addSnapshot(s); }
+
+    std::string userinfo() {
+        std::string n = name->value.empty() ? steam.personaName() : name->value;
+        if (n.empty()) n = "UnnamedPlayer";
+        std::string u;
+        auto P = [&](const char* k, std::string v) {
+            std::erase_if(v, [](char c) { return c == '\\' || c == '"' || c == ';'; });
+            u += std::string("\\") + k + "\\" + v;
+        };
+        P("name", n);
+        P("rate", rate->value);
+        P("snaps", "40");
+        for (auto k : {"model", "headmodel", "color1", "color2", "handicap", "cg_autoHop", "cg_autoAction",
+            "cg_predictItems"})
+            P(k, con.find(k)->value);
+        P("sex", "male");
+        if (!con.find("password")->value.empty()) P("password", con.find("password")->value);
+        return u;
+    }
+
+    static bool ownAddress(const std::string& a) {
+        return a.starts_with("127.") || a.starts_with("localhost") || a.starts_with("192.168.") || a.starts_with("10.");
+    }
+
+    void startPractice(const std::string& map, int bots, int skill, bool lg) {
+        leave("");
+        std::string why;
+        if (!practice.start(ql, home, map, bots, skill, lg, why)) { tell(why); return; }
+        const auto keep = recent;
+        connectTo(PracticeServer::kAddress);
+        recent = keep;
+    }
+
+    void sendIdentity() {
+        if (mode != Live || live.state() != LinkState::Active) return;
+        const std::string u = userinfo();
+        if (u == sentInfo) return;
+        sentInfo = u;
+        live.command("userinfo \"" + u + "\"");
+    }
+
+    void connectTo(std::string a) {
+        leave("");
+        std::string why;
+        const bool local = a.starts_with("127.") || a.starts_with("localhost");
+        if (!steam.init(why) && !local) {
+            tell(why);
+            overlay = MenuOv;
+            return;
+        }
+        if (a.find(':') == a.npos) a += ":27960";
+        std::erase(recent, a);
+        recent.insert(recent.begin(), a);
+        if (recent.size() > 8) recent.pop_back();
+        AuthTicket t = steam.newTicket();
+        if (!steam.ready()) {
+            t.steamId = 76561197960265729ull;
+            t.ticket.assign(64, 0);
+        } else if (t.ticket.empty()) { tell("Steam did not issue a login ticket. Does this account own Quake Live?"); return; }
+        live.recordDir = autorec->i ? home + "/demos" : "";
+        live.setPaks(fs.packCrcs());
+        sentInfo = userinfo();
+        game->net.ownServer = ownAddress(a);
+        if (!live.connect(a, sentInfo, std::move(t))) { tell(live.message()); return; }
+        mode = Live;
+        overlay = None;
+        pages.notice.clear();
+        weapon = 0;
+    }
+
+    void leave(const std::string& why) {
+        if (mode == Live) { live.disconnect(); steam.cancelTicket(); }
+        // a full server keeps us waiting for a slot; anything else ends the wait
+        if (!sh.waiting.empty() && mode == Live && lower(why).find("full") == why.npos) sh.waiting.clear();
+        stopMarks();
+        heldWeapon.clear();
+        zoomOn = false;
+        if (mode == Live || practice.running()) practice.stop();
+        audio.stopAll();
+        if (mode != Menu) {
+            overlay = MenuOv;
+            game->leaveGame();
+            if (pages.page == ::Menu::Match) pages.open(::Menu::Play);
+        }
+        mode = Menu;
+        tell(why, why != "Demo finished.");
+    }
+
+    void playDemo(const std::string& f) {
+        leave("");
+        std::string p = f;
+        std::error_code ec;
+        if (!stdfs::exists(p, ec))
+            for (auto& d : demoFiles())
+                if (stdfs::path(d).filename().string() == f || stdfs::path(d).stem().string() == f) p = d;
+        if (!demo.open(p)) { tell("Cannot open that demo."); return; }
+        mode = Demo;
+        overlay = None;
+        demoTime = demo.first;
+        demoPaused = false;
+        demoSpeed = 1;
+        pages.notice.clear();
+        findMarks(p);
+    }
+
+    void stopMarks() {
+        markStop = true;
+        if (marker.joinable()) marker.join();
+        std::lock_guard l(marksM);
+        marks.clear();
+    }
+
+    void findMarks(const std::string& file) {
+        stopMarks();
+        markStop = false;
+        marker = std::thread([this, file] {
+            DemoReader d;
+            if (!d.open(file)) return;
+            struct Find : MessageSink {
+                std::map<int, int> seen;   // an event stays in several updates; it counts once
+                std::vector<Mark> out;
+
+                void onSnapshot(const Snapshot& s) override {
+                    for (auto& e : s.entities) {
+                        if (e.eType != ET_EVENTS + 58) continue;
+                        const auto it = seen.find(e.number);
+                        const bool fresh = it == seen.end() || s.serverTime - it->second > 120;
+                        seen[e.number] = s.serverTime;
+                        const int who = e.otherEntityNum, by = e.otherEntityNum2, me = s.ps.clientNum;
+                        if (fresh && (who == me || by == me)) out.push_back({s.serverTime, who != me});
+                    }
+                }
+            } f;
+            while (!markStop && d.next(f)) {}
+            std::lock_guard l(marksM);
+            if (!markStop) marks = std::move(f.out);
+        });
+    }
+
+    void seekFrag(int dir) {   // two and a half seconds before it, so you see it happen
+        if (mode != Demo) return;
+        int to = -1;
+        {
+            std::lock_guard l(marksM);
+            for (auto& m : marks) {
+                if (!m.frag) continue;
+                const double at = m.time - 2500;
+                if (dir > 0 && at > demoTime + 200) { to = int(at); break; }
+                if (dir < 0 && at < demoTime - 1500) to = int(at);
+            }
+        }
+        if (to >= 0) seekDemo(to);
+    }
+
+    void seekDemo(double t) {
+        if (mode != Demo) return;
+        t = std::clamp(t, double(demo.first), double(demo.last) - 100);
+        if (t < demoTime || t > demoTime + 2000) {
+            demo.rewind();
+            struct Skip : MessageSink {
+                App* a;
+                double upTo;
+                bool gs = false;
+                void onGamestate() override { a->game->setGamestate(a->demo.parser.gs); }
+
+                void onServerCommand(int, const std::string& s) override {
+                    if (s.starts_with("cs ") || s.starts_with("scores") || s.starts_with("smscores"))
+                        a->game->serverCommand(s);
+                }
+
+                void onSnapshot(const Snapshot& s) override {
+                    if (s.serverTime >= upTo - 100) a->game->addSnapshot(s);
+                    last = s.serverTime;
+                }
+
+                int last = 0;
+            } k;
+            k.a = this;
+            k.upTo = t;
+            while (k.last < t && demo.next(k)) {}
+        }
+        demoTime = t;
+    }
+
+    std::vector<std::string> demoFiles() {
+        std::vector<std::string> v;
+        std::error_code ec;
+        auto add = [&](const stdfs::path& p) {
+            for (auto& e : stdfs::directory_iterator(p, ec))
+                if (e.path().extension() == ".dm_91") v.push_back(e.path().string());
+        };
+        add(home + "/demos");
+        for (auto& e : stdfs::directory_iterator(ql, ec)) if (e.is_directory(ec)) add(e.path() / "baseq3" / "demos");
+        std::sort(v.begin(), v.end(), [](auto& a, auto& b) {
+            std::error_code e;
+            return stdfs::last_write_time(a, e) > stdfs::last_write_time(b, e);
+        });
+        return v;
+    }
+
+    // ---- weapons ----
+    void selectWeapon(int w) {
+        const PlayerState* p = game->playerState();
+        if (!p || w < 1 || w >= WP_COUNT) return;
+        if (!(p->stats[STAT_WEAPONS] & (1 << w)) || w == weapon) return;
+        weaponBefore = weapon;
+        weapon = w;
+        cmdWeapon = w;
+        if (mode == Live) live.wake();   // the change leaves now, not with the next tick
+        weaponChanged();
+    }
+
+    // Quake Live's per-weapon commands
+    void weaponChanged() {
+        for (const std::string& n : {std::string("cg_weaponConfig"),
+            std::string("cg_weaponConfig_") + kWeaponKeys[weapon]})
+            if (const Cvar* c = con.find(n); c && !c->value.empty()) con.exec(std::string(c->value));
+    }
+
+    // "6 8 3 5": the first one that is there and loaded
+    void pickWeapon(const Console::Args& a) {
+        const PlayerState* p = game->playerState();
+        if (!p) return;
+        for (size_t i = 1; i < a.size(); i++) {
+            const int w = atoi(a[i].c_str());
+            if (w < 1 || w >= WP_COUNT || !(p->stats[STAT_WEAPONS] & (1 << w))) continue;
+            if (a.size() > 2 && w != WP_GAUNTLET && p->ammo[w] == 0) continue;
+            selectWeapon(w);
+            return;
+        }
+    }
+
+    void cycleWeapon(int d) {
+        const PlayerState* p = game->playerState();
+        if (!p) return;
+        int w = weapon ? weapon : p->weapon;
+        for (int i = 0; i < WP_COUNT; i++) {
+            w = (w + d + WP_COUNT) % WP_COUNT;
+            if (w > WP_GAUNTLET && w != WP_GRAPPLE && (p->stats[STAT_WEAPONS] & (1 << w)) && p->ammo[w] != 0) {
+                selectWeapon(w);
+                return;
+            }
+        }
+    }
+
+    InputSample sample(i64 at) {   // command thread, which also passes the time; it alone uses up short taps
+        InputSample s;
+        s.angles = input.angles();
+        s.weapon = u8(cmdWeapon.load());
+        s.fov = u8(std::clamp(cmdFov.load(), 10, 130));
+        auto h = [&](Action a) { return at ? input.take(a) : input.held(a); };
+        int m = h(ACT_WALK) ? 64 : 127;
+        s.forward = i8(m * (h(ACT_FORWARD) - h(ACT_BACK)));
+        s.right = i8(m * (h(ACT_RIGHT) - h(ACT_LEFT)));
+        s.up = i8(127 * (h(ACT_UP) - h(ACT_DOWN)));
+        if (h(ACT_ATTACK)) s.buttons |= BUTTON_ATTACK;
+        if (h(ACT_USE)) s.buttons |= BUTTON_USE_HOLDABLE;
+        if (h(ACT_GESTURE)) s.buttons |= BUTTON_GESTURE;
+        if (h(ACT_WALK) && (s.forward || s.right)) s.buttons |= BUTTON_WALKING;
+        if (cmdTalk) s.buttons |= BUTTON_TALK;
+        if (s.buttons || s.forward || s.right || s.up) s.buttons |= BUTTON_ANY;
+        return s;
+    }
+
+    // ---- frame ----
+    void updateCapture() {
+        bool want = active && !noGrab && overlay == None && mode == Live;   // demos keep the mouse for the timeline
+        cmdTalk = overlay == ConsoleOv || overlay == ChatOv;
+        if (want != input.captured()) {
+            input.capture(want);
+            if (want) {
+                RECT c;
+                GetClientRect(wnd, &c);
+                MapWindowPoints(wnd, nullptr, reinterpret_cast<POINT*>(&c), 2);
+                ClipCursor(&c);
+                while (ShowCursor(FALSE) >= 0) {}
+            } else {
+                ClipCursor(nullptr);
+                while (ShowCursor(TRUE) < 0) {}
+            }
+        }
+    }
+
+    void handleKeys() {
+        for (auto& e : input.events()) {
+            if (noGrab) continue;
+            if (!e.down) {   // "+weapon n" goes back when its key is let go
+                if (auto h = heldWeapon.find(e.key); h != heldWeapon.end()) {
+                    const int to = h->second;
+                    heldWeapon.erase(h);
+                    if (to) selectWeapon(to);
+                }
+                continue;
+            }
+            if (!active) continue;
+            if (overlay == MenuOv && pages.wantsKey()) {
+                pages.giveKey(e.key);
+                if (e.key.starts_with("MOUSE")) ignoreClick = nowNs() + 200000000LL;
+                continue;
+            }
+            std::string b = con.binding(e.key);
+            std::string cmd = lower(b.substr(0, b.find_first_of(" ;")));
+            // Alt+Enter is handled by the window
+            if (e.key == "ENTER" && (GetAsyncKeyState(VK_MENU) & 0x8000)) continue;
+            if (e.key == "ESCAPE" && overlay == MenuOv && pages.escape()) continue;
+            if (e.key == "ESCAPE") {
+                if (overlay == ConsoleOv || overlay == ChatOv)
+                    overlay = mode == Menu ? MenuOv : None;
+                else if (ui.editing)
+                    ui.editing = nullptr;
+                else if (mode == Live && live.state() != LinkState::Active)
+                    leave("");
+                else
+                    con.exec("togglemenu");
+                continue;
+            }
+            if ((cmd == "toggleconsole" || e.key == "`") && !(overlay == MenuOv && ui.editing && e.key != "`")) {
+                con.exec("toggleconsole");
+                eatChar = true;
+                continue;
+            }
+            if (overlay != None) {
+                if (e.key == "MWHEELUP") wheel++;
+                if (e.key == "MWHEELDOWN") wheel--;
+                if (overlay == MenuOv && !e.key.starts_with("MOUSE"))
+                    uiKey = e.key.starts_with("MWHEEL") ? (GetKeyState(VK_CONTROL) & 0x8000 ? "CTRLWHEEL" : uiKey)
+                        : e.key;
+                continue;
+            }
+            if (mode == Demo) {
+                if (e.key == "SPACE") { demoPaused = !demoPaused; continue; }
+                if (e.key == "RIGHTARROW") { seekDemo(demoTime + 5000); continue; }
+                if (e.key == "LEFTARROW") { seekDemo(demoTime - 5000); continue; }
+                if (e.key == "N") { seekFrag(1); continue; }
+                if (e.key == "P") { seekFrag(-1); continue; }
+                if (e.key == "UPARROW") { demoSpeed = std::min(demoSpeed * 2, 16.0); continue; }
+                if (e.key == "DOWNARROW") { demoSpeed = std::max(demoSpeed / 2, 0.0625); continue; }
+            }
+            if (cmd == "+weapon" && mode == Live) {
+                const int was = weapon;
+                pickWeapon(Console::split(b));
+                heldWeapon[e.key] = weapon != was ? was : 0;
+            }
+            if (cmd == "+zoom") zoomOn = !zoomOn;
+            if (!b.empty() && b[0] != '+') con.exec(b);
+            if (cmd == "messagemode" || cmd == "messagemode2") eatChar = true;
+        }
+    }
+
+    bool eatChar = false;
+
+    void onChar(wchar_t ch) {
+        if (eatChar) {
+            eatChar = false;
+            if (ch != 8 && ch != 13) return;
+        }
+        std::string* t = overlay == ConsoleOv || overlay == ChatOv ? &typed : overlay == MenuOv ? ui.editing : nullptr;
+        if (!t) return;
+        if (ch == 8) {
+            while (!t->empty() && (u8(t->back()) & 0xc0) == 0x80) t->pop_back();
+            if (!t->empty()) t->pop_back();
+            return;
+        }
+        if (ch == 22) {
+            if (OpenClipboard(wnd)) {
+                if (HANDLE h = GetClipboardData(CF_TEXT)) {
+                    if (auto* s = static_cast<const char*>(GlobalLock(h))) {
+                        for (; *s && t->size() < 250; s++) if (u8(*s) >= 32) *t += *s;
+                        GlobalUnlock(h);
+                    }
+                }
+                CloseClipboard();
+            }
+            return;
+        }
+        if (ch == 9 && overlay == ConsoleOv) {
+            auto c = con.complete(typed);
+            if (c.size() == 1)
+                typed = c[0] + " ";
+            else if (!c.empty()) {
+                std::string p = c[0];
+                for (auto& s : c) {
+                    size_t k = 0;
+                    while (k < p.size() && k < s.size() && tolower(p[k]) == tolower(s[k])) k++;
+                    p.resize(k);
+                }
+                if (p.size() > typed.size()) typed = p;
+                for (size_t i = 0; i < c.size() && i < 24; i++)
+                    logf("  %-28s %s", c[i].c_str(), con.helpFor(c[i]).c_str());
+            }
+            return;
+        }
+        if (ch == 13) {
+            if (overlay == ConsoleOv) {
+                std::string s = typed;
+                typed.clear();
+                conScroll = 0;
+                if (!s.empty()) {
+                    history.push_back(s);
+                    histPos = history.size();
+                    logf("] %s", s.c_str());
+                    if (s[0] == '/' || s[0] == '\\') s = s.substr(1);
+                    con.exec(s);
+                    input.rebind();
+                    applyRender();
+                }
+            } else if (overlay == ChatOv) {
+                if (!typed.empty()) live.command(chatCmd + " \"" + typed + "\"");
+                typed.clear();
+                overlay = None;
+            }
+            return;
+        }
+        if (ch >= 32 && t->size() < 250) {
+            char b[8];
+            int n = WideCharToMultiByte(CP_UTF8, 0, &ch, 1, b, 8, nullptr, nullptr);
+            t->append(b, size_t(n));
+        }
+    }
+
+    void frame(double ms) {
+        {
+            const int q = r.set.textureQuality, p = r.set.picmip;
+            applyLook(con, r.set);
+            if (q != r.set.textureQuality || p != r.set.picmip) r.reloadTextures();
+        }
+        if (nowNs() - infoAt > 700000000LL) {
+            infoAt = nowNs();
+            sendIdentity();
+            game->fights.demo = mode == Live ? live.recording() : "";
+        }
+        i64 now = nowNs();
+        audio.volume = vol->f;
+        audio.headphones = I("s_headphones");
+        handleKeys();
+        updateCapture();
+        if (const PlayerState* p = game->playerState(); !p || p->stats[STAT_HEALTH] <= 0) zoomOn = false;
+        const bool zoomed = I("cg_zoomToggle") ? zoomOn : input.held(ACT_ZOOM);
+        game->zooming = zoomed && mode == Live;
+        game->showScores = input.held(ACT_SCORES);
+        game->showChat = overlay == ChatOv || input.held(ACT_CHAT);
+        game->net.live = mode == Live;
+        priority.playing(active && mode == Live);
+        waitForSlot();
+        if (game->attention) {   // something needs you while another window is in front
+            game->attention = false;
+            callUser();
+        }
+        if (mode == Live) {
+            live.drain(*this, liveGs);
+            if (mode != Live) { drawIdle(ms); return; }
+            if (live.state() == LinkState::Off) {
+                std::string m = live.message();
+                std::erase(m, '"');
+                leave(m.empty() ? "Connection closed." : m);
+                drawIdle(ms);
+                return;
+            }
+            if (live.state() != LinkState::Active || !game->ready()) {
+                drawConnecting(ms);
+                shot();
+                return;
+            }
+            live.commandRate = std::clamp(cmdrate->i, 60, 500);
+            live.packetDup = std::clamp(dup->i, 0, 5);
+            live.extraDelay = std::clamp(nudge->f, 0.0f, 100.0f);
+            live.viewAhead = viewAhead->f;
+            const PlayerState* p = game->playerState();
+            Vec3 delta;
+            if (p) {
+                for (int i = 0; i < 3; i++) delta[i] = shortToAngle(i16(p->delta_angles[i]));
+                int sp = p->persistant[PERS_SPAWN_COUNT];
+                if (sp != lastSpawn || !weapon) {
+                    lastSpawn = sp;
+                    if (weapon != p->weapon && p->weapon > 0 && p->weapon < WP_COUNT) {
+                        weapon = p->weapon;
+                        weaponChanged();
+                    }
+                    weapon = p->weapon;
+                    cmdWeapon = weapon;
+                }
+                if (I("cg_switchOnEmpty") && weapon == p->weapon && weapon > WP_GAUNTLET && weapon < WP_COUNT
+                    && p->ammo[weapon] == 0 && p->weaponTime <= 0) {
+                    for (int w : {WP_ROCKET, WP_LIGHTNING, WP_RAILGUN, WP_PLASMA, WP_HMG, WP_SHOTGUN, WP_CHAINGUN,
+                        WP_NAILGUN, WP_GRENADE, WP_MACHINEGUN, WP_GAUNTLET})
+                        if ((p->stats[STAT_WEAPONS] & (1 << w)) && p->ammo[w] != 0) { selectWeapon(w); break; }
+                }
+            }
+            float zs = zoomed && zoomSens->f > 0
+                ? lerp(1.0f, std::tan(deg2rad(game->zoom) / 2) / std::tan(deg2rad(std::max(baseFov(), 10.0f)) / 2),
+                std::min(zoomSens->f, 1.0f)) : 1;
+            game->weaponSelect = weapon;
+            const auto tune = game->tune();
+            input.setView(delta.x, sens->f * tune.sens * zs, mYaw->f, mPitch->f, mAccel->f);
+            cmdFov = int(F("cg_fov"));
+            if (game->showScores || (overlay == MenuOv && pages.page == ::Menu::Match)
+                || (p && p->pm_type == PM_INTERMISSION))
+                if (static i64 asked = 0; now - asked > 2000000000LL) { asked = now; live.command("score"); }
+            auto st = live.stats();
+            auto& n = game->net;
+            n.ping = st.ping;
+            n.loss = st.loss;
+            n.jitter = st.jitter;
+            n.interp = st.delay;
+            n.lead = st.rewind;
+            // read the mouse last: this is the freshest aim possible
+            double t = live.serverTime(nowNs());
+            game->input.cmds = live.commandsAfter(int(game->newestTime()) - 1000, &game->input.subMs);
+            game->input.predict = true;
+            game->input.rawAngles = input.angles();
+            {
+                InputSample s = sample(0);
+                auto& c = game->input.live;
+                c.forwardmove = s.forward;
+                c.rightmove = s.right;
+                c.upmove = s.up;
+                c.buttons = s.buttons;
+                c.weapon = s.weapon;
+            }
+            game->hidden = overlay == MenuOv && pages.window().w > 0;
+            game->render(t, ms);
+            if (game->hidden) preview(ms, t);
+        } else if (mode == Demo) {
+            game->input.predict = false;
+            if (!demoPaused) demoTime += ms * demoSpeed;
+            while (game->newestTime() < demoTime + 60 && demo.next(*this)) {}
+            if (demoTime >= demo.last) {
+                leave("Demo finished.");
+                drawIdle(ms);
+                return;
+            }
+            game->hidden = overlay == MenuOv && pages.window().w > 0;
+            game->render(demoTime, ms);
+            if (game->hidden) preview(ms, demoTime);
+            if (overlay == None) demoBar(ms);
+        } else {
+            drawIdle(ms);
+            return;
+        }
+        overlayUi(ms);
+        r.endFrame();
+        shot();
+        (void)now;
+    }
+
+    float baseFov() {   // the unzoomed view with the weapon in hand
+        const auto t = game->tune();
+        return t.fov > 0 ? t.fov : F("cg_fov");
+    }
+
+    // The chosen server is asked every few seconds; the moment a slot is free we join it.
+    void waitForSlot() {
+        if (sh.waiting.empty() || (mode == Live && live.state() != LinkState::Off && live.address == sh.waiting))
+            return;
+        const i64 now = nowNs();
+        if (now - waitAsked > 3000000000LL) { waitAsked = now; browser.askPlayers(sh.waiting); }
+        int slots = 0;
+        for (auto& s : browser.list()) if (s.address == sh.waiting) slots = s.maxPlayers;
+        const i64 at = browser.answeredAt(sh.waiting);
+        if (!slots || at < waitAsked - 2500000000LL || at == 0) return;
+        if (int(browser.players(sh.waiting).size()) >= slots) return;
+        const std::string a = sh.waiting;
+        callUser();
+        connectTo(a);
+        sh.waiting = a;   // until we are really on it
+    }
+
+    void callUser() {
+        if (active || !wnd) return;
+        FLASHWINFO f{sizeof f, wnd, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
+        FlashWindowEx(&f);
+        audio.playLocal(audio.load("sound/feedback/prepare"), 1, SND_FEEDBACK);
+    }
+
+    void shot() {
+        if (autoShot.empty()) return;
+        logf("%s %s", r.capture(autoShot) ? "saved" : "could not save", autoShot.c_str());
+        autoShot.clear();
+    }
+
+    void preview(double ms, double gameTime) {
+        ui.begin(0, 1);
+        const Rect o = pages.window();
+        game->renderBackdrop(ms, overlay == MenuOv ? pages.preview() : ClientGame::Preview::None,
+            (o.x + o.w / 2) / ui.W, (o.y + o.h * 0.52f) / ui.H, gameTime);
+    }
+
+    int idle = 0;
+
+    void drawIdle(double ms) {
+        // the window is already up by now
+        if (++idle == 2 && !game->hasMap())
+            for (std::string m : {con.find("ui_backdrop")->value, std::string("thunderstruck"),
+                std::string("campgrounds")})
+                if (!m.empty() && fs.exists("maps/" + m + ".bsp")) { game->loadBackdrop(m); break; }
+        // sign in early so the name and joining are ready; problems are reported when joining
+        if (idle == 3) { std::string why; steam.init(why); }
+        preview(ms, -1);
+        overlayUi(ms);
+        r.endFrame();
+        shot();
+    }
+
+    // ---- interface ----
+    void tell(std::string s, bool bad = true) {
+        if (!bad) {
+            if (!s.empty()) ui.toast(std::move(s), theme::good);
+            return;
+        }
+        pages.notice = std::move(s);
+        pages.noticeBad = bad;
+    }
+
+    void linkShell() {
+        sh.con = &con;
+        sh.game = game.get();
+        sh.live = &live;
+        sh.browser = &browser;
+        sh.steam = &steam;
+        sh.fs = &fs;
+        sh.ql = ql;
+        sh.home = home;
+        sh.connect = [&](auto& s) { pending = [this, s] { sh.waiting.clear(); connectTo(s); }; };
+        sh.waitFor = [&](auto& s) {
+            sh.waiting = s;
+            waitAsked = 0;
+            if (!s.empty()) ui.toast("You will join as soon as a slot is free. You can keep playing elsewhere.");
+        };
+        sh.playDemo = [&](auto& s) { pending = [this, s] { playDemo(s); }; };
+        sh.exec = [&](auto& s) { con.exec(s); };
+        sh.leave = [&] { pending = [this] { leave(""); }; };
+        sh.quit = [&] { quit = true; };
+        sh.resume = [&] { overlay = None; };
+        sh.apply = [&] { applyRender(); };
+        sh.rebind = [&] { input.rebind(); };
+        sh.pickFile = [&] {
+            wchar_t f[1024] = {};
+            std::wstring dir;
+            std::error_code ec;
+            for (auto& e : stdfs::directory_iterator(ql, ec))
+                if (e.is_directory(ec) && stdfs::exists(e.path() / "baseq3" / "repconfig.cfg", ec))
+                    dir = (e.path() / "baseq3").wstring();
+            OPENFILENAMEW o{};
+            o.lStructSize = sizeof o;
+            o.hwndOwner = wnd;
+            o.lpstrFilter = L"Quake Live config\0*.cfg\0All files\0*.*\0";
+            o.lpstrFile = f;
+            o.nMaxFile = 1024;
+            o.lpstrInitialDir = dir.empty() ? nullptr : dir.c_str();
+            o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+            return GetOpenFileNameW(&o) ? stdfs::path(f).string() : std::string();
+        };
+        sh.pickSound = [&] {
+            wchar_t f[1024] = {};
+            OPENFILENAMEW o{};
+            o.lStructSize = sizeof o;
+            o.hwndOwner = wnd;
+            o.lpstrFilter = L"Sounds\0*.wav;*.ogg;*.mp3;*.flac;*.m4a;*.wma\0All files\0*.*\0";
+            o.lpstrFile = f;
+            o.nMaxFile = 1024;
+            o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+            return GetOpenFileNameW(&o) ? stdfs::path(f).string() : std::string();
+        };
+        sh.openFolder = [&](auto& d) {
+            std::error_code ec;
+            stdfs::create_directories(d, ec);
+            ShellExecuteA(wnd, "open", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        };
+        sh.identity = [&] { infoAt = 0; };
+        sh.watch = [&](auto& f, int at) {
+            const std::string ff = f;
+            pending = [this, ff, at] {
+                playDemo(ff);
+                if (mode == Demo) seekDemo(at - 2500);
+            };
+        };
+        sh.delays = [&] {
+            DelayInfo d;
+            const auto st = live.stats();
+            d.match = mode == Live && live.state() == LinkState::Active;
+            d.mouseRate = input.reportRate();
+            d.hz = hz;
+            static i64 at = 0;
+            static int path = -1;
+            if (nowNs() - at > 1000000000LL) { at = nowNs(); path = r.presentPath(); }
+            d.path = path;
+            d.vsync = r.set.vsync;
+            for (float f : frameMs) d.frame += f / float(std::max(frameMs.size(), size_t(1)));
+            d.gpu = float(r.stats.gpuMs);
+            d.draw = float(std::clamp(r.stats.delayMs, 0.0, 100.0));
+            d.sound = float(audio.latencyMs());
+            d.block = float(audio.blockMs());
+            d.ping = float(st.ping);
+            d.key = st.keyMs;
+            d.view = st.delay;
+            d.rewind = st.rewind;
+            return d;
+        };
+        sh.practice = [&](auto& m, int b, int k, bool l) {
+            const std::string mm = m;
+            pending = [this, mm, b, k, l] { startPractice(mm, b, k, l); };
+        };
+        sh.openUrl = [&](auto& u) {
+            if (u.starts_with("https://")) ShellExecuteA(wnd, "open", u.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        };
+        sh.copy = [&](auto& t) {
+            if (!OpenClipboard(wnd)) return;
+            EmptyClipboard();
+            if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, t.size() + 1)) {
+                memcpy(GlobalLock(h), t.c_str(), t.size() + 1);
+                GlobalUnlock(h);
+                SetClipboardData(CF_TEXT, h);
+            }
+            CloseClipboard();
+        };
+    }
+
+    void overlayUi(double ms) {
+        ui.begin(float(ms), 1);
+        ui.mouse = mouse;
+        ui.active = active || noGrab;
+        ui.pressed = click && nowNs() > ignoreClick;
+        ui.down = mouseDown;
+        ui.doubleClick = dbl;
+        ui.wheel = float(wheel);
+        ui.key = uiKey;
+        sh.inGame = mode != Menu;
+        sh.isLive = mode == Live;
+        if (overlay == MenuOv) {
+            pages.draw();
+            ui.drawToasts();
+            ui.drawTooltip();
+        }
+        if (overlay == ChatOv) {
+            const float y = ui.H - 104, w = 780;
+            ui.box({0, y, w, 40}, theme::bg);
+            const bool all = chatCmd == "say";
+            const float l = ui.text(Font::Strong, 19, 12, y + 9, all ? "Everyone" : "Team",
+                all ? theme::dim : theme::good);
+            ui.clip({22 + l, y, w - l - 30, 40});
+            const float tw = ui.width(Font::Body, 20, typed), off = std::max(tw - (w - l - 50), 0.0f);
+            ui.text(Font::Body, 20, 26 + l - off, y + 8, typed, theme::hi);
+            if ((nowNs() / 530000000) % 2 == 0) ui.box({28 + l + tw - off, y + 9, 2, 22}, theme::hi);
+            ui.unclip();
+        }
+        if (overlay == ConsoleOv) console();
+        SetCursor(LoadCursor(nullptr, ui.editing && ui.cursorHand ? IDC_IBEAM : ui.cursorHand ? IDC_HAND : IDC_ARROW));
+        hand = ui.cursorHand;
+        ui.end();
+        click = dbl = false;
+        wheel = 0;
+        uiKey.clear();
+        // actions that replace the session run after drawing
+        if (pending) {
+            auto f = std::move(pending);
+            pending = nullptr;
+            f();
+        }
+    }
+
+    void console() {
+        const float h = ui.H * 0.56f;
+        ui.box({0, 0, ui.W, h}, theme::a(theme::bg, 246));
+        ui.box({0, h, ui.W, 1}, theme::hair);
+        conScroll = std::max(0, conScroll + wheel * 3);
+        std::vector<std::string> l;
+        { std::lock_guard k(g_logM); l.assign(g_log.begin(), g_log.end()); }
+        conScroll = std::min(conScroll, std::max(int(l.size()) - 5, 0));
+        ui.clip({0, 0, ui.W, h - 54});
+        float y = h - 82;
+        for (int i = int(l.size()) - 1 - conScroll; i >= 0 && y > -24; i--) {
+            const bool in = l[size_t(i)].starts_with("] ");
+            ui.text(Font::Mono, 17, 24, y, l[size_t(i)], in ? theme::hi : theme::dim);
+            y -= 23;
+        }
+        ui.unclip();
+        ui.box({0, h - 46, ui.W, 46}, theme::panel);
+        ui.text(Font::Mono, 18, 24, h - 34, "]", theme::mute);
+        const float w = ui.text(Font::Mono, 18, 44, h - 34, typed, theme::hi);
+        if ((nowNs() / 530000000) % 2 == 0) ui.box({46 + w, h - 35, 2, 22}, theme::hi);
+        ui.text(Font::Body, 16, ui.W - 24, h - 33, "Tab completes, cvarlist searches", theme::mute, 2);
+    }
+
+    // The whole demo as a line: frags stand above it, deaths below. Click to go anywhere. It hides while the mouse
+    // rests.
+    void demoBar(double ms) {
+        ui.begin(float(ms), 1);
+        ui.mouse = mouse;
+        ui.active = active || noGrab;
+        const bool busy = demoPaused || demoSpeed != 1 || mouseDown || nowNs() - mouseMovedAt < 2500000000LL;
+        const float k = ui.anim(7700, busy ? 1.0f : 0.0f, 80);
+        if (k < 0.02f) return;
+        const double len = std::max(demo.last - demo.first, 1);
+        const float x = 150, w = ui.W - 300, y = ui.H - 58 * k;
+        ui.box({0, y, ui.W, 58}, theme::a(theme::bg, 240));
+        auto tm = [](double s) { return strf("%d:%02d", int(s) / 60, int(s) % 60); };
+        ui.text(Font::Number, 20, 24, y + 18, tm((demoTime - demo.first) / 1000), theme::hi);
+        ui.text(Font::Number, 20, ui.W - 24, y + 18, demoPaused ? "paused" : demoSpeed != 1 ? strf("%.3gx", demoSpeed)
+            : tm(len / 1000), theme::dim, 2);
+        auto X = [&](double t) { return x + w * float(std::clamp((t - demo.first) / len, 0.0, 1.0)); };
+        ui.box({x, y + 28, w, 3}, theme::hair);
+        ui.box({x, y + 28, X(demoTime) - x, 3}, theme::dim);
+        {
+            std::lock_guard l(marksM);
+            for (auto& m : marks)
+                ui.box({X(m.time) - 1, m.frag ? y + 14 : y + 33, 3, 12}, m.frag ? theme::accent : theme::mute);
+        }
+        ui.box({X(demoTime) - 3, y + 18, 6, 23}, theme::hi);
+        const Rect line{x - 8, y, w + 16, 58};
+        if (ui.hot(line)) {
+            const double at = demo.first + len * double(std::clamp((ui.at().x - x) / w, 0.0f, 1.0f));
+            ui.text(Font::Number, 16, ui.at().x, y - 22, tm((at - demo.first) / 1000), theme::hi, 1);
+            if (click) seekDemo(at);
+        }
+        click = false;
+    }
+
+    void drawConnecting(double ms) {
+        r.beginFrame();
+        ui.begin(float(ms), 1);
+        ui.box({0, 0, ui.W, ui.H}, theme::bg);
+        ServerInfo s;
+        for (auto& i : browser.list()) if (i.address == live.address) s = i;
+        std::string map = game->hasMap() && !live.message().empty() && live.state() == LinkState::Active ? game->mapName
+            : lower(s.map);
+        if (!map.empty()) {
+            static std::map<std::string, int> shot;
+            auto [it, fresh] = shot.try_emplace(map, -1);
+            if (fresh)
+                for (std::string p : {"levelshots/preview/" + map, "levelshots/" + map})
+                    if (!resolveImage(fs, p).empty()) { it->second = r.registerMaterial(p, Surface::Ui); break; }
+            if (r.imageReady(it->second)) ui.image({0, 0, ui.W, ui.H}, it->second, {255, 255, 255, 255});
+        }
+        const float y = ui.H - 150;
+        ui.box({0, y, ui.W, 150}, theme::bg);
+        ui.textFit(Font::Display, 48, 48, y + 22, ui.W - 420, s.name.empty() ? live.address : s.name, theme::hi);
+        ui.text(Font::Body, 20, 48, y + 88, live.message().empty()
+            || live.message().find(live.address) != std::string::npos ? "Contacting the server..." : live.message(),
+            theme::dim);
+        ui.text(Font::Body, 18, ui.W - 48, y + 90, (s.map.empty() ? "" : s.map + "   ") + "Escape cancels", theme::mute,
+            2);
+        // moves as long as the program is alive
+        ui.box({ui.W * float(double(nowNs() % 1600000000LL) / 1.6e9) - 160, y, 160, 3}, theme::hi);
+        overlayUi(ms);
+        r.endFrame();
+    }
+};
+
+static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    App* a = g_app;
+    if (!a) return DefWindowProcW(h, m, w, l);
+    // automated runs ignore whoever is using the computer
+    if (a->noGrab && m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) return 0;
+    switch (m) {
+    case WM_CLOSE: a->quit = true; return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_SYSCOMMAND:
+        if ((w & 0xfff0) == SC_KEYMENU) return 0;
+        break;
+    case WM_SIZE:
+        if (w != SIZE_MINIMIZED && a->game) a->r.resize(LOWORD(l), HIWORD(l));
+        return 0;
+    case WM_ACTIVATE:
+        a->active = LOWORD(w) != WA_INACTIVE;
+        if (a->game) a->updateCapture();
+        return 0;
+    case WM_MOUSEMOVE: a->mouse = {float(GET_X_LPARAM(l)), float(GET_Y_LPARAM(l))}; a->mouseMovedAt = nowNs(); return 0;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+        a->mouse = {float(GET_X_LPARAM(l)), float(GET_Y_LPARAM(l))};
+        a->click = a->mouseDown = true;
+        a->dbl = m == WM_LBUTTONDBLCLK;
+        if (a->overlay == App::MenuOv) SetCapture(h);
+        return 0;
+    case WM_LBUTTONUP: a->mouseDown = false; ReleaseCapture(); return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(l) == HTCLIENT) { SetCursor(LoadCursor(nullptr, a->hand ? IDC_HAND : IDC_ARROW)); return TRUE; }
+        break;
+    case WM_DROPFILES: {
+        wchar_t f[1024];
+        if (DragQueryFileW(HDROP(w), 0, f, 1024)) {
+            std::string p = stdfs::path(f).string();
+            if (lower(p).ends_with(".dm_91"))
+                a->playDemo(p);
+            else {
+                a->overlay = App::MenuOv;
+                a->pages.offerConfig(p);
+            }
+        }
+        DragFinish(HDROP(w));
+        return 0;
+    }
+    case WM_CHAR: a->onChar(wchar_t(w)); return 0;
+    case WM_SYSKEYDOWN:
+        if (w == VK_RETURN && !(l & (1 << 30))) { a->setFullscreen(!a->full); return 0; }
+        break;
+    case WM_SYSCHAR: return 0;
+    case WM_DISPLAYCHANGE:
+    case WM_EXITSIZEMOVE: a->readRefresh(); break;
+    case WM_KEYDOWN:
+        if (w == VK_F11 && !(l & (1 << 30)) && a->con.binding("F11").empty()) { a->setFullscreen(!a->full); return 0; }
+        if (a->overlay == App::ConsoleOv && !a->history.empty()) {
+            if (w == VK_UP && a->histPos > 0)
+                a->typed = a->history[--a->histPos];
+            else if (w == VK_DOWN)
+                a->typed = ++a->histPos < a->history.size() ? a->history[a->histPos]
+                    : (a->histPos = a->history.size(), "");
+        }
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_UNKNOWN && AttachConsole(ATTACH_PARENT_PROCESS)) {
+        freopen("CONOUT$", "w", stdout);
+    }
+    static App a;
+    g_app = &a;
+    g_logSink = [](const char* s) {
+        std::lock_guard l(g_logM);
+        g_log.push_back(s);
+        if (g_log.size() > 2000) g_log.pop_front();
+    };
+    wchar_t p[MAX_PATH];
+    GetModuleFileNameW(nullptr, p, MAX_PATH);
+    a.home = stdfs::path(p).parent_path().string();
+    int argc;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    std::vector<std::string> args;
+    for (int i = 1; i < argc; i++) {
+        char b[1024];
+        WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, b, 1024, nullptr, nullptr);
+        args.push_back(b);
+    }
+    auto die = [&](const wchar_t* m) { MessageBoxW(nullptr, m, L"qlnext", MB_ICONERROR); return 1; };
+    a.ql = findQuakeLive();
+    if (a.ql.empty())
+        return
+            die(
+            L"Quake Live was not found.\n\nInstall it through Steam first. This client uses your own copy's maps, models and sounds.");
+    a.registerCvars();
+    a.registerCommands();
+    huffmanInit();
+    a.fs.mountGame(a.ql);
+    a.lib.loadScripts(a.fs);
+    WNDCLASSW wc{};
+    wc.style = CS_OWNDC | CS_DBLCLKS;
+    wc.lpfnWndProc = wndProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"qlnext";
+    RegisterClassW(&wc);
+    {
+        std::string cfg = a.home + "/qlnext.cfg";
+        std::error_code ec;
+        a.con.cvar("cg_fov", "100", "horizontal field of view");
+        a.con.cvar("cg_drawInputCmds", "0", "");
+        if (stdfs::exists(cfg, ec)) {
+            a.con.execFile(cfg, true);
+            if (a.I("cfg_version") < 3) a.con.set("r_fullscreen", "1");
+            if (a.I("cfg_version") < 4) a.fromOldLooks();
+            if (a.I("cfg_version") < 2) {
+                static const std::set<std::string> fresh = {"r_fullbright", "r_mapoverbrightbits", "r_mapoverbrightcap",
+                    "cg_drawinputcmds", "cg_drawinputcmdsx", "cg_drawinputcmdsy", "cg_drawinputcmdssize",
+                    "cg_lightningimpact", "cg_impactsparks", "cg_gunx", "cg_guny", "cg_gunz"};
+                a.importQuakeLive(&fresh);
+            }
+        } else
+            a.importQuakeLive();
+        a.con.set("cfg_version", "4");
+        a.con.locate = [](const std::string& n) {
+            std::error_code e;
+            std::vector<stdfs::path> at = {n, stdfs::path(g_app->home) / "configs" / n};
+            if (std::string d = g_app->gameConfig(); !d.empty()) at.push_back(stdfs::path(d) / n);
+            at.push_back(stdfs::path(g_app->ql) / "baseq3" / n);
+            for (auto& p : at)
+                for (auto x : {"", ".cfg"}) if (auto q = p.string() + x; stdfs::is_regular_file(q, e)) return q;
+            return n;
+        };
+        if (std::string au = a.home + "/configs/autoexec.cfg"; stdfs::exists(au, ec)) a.con.execFile(au);
+        // --bench never takes over the mouse and never saves settings
+    }
+    a.con.cvar("cl_showHitches", "0", "log frames slower than 6 ms and why");
+    double benchSecs = 0;
+    std::string run;
+    for (size_t i = 0; i < args.size(); i++) {
+        if (args[i] == "--bench" && i + 1 < args.size()) {
+            benchSecs = atof(args[++i].c_str());
+            a.noGrab = true;
+        } else if (args[i] == "--shot" && i + 1 < args.size())
+            run = args[++i];
+        else if (args[i][0] == '+') {
+            std::string c = args[i].substr(1);
+            while (i + 1 < args.size() && args[i + 1][0] != '+' && !args[i + 1].starts_with("--"))
+                c += " \"" + args[++i] + "\"";
+            if (c.starts_with("set ")) a.con.exec(c);
+        }
+    }
+    HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof mi;
+    GetMonitorInfoW(mon, &mi);
+    DEVMODEW dm{};
+    dm.dmSize = sizeof dm;
+    EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm);
+    a.hz = std::max(int(dm.dmDisplayFrequency), 60);
+    int w = mi.rcMonitor.right - mi.rcMonitor.left, h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    DWORD st = WS_POPUP | WS_VISIBLE;
+    int x = mi.rcMonitor.left, y = mi.rcMonitor.top;
+    if (benchSecs > 0) a.con.set("r_fullscreen", "0");
+    a.full = a.I("r_fullscreen");
+    if (!a.full) {
+        st = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        RECT rc{0, 0, std::max(a.I("r_width"), 640), std::max(a.I("r_height"), 360)};
+        AdjustWindowRect(&rc, st, FALSE);
+        x = y = CW_USEDEFAULT;
+        w = rc.right - rc.left;
+        h = rc.bottom - rc.top;
+    }
+    if (benchSecs > 0) st &= ~DWORD(WS_VISIBLE);
+    a.wnd = CreateWindowExW(benchSecs > 0 ? WS_EX_NOACTIVATE : 0, L"qlnext", L"qlnext", st, x, y, w, h, nullptr,
+        nullptr, inst, nullptr);
+    if (benchSecs > 0) ShowWindow(a.wnd, SW_SHOWNOACTIVATE);
+    RECT c;
+    GetClientRect(a.wnd, &c);
+    a.applyRender(true);
+    if (!a.r.init(a.wnd, c.right, c.bottom, &a.fs, &a.lib))
+        return die(L"Could not start Direct3D 11. Please update your graphics driver.");
+    if (!a.audio.init(&a.fs)) { logf("no sound device; continuing without sound"); a.audio.init(&a.fs, true); }
+    a.game = std::make_unique<ClientGame>(a.r, a.audio, a.con, a.fs, a.lib);
+    a.game->fights.path = benchSecs > 0 ? "" : a.home + "/lg_history.csv";
+    a.game->fights.load();
+    a.game->soundDir = a.home + "/sounds";
+    a.linkShell();
+    DragAcceptFiles(a.wnd, TRUE);
+    a.live.sampleInput = [](i64 t) { return g_app->sample(t); };
+    a.input.onChange = [] { g_app->live.wake(); };
+    a.input.start(a.wnd, &a.con);
+    {
+        Lexer lx(a.con.find("ui_recent")->value);
+        std::string s;
+        while (lx.next(s)) a.recent.push_back(s);
+    }
+    for (size_t i = 0; i < args.size(); i++)
+        if (args[i][0] == '+' && args[i] != "+set") {
+            std::string cc = args[i].substr(1);
+            while (i + 1 < args.size() && args[i + 1][0] != '+' && !args[i + 1].starts_with("--"))
+                cc += " \"" + args[++i] + "\"";
+            a.con.exec(cc);
+        }
+    logf("%s, %d Hz display", a.r.adapterName.c_str(), a.hz);
+    a.priority.start();
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    i64 last = nowNs(), next = last, start = last;
+    std::vector<double> ft, wait;
+    bool shot = false;
+    while (!a.quit) {
+        const i64 loopAt = nowNs();
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            if (m.message == WM_QUIT) a.quit = true;
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        const i64 pumped = nowNs();
+        a.r.waitForFrame();
+        const i64 waited = nowNs();
+        int cap = a.maxfps->i == 0 ? a.hz * 2 : a.maxfps->i;
+        if ((!a.active && !a.noGrab) || a.mode == App::Menu) cap = cap < 0 ? a.hz : std::min(cap, a.hz);
+        // absolute schedule in nanoseconds: 240 really means 240
+        if (cap > 0) {
+            i64 step = 1000000000LL / std::clamp(cap, 30, 5000);
+            next += step;
+            i64 n = nowNs();
+            if (next < n - step)
+                next = n;
+            else
+                sleepUntilNs(next);
+        }
+        a.r.frameBegins();
+        i64 now = nowNs();
+        double ms = std::min(double(now - last) / 1e6, 200.0);
+        last = now;
+        a.frameMs.push_back(float(ms));
+        if (a.frameMs.size() > 240) a.frameMs.erase(a.frameMs.begin());
+        a.game->net.frames = a.frameMs;
+        a.frame(ms);
+        if (now - loopAt > 30000000 && a.I("cl_showHitches"))
+            logf(
+                "hitch before the frame at %.1f s: windows messages %.1f ms, waiting for the display %.1f ms, " "frame cap %.1f ms", double(now - start) / 1e9, nsToMs(pumped - loopAt), nsToMs(waited - pumped), nsToMs(now - waited));
+        if (double took = nsToMs(nowNs() - now); took > 6 && a.mode != App::Menu && a.I("cl_showHitches"))
+            logf("hitch %.1f ms at %.1f s: game %.1f, submit %.1f, present %.1f, gpu wait %.1f, loading %s", took,
+                double(now - start) / 1e9, a.r.stats.gameMs, a.r.stats.cpuMs - a.r.stats.gameMs, took - a.r.stats.cpuMs,
+                a.r.stats.presentMs, a.r.stats.lastLoad.c_str());
+        if (benchSecs > 0) {
+            double t = double(now - start) / 1e9;
+            if (t > 2) ft.push_back(ms);
+            if (!run.empty() && !shot && t > benchSecs * 0.7) { shot = true; a.autoShot = run; }
+            if (t > benchSecs) a.quit = true;
+        }
+    }
+    if (ft.size() > 50) {
+        double sum = 0;
+        for (double v : ft) sum += v;
+        std::sort(ft.begin(), ft.end());
+        auto q = [&](double k) { return ft[size_t(double(ft.size() - 1) * k)]; };
+        logf("bench: picture path %d (1 straight to the screen, 0 through the desktop), sound %s", a.r.presentPath(),
+            a.audio.timing().c_str());
+        logf(
+            "bench: %zu frames, %.0f fps average, frame time p50 %.3f p99 %.3f p99.9 %.3f max %.2f ms; cpu " "%.2f gpu %.2f ms, mouse read to picture %.2f ms; mouse reports %d/s", ft.size(), 1000.0 * double(ft.size()) / sum, q(0.5), q(0.99), q(0.999), ft.back(), a.r.stats.cpuMs, a.r.stats.gpuMs, a.r.stats.delayMs, a.input.reportRate());
+    }
+    ClipCursor(nullptr);
+    a.stopMarks();
+    a.live.disconnect();
+    a.browser.stop();
+    a.browser.stopAsking();
+    a.practice.stop();
+    a.input.stop();
+    a.audio.shutdown();
+    if (benchSecs <= 0) a.save();
+    g_app = nullptr;
+    g_logSink = nullptr;
+    fflush(stdout);
+    TerminateProcess(GetCurrentProcess(), 0);
+    return 0;
+}

@@ -1,0 +1,378 @@
+// The client side of the game: turns snapshots into a picture, sound and a HUD.
+#pragma once
+#include "game/pmove.h"
+#include "render/renderer.h"
+#include "audio/audio.h"
+#include "core/cvar.h"
+#include "game/fights.h"
+#include "game/looks.h"
+#include "game/crosshair.h"
+#include "game/aim.h"
+#include "game/predict.h"
+#include "ui/ui.h"
+#include <deque>
+#include <map>
+#include <set>
+
+enum EntType {
+    ET_GENERAL, ET_PLAYER, ET_ITEM, ET_MISSILE, ET_MOVER, ET_BEAM, ET_PORTAL, ET_SPEAKER, ET_PUSH_TRIGGER,
+    ET_TELEPORT_TRIGGER, ET_INVISIBLE, ET_GRAPPLE, ET_TEAM, ET_EVENTS
+};
+enum Weapon {
+    WP_NONE, WP_GAUNTLET, WP_MACHINEGUN, WP_SHOTGUN, WP_GRENADE, WP_ROCKET, WP_LIGHTNING, WP_RAILGUN, WP_PLASMA, WP_BFG,
+    WP_GRAPPLE, WP_NAILGUN, WP_PROX, WP_CHAINGUN, WP_HMG, WP_COUNT
+};
+enum Team { TEAM_FREE, TEAM_RED, TEAM_BLUE, TEAM_SPEC };
+enum ConfigIndex { CS_SERVERINFO = 0, CS_SYSTEMINFO = 1, CS_WARMUP = 5, CS_SCORES1 = 6, CS_SCORES2 = 7,
+    CS_LEVEL_START = 13, CS_MODELS = 17, CS_SOUNDS = 274, CS_PLAYERS = 529, CS_LOCATIONS = 593, CS_ROUND = 661,
+    CS_PMOVE = 681 };
+constexpr u32 EF_DEAD = 1, EF_TELEPORT = 4, EF_NODRAW = 0x80, EF_FIRING = 0x100;
+
+struct ItemDef { const char *cls, *model, *model2, *icon, *name; int type, tag; };
+extern const ItemDef kItems[];
+extern const int kNumItems;
+extern const char* const kWeaponNames[WP_COUNT];
+extern const char* const kWeaponKeys[WP_COUNT];   // lg, rl, ... as in cg_weaponConfig_lg
+
+struct RosterLine {
+    int client = 0;
+    std::string name;
+    int team = 0, score = 0, ping = -1;
+    bool self = false;
+};
+struct ScoreLine {
+    int client = -1, score = 0, ping = 0, time = 0, kills = 0, deaths = 0, accuracy = 0, damage = 0;
+    bool alive = true;
+};
+
+class ClientGame {
+public:
+    ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const MaterialLib& lib);
+    // feed, in stream order
+    void setGamestate(const Gamestate& gs);
+    void serverCommand(const std::string& cmd);
+    void addSnapshot(const Snapshot& s);
+    // Live play only: every command we generated, oldest first. Empty means "just interpolate" (demos, spectating).
+    // live: what the keys say right now, for the part of a tick not yet sent
+    struct Input {
+        // mouse angles before the server's own offset
+        std::deque<Usercmd> cmds;
+        Vec3 rawAngles;
+        bool predict = false;
+        double subMs = 0;
+        Usercmd live;
+    } input;
+    void render(double serverTime, double frameMs);   // builds and submits the 3D view and HUD
+    bool ready() const { return mapLoaded_ && !snaps_.empty(); }
+    double newestTime() const { return snaps_.empty() ? 0 : snaps_.back().serverTime; }
+    double oldestTime() const { return snaps_.empty() ? 0 : snaps_.front().serverTime; }
+    const PlayerState* playerState() const { return haveState_ ? &pred_ : nullptr; }   // stays valid between frames
+    bool showScores = false, showChat = false;
+    int weaponSelect = 0;
+    float zoom = 0;
+    bool zooming = false;
+    std::string mapName, mapError;
+    // ownServer: a server on this PC or home network
+    struct NetInfo {
+        int ping = 0;
+        float lead = 0;   // ms from what is drawn to the moment the server runs what is being pressed
+        float loss = 0, jitter = 0, interp = 0, kbps = 0;
+        double inputMs = 0;
+        bool live = false, ownServer = false;
+        std::vector<float> frames;
+    } net;
+    void print(const std::string& s, bool chat = false);
+    const Gamestate& gamestate() const { return gs_; }
+    const View& view() const { return view_; }   // what was actually drawn last
+    // The room behind the main menu: the last map played, optionally with an enemy strafing at a chosen spot of the
+    // screen (0-1).
+    enum class Preview { None, Beam, Enemy };
+    // gameTime: during a match, shown instead of it while the menu has a preview
+    void renderBackdrop(double ms, Preview p, float sx, float sy, double gameTime = -1);
+    // instant hits: agreed with the server, not confirmed, not foreseen
+    struct { int right = 0, wrong = 0, missed = 0; double lead = 0; } guessStats;
+    bool hidden = false;   // keep playing, but let the preview draw this frame
+    bool attention = false;   // a match is starting, it is your turn, or somebody said your name
+    void loadBackdrop(const std::string& map);
+    bool hasMap() const { return mapLoaded_; }
+    void leaveGame();
+    std::vector<RosterLine> roster() const;
+    FightTracker fights;
+    AimRecorder aim;
+    AimReport lastAim;
+    // distance to the hitbox the server uses, negative for a miss
+    static float rayPlayer(Vec3 start, Vec3 dir, float range, Vec3 origin, float top);
+    std::string soundDir;
+
+    int weaponIcon(int w) const { return weaponIcons_[w]; }
+    void hudPreview(Rect pixels);   // the HUD with made-up values, for its settings page
+
+    void previewSound(bool kill) {
+        mixer();
+        audio_.stopAll();
+        if (kill)
+            playKill();
+        else
+            playHit(6);
+    }
+
+    void forgetSounds() { extra_.clear(); }   // after the sounds folder changed
+    int stepErrors = 0;
+    float lastError = 0;
+    // where client and server disagreed
+    struct {
+        int checked = 0, weapon = 0, steps = 0, ammo = 0, padUsed = 0, shots = 0, taken = 0, rails = 0;
+        float off = 0, ahead = 0;
+    } predictStats;
+    // What the player set for the weapon in hand.
+    struct WeaponTune { float sens = 1, fov = 0, zoomFov = 0; std::string crosshair; };
+    WeaponTune tune() const;
+    int weaponInHand() const { return net.live && weaponSelect ? weaponSelect : pred_.weapon; }
+private:
+    struct Lerp {
+        int anim = -1;
+        int frame = 0, old = 0;
+        double frameTime = 0, oldTime = 0, start = 0;
+        float back = 0;
+        float yaw = 0, pitch = 0;
+        bool yawing = false, pitching = false;
+    };
+    struct CEnt {
+        float legYaw = 0, torYaw = 0, torPitch = 0, stride = 0;
+        bool posed = false;
+        double posedAt = 0;
+        Vec3 vel;
+        EntityState cur{}, next{};
+        bool valid = false, hasNext = false;
+        int prevEvent = 0;
+        Vec3 origin, angles;
+        double hitAt = -1e9;
+        Vec3 befAt, befVel, drift, drawn;
+        float befGap = 0;
+        double drawnAt = -1e9, driftAt = -1e9, drawnFor = 0;
+        bool ran = false;
+        Lerp legs, torso;
+        double trail = 0, fireTime = -1e9, painTime = -1e9, spawn = 0, lastSeen = -1e9;
+        int teleBit = 0;
+        float nudge = 0;   // projectiles: ms drawn ahead, shrinking from nudgeAt on when it is the player's own
+        double nudgeAt = -1;
+    };
+    struct Anim { int first = 0, num = 1, loop = 0; float ms = 50; };
+    struct PlayerModel {
+        bool ok = false, tried = false;
+        int legs = -1, torso = -1, head = -1, skinL = -1, skinU = -1, skinH = -1;
+        std::array<Anim, 25> anims;
+    };
+    struct Client {
+        bool valid = false;
+        std::string name, model, head;
+        int team = 0, c1 = 7, c2 = 7;
+    };
+    struct Fx {
+        int mat;
+        Vec3 pos, vel;
+        double start, end;
+        float r0, r1, grav, rot, spin;
+        Color c0, c1;
+        bool additive;
+    };
+    struct Beam {
+        int mat;
+        Vec3 a, b;
+        double start, end;
+        float w0, w1;
+        Color c;
+        bool line = false;   // drawn like the plain beam instead of with a game texture
+    };
+    struct Plum {
+        Vec3 pos, vel;
+        double start;
+        int value;
+        Color c;
+        int target = -1;
+    };
+    struct Obit {
+        std::string a, b;
+        int weapon;
+        double t;
+        Color ca, cb;
+        bool self;
+        bool won;
+    };
+    struct Line {
+        std::string s;
+        double t;
+        bool chat;
+    };
+
+    void loadMap();
+    void parseClient(int n);
+    void parsePmove();
+    void processEntityEvents(CEnt& c, double t);
+    void fireEvent(int ev, const EntityState& es, Vec3 pos, double t);
+    void obituary(const EntityState& e, double t);
+    void transition(const Snapshot& s);
+    void lerpEntity(CEnt& c, double t, float f);
+    void predict(double t);
+    void addEntities(double t);
+    void addPlayer(CEnt& c, int num, double t, bool self);
+    void addItem(CEnt& c, double t);
+    void addMissile(CEnt& c, double t);
+    void addMover(CEnt& c, double t);
+    PlayerModel& modelFor(int client, bool self, std::string* skin = nullptr);
+    void runAnim(const PlayerModel& m, Lerp& l, int anim, double t, bool legs);
+    PlayerModel& playerModel(const std::string& model, const std::string& head, const std::string& skin);
+    void addFx(double t);
+    void explode(int weapon, Vec3 p, Vec3 n, double t);
+    void railTrail(int client, Vec3 from, Vec3 to, double t);
+    // Shots the player has fired that the server has not shown yet.
+    struct Shot {
+        int weapon;
+        Vec3 from, vel;
+        double at;
+        bool gravity;
+    };
+    std::deque<Shot> shots_;
+    std::deque<double> rails_;
+    Vec3 shotAt(const Shot& s, double t) const;
+    void addShots(double t);
+    void drawMissile(int weapon, int num, Vec3 p, Vec3 dir, Vec3 angles, double t);
+    void touchPads(PlayerState& ps, const Pmove& pm) const;
+    void ownEvents(const Pmove& pm, int cmdTime, double t);
+    int eventCmd_ = 0;
+    void puff(int mat, Vec3 p, Vec3 v, float ms, float r0, float r1, Color a, Color b, float grav = 0);
+    void beamPoly(int mat, Vec3 a, Vec3 b, float w, Color c, float texScale);
+    void sprite(int mat, Vec3 p, float r, Color c, float rot = 0, double time = 0);
+    Color weaponColor(int client);
+    bool isEnemy(int client) const;
+    void predictFire(double t);
+    void viewWeapon(double t);
+    void beamOnWall(Vec3 p, double t);
+    double crackleAt_[2] = {-1e9, -1e9};
+    void lightning(int client, Vec3 muzzle, Vec3 dir, double t);
+    void trackFight(const Snapshot& s, bool same);
+    bool plumOn() const;
+    void lineBeam(Vec3 a, Vec3 b, float w, Color c);
+    void softLoop(int mat, const std::vector<Vec3>& p, const std::vector<Vec3>& side, float w, Color c);
+    void softLine(int mat, Vec3 a, Vec3 b, float w, Color c);
+    int shotTarget(Vec3 eye, Vec3 dir, float range) const;
+    void hitFeedback(int damage, double t, int who);
+    void guessHit(double t);
+    void recordAim(double t);
+    Vec3 muzzle_{};
+    double muzzleAt_ = -1;
+    void hitArrival(const Snapshot& s);
+    bool hitsAtArrival(const PlayerState& p) const;
+    struct Guess { double at; bool played; };
+    std::deque<Guess> guesses_;
+    float trust_ = 0.9f;
+    bool guessing_ = true;
+    int pendingShot_ = 0, guessStreak_ = 0, soundStreak_ = 0, arrivedHits_ = 0, arrivedClient_ = -1;
+    std::set<int> trimmed_;
+    void hitbox(Vec3 o, float top, Color c);
+    void mixer();
+    void playHit(int damage);
+    void playKill();
+    int feedbackSound(const char* var, const char* original);
+    Color col(const char* var, Color d = {}) const { return toColor(con_.find(var)->value, d); }
+    int sound(const std::string& n) { return audio_.load(n); }
+    std::string playerSound(int client, const char* n);
+    int random(int n) { rng_ = rng_ * 1664525u + 1013904223u; return int((rng_ >> 16) % u32(std::max(n, 1))); }
+    float frnd() { return float(random(65536)) / 65536; }
+    void hud(double t, double ms);
+    void hudCrosshair(double t);
+    void hudVitals(double t);
+    void hudMatch(double t);
+    void hudFight(double t);
+    void hudScores(double t);
+    void hudMessages(double t);
+    void hudPerf(double t, double ms);
+    void hudNames(double t);
+    void hudTeam(double t);
+    void hudItems(double t);
+    bool project(Vec3 p, float& x, float& y, float& depth) const;
+    void parseScores(const Console::Args& a);
+    Cvar* cv(const char* n, const char* def, const char* help = "") { return con_.cvar(n, def, help); }
+
+    Renderer& r_;
+    Audio& audio_;
+    Console& con_;
+    const Vfs& fs_;
+    const MaterialLib& lib_;
+    Map map_;
+    bool mapLoaded_ = false;
+    Gamestate gs_;
+    PmoveSettings pm_;
+    std::vector<Client> clients_ = std::vector<Client>(64);
+    std::deque<Snapshot> snaps_;
+    const Snapshot* cur_ = nullptr;
+    const Snapshot* nxt_ = nullptr;
+    int processed_ = -1;
+    std::vector<CEnt> ents_ = std::vector<CEnt>(1024);
+    CEnt self_;
+    PlayerState pred_{};
+    bool haveState_ = false;
+    int psEventSeq_ = -1, psClient_ = -1, psExternal_ = 0;
+    int lastHits_ = 0, lastTeamHits_ = 0, lastWeapon_ = 0, lastHealth_ = 0, lastDamageEvent_ = 0;
+    struct PredState { PlayerState ps; int cmdTime = 0; };
+    PlayerState base_{};
+    int baseTime_ = -1;
+    Vec3 errOffset_;
+    double errTime_ = 0;
+    Vec3 lastPredOrg_;
+    int lastPredTime_ = 0;
+    double stepTime_ = 0;
+    double nextShot_ = 0;
+    bool firing_ = false;
+    int firedEvents_ = 0;
+    double lastFireSound_ = -1e9;
+    float modelScale_ = 1.1f;
+    int reload_[16] = {};
+    float stepAmount_ = 0, liveStep_ = 0, viewHeight_ = 26, viewHeightFrom_ = 26;
+    double duckTime_ = 0;
+    std::vector<const EntityState*> solids_;
+    View view_;
+    double now_ = 0;
+    std::vector<Fx> fx_;
+    std::vector<Beam> beams_;
+    std::vector<Plum> plums_;
+    std::deque<Obit> obits_;
+    std::deque<Line> lines_;
+    std::string center_;
+    double centerTime_ = -1e9;
+    std::string pickup_;
+    int pickupIcon_ = -1;
+    double pickupTime_ = -1e9, hitTime_ = -1e9;
+    int hitDamage_ = 0;
+    std::vector<ScoreLine> scores_;
+    int crossClient_ = -1;
+    double crossTime_ = -1e9;
+    float hudScale_ = 1;
+    std::vector<float> speeds_;
+    std::unordered_map<std::string, PlayerModel> models_;
+    u32 rng_ = 1;
+    int itemModels_[64][2], itemIcons_[64], weaponModels_[WP_COUNT], flashModels_[WP_COUNT], handModels_[WP_COUNT],
+        weaponIcons_[WP_COUNT];
+    int mBeamCore_, mBeamGlow_;
+    double killAt_ = -1e9, streakAt_ = -1e9;
+    float hurtYaw_ = 0;
+    double hurtDirAt_ = -1e9;
+    std::map<std::string, int> extra_;
+    int mRocket_, mGrenade_, matPuff_, matShot_, matRocketEx_, matGrenEx_, matPlasmaEx_, matRailEx_, matBulletEx_,
+        matBfgEx_, matBolt_, matRail_, matPlasma_, matBlood_, matFlare_, matWhiteAdd_, matShadow_, matNail_,
+        crosshairs_[30];
+    std::vector<std::pair<Vec3, int>> loopers_;
+    Ui u_{r_};
+    bool lgHud_ = false;
+    float rise_ = 0;
+    int boltStyle_ = 0, shotsSeen_ = 0, damageSeen_ = 0, totalHp_ = 0, damageTick_ = 0;
+    float ghostHp_ = 0, ghostAr_ = 0, hurt_ = 0;
+    double hurtAt_ = -1e9;   // interface state
+    bool previewing_ = false;
+    CEnt pv_;
+    Vec3 camSpot_, stand_, pvPos_, pvVel_, pvAim_;
+    float camYaw_ = 0;
+    int pvDir_ = 1;
+    double pvFlip_ = 0;
+    void findCamera();
+};

@@ -1,0 +1,139 @@
+// Text for the interface: each glyph is rasterised by Windows at the exact pixel size it is shown
+// at and cached in one texture. Scaled font atlases blur at small sizes; this does not.
+#pragma once
+#include "render/renderer.h"
+#include <windows.h>
+#include <unordered_map>
+
+class GlyphCache {
+public:
+    static constexpr int kSize = 2048;
+    struct Glyph { float advance = 0; int x = 0, y = 0, w = 0, h = 0, u = 0, v = 0; };
+    Bytes px = Bytes(size_t(kSize) * kSize);
+    bool dirty = false;
+    int y0 = kSize, y1 = 0;
+
+    void clean() {
+        dirty = false;
+        y0 = kSize;
+        y1 = 0;
+    }
+
+    ~GlyphCache() {
+        for (auto& [k, f] : faces_) for (HFONT h : f.h) if (h) DeleteObject(h);
+        if (dc_) DeleteDC(dc_);
+    }
+
+    const Glyph& get(Font f, int size, u32 cp) {
+        const u64 key = u64(f) << 56 | u64(u32(size)) << 32 | cp;
+        auto it = map_.find(key);
+        if (it != map_.end()) return it->second;
+        if (!dc_) dc_ = CreateCompatibleDC(nullptr);
+        Face& fc = face(f, size);
+        Glyph g;
+        HFONT use = fc.h[0];
+        wchar_t w[2] = {wchar_t(cp), 0};
+        WORD gi = 0;
+        bool found = false;
+        if (cp > 0xffff) { g.advance = float(size) * 0.6f; return map_[key] = g; }
+        for (HFONT h : fc.h) {
+            if (!h) continue;
+            SelectObject(dc_, h);
+            if (GetGlyphIndicesW(dc_, w, 1, &gi, GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR && gi != 0xffff) {
+                use = h;
+                found = true;
+                break;
+            }
+        }
+        // no font has it (stacked accents in player names): draw nothing rather than a box
+        if (!found && cp > 0x7f) return map_[key] = g;
+        SelectObject(dc_, use);
+        GLYPHMETRICS m{};
+        const MAT2 id{{0, 1}, {0, 0}, {0, 0}, {0, 1}};
+        const UINT fmt = GGO_GRAY8_BITMAP;
+        DWORD n = GetGlyphOutlineW(dc_, cp, fmt, &m, 0, nullptr, &id);
+        if (n == GDI_ERROR) return map_[key] = g;
+        g.advance = float(m.gmCellIncX);
+        if (n) {
+            Bytes b(n);
+            GetGlyphOutlineW(dc_, cp, fmt, &m, n, b.data(), &id);
+            g.w = int(m.gmBlackBoxX);
+            g.h = int(m.gmBlackBoxY);
+            const int pitch = (g.w + 3) & ~3;
+            if (x_ + g.w + 1 > kSize) {
+                x_ = 1;
+                y_ += row_ + 1;
+                row_ = 0;
+            }
+            // full: start over, the visible text refills it at once
+            if (y_ + g.h + 1 > kSize) {
+                map_.clear();
+                x_ = y_ = 1;
+                row_ = 0;
+                std::fill(px.begin(), px.end(), u8(0));
+                y0 = 0;
+                y1 = kSize;
+                dirty = true;
+                return get(f, size, cp);
+            }
+            g.u = x_;
+            g.v = y_;
+            g.x = m.gmptGlyphOrigin.x;
+            g.y = fc.ascent - m.gmptGlyphOrigin.y;
+            for (int y = 0; y < g.h; y++)
+                for (int x = 0; x < g.w; x++) {
+                    int a = b[size_t(y * pitch + x)] * 255 / 64;
+                    px[size_t(y_ + y) * kSize + size_t(x_ + x)] = u8(std::min(a, 255));
+                }
+            y0 = std::min(y0, y_);
+            y1 = std::max(y1, y_ + g.h);
+            dirty = true;
+            x_ += g.w + 1;
+            row_ = std::max(row_, g.h);
+        }
+        return map_[key] = g;
+    }
+private:
+    struct Face { HFONT h[3] = {}; int ascent = 0; };
+
+    Face& face(Font f, int size) {
+        u32 k = u32(f) << 16 | u32(size);
+        auto it = faces_.find(k);
+        if (it != faces_.end()) return it->second;
+        static const struct {
+            const wchar_t* name;
+            int weight;
+        } names[int(Font::Count)] = {
+            {L"Bahnschrift SemiBold Condensed", FW_SEMIBOLD},
+            {L"Bahnschrift SemiBold SemiCondensed", FW_SEMIBOLD},
+            {L"Bahnschrift SemiLight SemiCondensed", FW_NORMAL},
+            {L"Bahnschrift SemiBold SemiCondensed", FW_SEMIBOLD},
+            {L"Bahnschrift SemiBold Condensed", FW_SEMIBOLD},
+            {L"Segoe Fluent Icons", FW_NORMAL},
+            {L"Consolas", FW_NORMAL}
+        };
+        auto make = [&](const wchar_t* n, int w) {
+            return CreateFontW(-size, 0, 0, 0, w, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, 0, ANTIALIASED_QUALITY, 0,
+                n);
+        };
+        auto& n = names[int(f)];
+        Face c;
+        c.h[0] = make(n.name, n.weight);
+        if (f == Font::Icon)
+            c.h[1] = make(L"Segoe MDL2 Assets", FW_NORMAL);
+        else {
+            c.h[1] = make(L"Segoe UI Symbol", n.weight);
+            c.h[2] = make(L"Yu Gothic UI", n.weight);
+        }
+        SelectObject(dc_, c.h[0]);
+        TEXTMETRICW tm;
+        GetTextMetricsW(dc_, &tm);
+        c.ascent = f == Font::Icon ? size : tm.tmAscent - tm.tmInternalLeading / 2;
+        return faces_[k] = c;
+    }
+
+    std::unordered_map<u64, Glyph> map_;
+    std::unordered_map<u32, Face> faces_;
+    HDC dc_ = nullptr;
+    int x_ = 1, y_ = 1, row_ = 0;
+};

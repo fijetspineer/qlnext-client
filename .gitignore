@@ -1,0 +1,12 @@
+# the installed program with personal settings, history and recordings
+/bin/
+# build output and release packages
+/build/
+/dist/
+# recordings, logs and editor files
+*.dm_91
+*.log
+.vs/
+.vscode/
+.idea/
+CMakeUserPresets.json

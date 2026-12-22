@@ -1,0 +1,166 @@
+// Every full-screen page: play, match, stats, demos, settings. Lists stand on the left, what is selected is explained
+// on
+// the right, and the keys that work are written at the bottom.
+#pragma once
+#include "ui/ui.h"
+#include "game/cgame.h"
+#include "net/steam.h"
+#include <map>
+#include <set>
+
+// Live numbers for the network page, in milliseconds.
+struct DelayInfo {
+    int mouseRate = 0, hz = 60, path = -1;
+    bool match = false, vsync = false;
+    float frame = 0, gpu = 0, draw = 0, sound = 0, block = 0, ping = 0, key = 0, view = 0, rewind = 0;
+};
+// What the pages may ask the application to do.
+struct Shell {
+    std::function<void(const std::string&)> connect, playDemo, exec;
+    // join this server as soon as a slot is free; empty stops waiting
+    std::function<void(const std::string&)> waitFor;
+    std::string waiting;
+    std::function<void()> leave, quit, resume, apply, rebind;
+    std::function<std::string()> pickFile, pickSound;
+    std::function<void(const std::string&)> openFolder, openUrl, copy;
+    std::function<void(const std::string& map, int bots, int skill, bool lgOnly)> practice;
+    std::function<void()> identity;   // name, model or colour changed
+    std::function<DelayInfo()> delays;
+    std::function<void(const std::string& demo, int at)> watch;
+    Console* con = nullptr;
+    ClientGame* game = nullptr;
+    LiveClient* live = nullptr;
+    ServerBrowser* browser = nullptr;
+    Steam* steam = nullptr;
+    const Vfs* fs = nullptr;
+    std::string ql, home;
+    bool inGame = false, isLive = false;
+};
+
+struct ConfigFile {
+    std::string path, name, owner;
+    i64 time = 0;
+    std::map<std::string, std::string> vars, binds;
+    int used = 0, unused = 0;
+
+    std::string get(const std::string& k, const std::string& d = "") const {
+        auto i = vars.find(k);
+        return i == vars.end() ? d : i->second;
+    }
+};
+enum ConfigPart { PART_MOUSE = 1, PART_VIDEO = 2, PART_GAME = 4, PART_SOUND = 8, PART_BINDS = 16, PART_PLAYER = 32,
+    PART_ALL = 63 };
+int configPart(const std::string& var);   // 0 when a setting is never imported
+bool loadConfig(const std::string& path, const Console& con, ConfigFile& out);
+std::vector<ConfigFile> findConfigs(const std::string& ql, const std::string& home, const Console& con);
+std::string importConfig(const ConfigFile& c, int parts, Console& con);   // returns a one-line summary
+
+bool isLgServer(const ServerInfo& s);
+
+class Menu {
+public:
+    enum Page { Play, Match, Stats, Demos, Settings, PageCount };
+    enum Tab {
+        Player, Mouse, Video, World, Enemies, Weapons, Crosshairs, Hud, Sound, Network, Keys, Configs, TabCount
+    };
+    Page page = Play;
+    int tab = Mouse;
+    std::string notice;
+    bool noticeBad = false;
+    Menu(Ui& u, Shell& s) : ui(u), sh(s) {}
+    void draw();
+    void open(Page p);
+    bool escape();   // closes a question or leaves a text field; false when there was nothing to close
+    void offerConfig(const std::string& path);   // from the file picker, or dropped on the window
+    bool wantsKey() const { return !capture_.empty(); }
+    void giveKey(const std::string& k);
+    ClientGame::Preview preview() const;
+    Rect window() const;   // where the live picture shows through, in units
+private:
+    struct Setting {
+        enum T { Toggle, Slider, Choice, Colour, Style, Header } type;
+        std::string label, help, var;
+        std::vector<std::pair<std::string, std::string>> opt;
+        float lo = 0, hi = 1, step = 1;
+        const char* fmt = "%.0f";
+        std::string need;   // "a&!b&c=3": only shown while every part holds
+        bool clearable = false;
+    };
+    struct Ask { std::string title, text, yes; std::function<void()> go; };
+    struct Hint { std::string key, what; };
+
+    void topBar();
+    void hints(std::initializer_list<Hint> h);
+    void playPage(Rect q);
+    void serverDetails(Rect q, const ServerInfo* s);
+    void practicePane(Rect q);
+    void matchPage(Rect q);
+    void statsPage(Rect q);
+    void demosPage(Rect q);
+    void settingsPage(Rect q);
+    void helpText(Rect q);
+    float rows(Rect q, const std::vector<const Setting*>& l, int scrollId, float above = 0);
+    float settingRow(Rect q, const Setting& s);
+    void adjust(const Setting& s, int dir);
+    bool shown(const Setting& s) const;
+    bool changed(const Setting& s) const;
+    const std::vector<Setting>& tabSettings(int t);
+    void playerTab(Rect left, Rect right);
+    void mousePane(Rect q);
+    void soundPane(Rect q);
+    void networkPane(Rect q);
+    void crosshairPane(Rect q);
+    float crosshairTop(Rect q, float y);
+    float weaponTop(Rect q, float y);
+    void keysTab(Rect q);
+    void configsTab(Rect left, Rect right);
+    void saveConfigRow(Rect q);
+    void question();
+    int levelshot(const std::string& map);
+    bool listKeys(int& index, int count, int scrollId, float rowH, float viewH);
+    std::string var(const std::string& n) const { Cvar* c = sh.con->find(n); return c ? c->value : ""; }
+    void set(const std::string& n, const std::string& v) { sh.con->set(n, v); sh.apply(); }
+    void favourite(const std::string& address);
+
+    Ui& ui;
+    Shell& sh;
+    Ask ask_;
+    // play
+    std::vector<ServerInfo> list_;
+    std::vector<u8> group_;
+    i64 listAt_ = 0;
+    std::string search_, selected_, lastClick_, asked_;
+    int filter_ = 0, sort_ = 0;
+    bool sortDown_ = false, scanned_ = false, favsRead_ = false;
+    std::set<std::string> favs_;
+    bool practice_ = false, lgOnly_ = true;
+    int practiceMap_ = 0, practiceSkill_ = 2, practiceBots_ = 3;
+    std::map<std::string, int> shots_;
+    // match
+    std::string voteMap_;
+    std::vector<std::string> maps_;
+    // stats
+    bool byOpponent_ = false;
+    std::vector<LgFight> deleted_;
+    int fightSel_ = -1;
+    // demos
+    struct DemoFile {
+        std::string path, map, mode, name;
+        i64 time = 0;
+        double mb = 0;
+        bool installed = false;
+    };
+    std::vector<DemoFile> demos_;
+    i64 demosAt_ = 0;
+    std::string demoSel_;
+    // settings
+    std::string find_, colorVar_, hex_, hexVar_, focusVar_, capture_, crossCode_, name_, senseText_, saveName_,
+        configSel_;
+    const Setting* focus_ = nullptr;
+    int weapon_ = WP_LIGHTNING, senseGame_ = 0, parts_ = PART_ALL & ~PART_PLAYER;
+    bool killSound_ = false, zoomCross_ = false, configsRead_ = false, canUndo_ = false;
+    i64 captureAt_ = 0, soundsAt_ = 0;
+    std::vector<std::string> sounds_, models_;
+    std::vector<ConfigFile> configs_;
+    Console::State undo_;
+};

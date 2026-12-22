@@ -1,0 +1,500 @@
+// Interface tests without a window or a network: config import, fight statistics, and every menu page rendered
+// offscreen and clicked through.   test_ui <workdir> [outPrefix] [WxH] [pages|clicks|styles]
+// "pages" and "clicks" are the two halves, to run side by side in different folders; without a word both run.
+#include "ui/menu.h"
+#include "game/looks.h"
+#include "audio/audio.h"
+#include <filesystem>
+#include <fstream>
+namespace stdfs = std::filesystem;
+
+static int fails = 0;
+static void check(bool ok, const char* what) { logf("%s %s", ok ? "ok  " : "FAIL", what); fails += !ok; }
+
+static void testConfigs(const std::string& dir, Console& con) {
+    const std::string p = dir + "/sample.cfg";
+    {
+        std::ofstream f(p);
+        f
+            << "// a comment\nunbindall\nbind w \"+forward\"\nbind MOUSE4 \"weapon 6; say_team \"\"\nbind x " "\"exec other\"\nseta sensitivity \"1.75\"\nseta r_fullbright \"1\"\nset r_mapOverBrightCap " "190\nseta cg_enemyHeadColor \"0x00ff00ff\"\nseta com_maxfps \"250\"\nseta cg_playerLean " "\"1\"\nseta cg_speedometer \"1\"\nseta password \"secret\"\nseta rconPassword \"secret\"\nseta " "cg_noSuchThing \"5\"\nseta s_volume \"0.3\"\nseta r_enableBloom \"1\"\nseta r_enablePostProcess " "\"0\"\ncg_fov 110\nquit\nconnect 1.2.3.4\n";
+    }
+    ConfigFile c;
+    check(loadConfig(p, con, c), "config file is read");
+    check(c.binds.size() == 3 && c.binds["W"] == "+forward", "binds are found");
+    check(c.get("cg_fov") == "110", "settings without set are found");
+    con.set("com_maxfps", "0");
+    con.set("password", "");
+    con.set("cg_fov", "100");
+    con.set("sensitivity", "3");
+    con.set("s_volume", "0.5");
+    con.set("cg_playerLean", "0");
+    con.binds.clear();
+    con.bind("f", "+zoom");
+    importConfig(c, PART_VIDEO | PART_GAME, con);
+    check(con.find("cg_fov")->i == 110 && con.find("r_fullbright")->i == 1 && con.find("r_mapOverBrightCap")->i == 190,
+        "chosen parts are imported");
+    check(con.find("sensitivity")->f == 3 && con.find("s_volume")->f == 0.5f && con.binding("w").empty(),
+        "other parts are left alone");
+    check(con.find("r_bloom")->i == 0, "bloom follows the post-processing switch");
+    const auto before = con.state();
+    importConfig(c, PART_ALL, con);
+    check(con.find("sensitivity")->f == 1.75f && con.binding("w") == "+forward" && !con.binding("ESCAPE").empty(),
+        "full import");
+    check(con.find("com_maxfps")->i == 0 && con.find("password")->value.empty() && con.find("cg_playerLean")->i == 0
+        && con.find("cg_speedometer")->i == 0, "machine settings, passwords and the speed display are never imported");
+    con.restore(before);
+    check(con.find("sensitivity")->f == 3 && con.binding("f") == "+zoom" && con.binding("w").empty(),
+        "undo restores settings and binds");
+    check(!loadConfig(dir + "/missing.cfg", con, c), "a missing file is refused");
+}
+
+static void testFights(const std::string& dir) {
+    FightTracker f;
+    f.path = dir + "/history.csv";
+    std::error_code ec;
+    stdfs::remove(f.path, ec);
+    f.map = "thunderstruck";
+    f.nameOf = [](int c) { return c == 3 ? std::string("^2some,one") : "x"; };
+    int t = 1000;
+    auto step = [&](int shots, int hits, int dmg, int taken, float myV, float hisV) {
+        FightTracker::Step s;
+        s.time = t += 25;
+        s.shots = shots;
+        s.hits = hits;
+        s.damage = dmg;
+        s.taken = taken;
+        s.target = 3;
+        s.attacker = 3;
+        s.pos = {0, 0, 0};
+        s.vel = {0, myV, 0};
+        s.targetPos = {300, 0, 0};
+        s.targetVel = {0, hisV, 0};
+        s.targetSeen = true;
+        f.step(s, true);
+    };
+    step(1, 0, 0, 0, 0, 0);
+    step(0, 0, 0, 0, 0, 0);
+    for (int i = 0; i < 20; i++) step(1, 1, 6, 0, 300, 300);
+    for (int i = 0; i < 19; i++) step(1, 0, 0, 6, 300, -300);
+    f.death(3, 0, 0);
+    step(0, 0, 0, 0, 0, 0);
+    check(f.log().size() == 1 && !f.active(), "a kill ends the fight");
+    auto& x = f.log().back();
+    check(x.shots == 40 && x.hits == 20 && std::fabs(x.accuracy() - 50) < 0.01f,
+        "accuracy counts the misses before the first hit");
+    check(x.dealt == 120 && x.taken == 114 && x.streak == 20 && x.won == 1, "damage, streak and result");
+    check(std::fabs(x.mirror - 0.5f) < 0.06f && std::fabs(x.anti - 0.47f) < 0.06f, "mirror and anti-mirror shares");
+    for (int i = 0; i < 20; i++) step(1, i & 1, 0, 0, 0, 0);
+    t += 4000;
+    step(0, 0, 0, 0, 0, 0);
+    check(f.log().size() == 2 && f.log().back().won == 0, "silence ends a fight without a winner");
+    step(5, 5, 30, 0, 0, 0);
+    f.death(0, 3, 0);
+    step(0, 0, 0, 0, 0, 0);
+    check(f.log().size() == 2, "short scraps are not recorded");
+    FightTracker g;
+    g.path = f.path;
+    g.load();
+    check(g.log().size() == 2 && g.log()[0].hits == 20 && g.log()[0].map == "thunderstruck"
+        && g.log()[0].opponent == "^2some one", "history survives a restart");
+}
+
+// Somebody strafes with random reversals and the beam follows a fixed time late. The report has to say exactly that.
+static AimReport followLate(int late) {
+    AimRecorder rec;
+    const Vec3 eye{0, 0, 26};
+    std::vector<float> path;
+    float y = 0, speed = 0;
+    int dir = 1, turnAt = 0;
+    u32 rng = 7;
+    for (int t = 0; t < 40000; t += 4) {
+        if (t >= turnAt || (std::fabs(y) > 220 && y * float(dir) > 0)) {
+            dir = -dir;
+            rng = rng * 1664525u + 1013904223u;
+            turnAt = t + 200 + int((rng >> 16) % 500);
+        }
+        speed += std::clamp(float(dir) * 320 - speed, -13.0f, 13.0f);
+        y += speed * 0.004f;
+        path.push_back(y);
+        const Vec3 real{300, y, 0}, aim = Vec3{300, path[path.size() - 1 - std::min(path.size() - 1, size_t(late / 4))],
+            4};
+        const Vec3 beam = normalize(aim - eye);
+        rec.sample(t, eye, beam, real);
+        if (t % 48 == 0) rec.shot(ClientGame::rayPlayer(eye, beam, 768, real, 32) >= 0);
+    }
+    return rec.report();
+}
+
+static int hitsIn(const AimReport& r) {
+    int n = 0;
+    for (auto& s : r.shots) n += s.hit;
+    return n;
+}
+
+static void testAim() {
+    const AimReport a = followLate(0), b = followLate(128);
+    logf("     on time: %d of %d hit, %.1f units behind; 128 ms late: %d hit, %.1f behind, reaction %d ms", hitsIn(a),
+        int(a.shots.size()), double(a.behind), hitsIn(b), double(b.behind), b.react);
+    check(a.ok && hitsIn(a) == int(a.shots.size()) && std::fabs(a.behind) < 0.5f, "aim report: a perfect hand");
+    check(b.ok && hitsIn(b) < hitsIn(a) * 3 / 4 && b.behind > 4 && b.react > 90 && b.react < 180,
+        "aim report: a late hand is measured as late");
+}
+
+int main(int argc, char** argv) {
+    if (argc < 2) return 2;
+    const std::string dir = argv[1], out = argc > 2 ? argv[2] : "-";
+    int W = 2560, H = 1440;
+    if (argc > 3) sscanf(argv[3], "%dx%d", &W, &H);
+    std::error_code ec;
+    stdfs::create_directories(dir + "/configs", ec);
+    huffmanInit();
+    Vfs fs;
+    fs.mountGame(findQuakeLive());
+    MaterialLib lib;
+    lib.loadScripts(fs);
+    Renderer r;
+    Console con;
+    Audio au;
+    au.init(&fs, true);
+    for (auto [n, d] : std::initializer_list<std::array<const char*, 2>>{
+        {"sensitivity", "3"},
+        {"m_yaw", "0.022"},
+        {"cl_mouseAccel", "0"},
+        {"cg_zoomSensitivity", "1"},
+        {"s_volume", "0.5"},
+        {"name", "Tester"},
+        {"model", "sarge"},
+        {"headmodel", "sarge"},
+        {"color1", "7"},
+        {"color2", "25"},
+        {"ui_look", "White"},
+        {"r_bump", "1"},
+        {"r_renderScale", "1"},
+        {"com_maxfps", "0"},
+        {"password", ""},
+        {"r_bloom", "1"},
+        {"r_fullbright", "0"},
+        {"r_mapOverBrightBits", "2"},
+        {"r_mapOverBrightCap", "255"},
+        {"r_picmip", "0"},
+        {"r_vertexLight", "0"},
+        {"r_msaa", "4"},
+        {"r_textureQuality", "2"},
+        {"r_brightness", "1"},
+        {"r_fullscreen", "1"},
+        {"r_vsync", "0"},
+        {"ui_dpi", "800"},
+        {"ui_favorites", ""},
+        {"cl_cmdrate", "250"},
+        {"cl_packetdup", "1"},
+        {"cl_extraDelay", "0"},
+        {"cl_autoRecordDemo", "0"},
+        {"cl_viewAhead", "-1"},
+        {"cg_zoomToggle", "0"},
+        {"cg_switchOnEmpty", "1"},
+        {"s_headphones", "0"}
+    })
+        con.cvar(n, d);
+    if (!r.init(nullptr, W, H, &fs, &lib)) return 1;
+    ClientGame game(r, au, con, fs, lib);
+    testConfigs(dir, con);
+    testFights(dir);
+
+    // Sample data that looks like the real thing.
+    std::vector<ServerInfo> sv;
+    const char* maps[] = {"thunderstruck", "campgrounds", "bloodrun", "aerowalk", "toxicity", "furiousheights"};
+    const char* modes[] = {"Free For All", "Duel", "Clan Arena", "Capture the Flag"};
+    for (int i = 0; i < 46; i++) {
+        ServerInfo s;
+        s.address = strf("10.0.0.%d:27960", i + 1);
+        const bool lg = i % 3 == 0;
+        s.name = lg ? strf("^3Vampiric LG^7 arena %d", i)
+            : strf("Sample server %d with a fairly long descriptive name", i);
+        s.map = maps[i % 6];
+        s.game = modes[lg ? 0 : i % 4];
+        s.tags = lg ? "vampiric,lg,antilag" : "ca";
+        s.players = (i * 7) % 13;
+        s.maxPlayers = 16;
+        s.ping = 14 + (i * 23) % 140;
+        s.password = i % 11 == 5;
+        s.secure = true;
+        sv.push_back(s);
+    }
+    std::map<std::string, std::vector<ServerPlayer>> who;
+    for (auto& s : sv)
+        for (int k = 0; k < s.players; k++)
+            who[s.address].push_back({strf("^%dplayer%d", 1 + k % 7, k), 40 - k * 3, 300});
+    {
+        std::ofstream f(dir + "/lg.csv");
+        int hit = 0;
+        for (int i = 0; i < 64; i++) {
+            int shots = 80 + (i * 37) % 90, acc = 34 + (i * 13) % 17 + i / 8;
+            hit = shots * acc / 100;
+            f << 1766000000 + i * 90 << ",thunderstruck,^" << 1 + i % 7 << "opponent" << i % 9 << "," << shots << ","
+                << hit << "," << hit * 6 << "," << 60 + (i * 31) % 130 << "," << 5 + i % 11 << ",0." << 30 + i % 30
+                << ",0." << 20 + i % 25 << ",9.5," << (i % 3 == 0 ? -1 : i % 7 == 0 ? 0 : 1) << "\n";
+        }
+    }
+    game.fights.path = dir + "/lg.csv";
+    game.fights.load();
+    stdfs::copy_file(dir + "/sample.cfg", dir + "/configs/sample.cfg", stdfs::copy_options::overwrite_existing, ec);
+
+    Steam steam;
+    ServerBrowser browser;
+    browser.seed(sv, who);
+    LiveClient live;
+    Shell sh;
+    std::string did;
+    sh.con = &con;
+    sh.game = &game;
+    sh.live = &live;
+    sh.browser = &browser;
+    sh.steam = &steam;
+    sh.fs = &fs;
+    sh.ql = findQuakeLive();
+    sh.home = dir;
+    sh.connect = [&](auto& a) { did = "connect " + a; };
+    sh.waitFor = [&](auto& a) { did = "wait " + a; sh.waiting = a; };
+    sh.playDemo = [&](auto& a) { did = "demo " + a; };
+    sh.exec = [&](auto& s) {
+        if (s != "findservers") con.exec(s);
+    };
+    sh.leave = [&] { did = "leave"; };
+    sh.quit = [&] { did = "quit"; };
+    sh.resume = [&] { did = "resume"; };
+    sh.pickFile = [] { return std::string(); };
+    sh.openUrl = [&](auto& u) { did = "url " + u; };
+    sh.copy = [&](auto& t) { did = "copy " + t; };
+    bool reload = true;
+    auto look = [&] {
+        const int q = r.set.textureQuality, p = r.set.picmip;
+        applyLook(con, r.set);
+        if (reload && (q != r.set.textureQuality || p != r.set.picmip)) r.reloadTextures();
+    };
+    sh.apply = look;
+    sh.pickSound = [] { return std::string(); };
+    sh.openFolder = [&](auto&) { did = "folder"; };
+    sh.practice = [&](auto& m, int b, int k, bool) { did = strf("practice %s %d %d", m.c_str(), b, k); };
+    sh.identity = [&] { did = "identity"; };
+    sh.rebind = [] {};
+    sh.delays = [] {
+        DelayInfo d;
+        d.mouseRate = 1000;
+        d.hz = 360;
+        d.path = 1;
+        d.match = true;
+        d.frame = 0.9f;
+        d.gpu = 0.5f;
+        d.draw = 0.6f;
+        d.sound = 7.5f;
+        d.block = 10;
+        d.ping = 42;
+        d.key = 0.03f;
+        d.view = 19;
+        d.rewind = 71;
+        return d;
+    };
+    sh.watch = [&](auto& d, int at) { did = strf("watch %s %d", d.c_str(), at); };
+    Ui ui(r);
+    Menu menu(ui, sh);
+    game.loadBackdrop(fs.exists("maps/thunderstruck.bsp") ? "thunderstruck" : "campgrounds");
+    ui.mouse = {-50, -50};
+    std::vector<double> cost;
+    auto frame = [&](int n = 1) {
+        for (int i = 0; i < n; i++) {
+            ui.begin(8, 1);
+            Rect o = menu.window();
+            look();
+            const i64 a = nowNs();
+            game.renderBackdrop(8, menu.preview(), (o.x + o.w / 2) / ui.W, (o.y + o.h * 0.52f) / ui.H);
+            menu.draw();
+            ui.drawToasts();
+            ui.drawTooltip();
+            ui.end();
+            cost.push_back(nsToMs(nowNs() - a));
+            r.endFrame();
+        }
+    };
+    auto shot = [&](const std::string& n) {
+        for (i64 end = nowNs() + 700000000LL; nowNs() < end;) frame(8);
+        if (out != "-") {
+            const std::string p = out + n + ".png";
+            if (!r.capture(p)) check(false, p.c_str());
+        }
+    };
+    auto click = [&](float x, float y) {
+        ui.mouse = {x * ui.s, y * ui.s};
+        ui.pressed = ui.down = true;
+        frame();
+        ui.down = false;
+        frame();
+    };
+    auto press = [&](const char* k) { ui.key = k; frame(); };
+    const std::string part = argc > 4 ? argv[4] : "";
+    if (part == "styles") {   // a picture of every map style and enemy material
+        menu.open(Menu::Settings);
+        con.set("cg_forceEnemyModel", "keel");
+        con.set("cg_forceEnemySkin", "bright");
+        con.set("cg_enemyUpperColor", "0xff30c0ff");
+        con.set("cg_enemyLowerColor", "0xff30c0ff");
+        menu.tab = Menu::World;
+        for (auto& p : kMapStyles) {
+            useStyle(con, p.commands);
+            con.set("ui_look", p.name);
+            shot(std::string("style_") + p.name);
+        }
+        menu.tab = Menu::Enemies;
+        for (int k = 1; k < 4; k++) {
+            con.set("cg_enemyStyle", std::to_string(k));
+            con.set("cg_enemyGlow", k == 3 ? "1" : "0");
+            con.set("cg_showHitbox", k == 2 ? "1" : "0");
+            shot(strf("material_%d", k));
+        }
+        return 0;
+    }
+    testAim();
+    game.lastAim = followLate(48);
+    frame(5);
+    useStyle(con, kMapStyles[3].commands);
+    if (part != "clicks") {
+        menu.open(Menu::Play);
+        shot("play");
+        click(ui.W - 258, 960);
+        check(did.starts_with("connect 10.0.0."), "Join server joins the selected one");
+        did.clear();
+        press("DOWNARROW");
+        press("ENTER");
+        check(did.starts_with("connect 10.0.0."), "and so does Enter");
+        press("W");
+        check(did.starts_with("wait 10.0.0.") && !sh.waiting.empty(), "W waits for a free slot");
+        press("W");
+        check(sh.waiting.empty(), "and again stops waiting");
+        press("B");
+        shot("practice");
+        menu.escape();
+        menu.open(Menu::Stats);
+        shot("stats");
+        {
+            const size_t n = game.fights.log().size();
+            press("DEL");
+            FightTracker g;
+            g.path = game.fights.path;
+            g.load();
+            check(game.fights.log().size() == n - 1 && g.log().size() == n - 1, "Delete removes one fight");
+            auto all = game.fights.log();
+            game.fights.clear();
+            g.load();
+            check(g.log().empty(), "the whole history can be deleted");
+            shot("stats_empty");
+            game.fights.restore(all);
+            g.load();
+            check(g.log().size() == n - 1, "and brought back");
+        }
+        click(48 + 130, 92 + 316 + 17);
+        shot("rivals");
+        click(48 + 40, 92 + 316 + 17);
+        menu.open(Menu::Demos);
+        shot("demos");
+        menu.offerConfig(dir + "/sample.cfg");
+        ui.mouse = {-50, -50};
+        static const char* tn[] = {"player", "mouse", "video", "map", "enemies", "weapons", "crosshair", "hud", "sound",
+            "network", "keys", "configs"};
+        for (int i = 0; i < Menu::TabCount; i++) {
+            menu.open(Menu::Settings);
+            menu.tab = i;
+            shot(std::string("set_") + tn[i]);
+        }
+        {   // the keyboard alone
+            menu.open(Menu::Settings);
+            menu.tab = Menu::Mouse;
+            con.set("sensitivity", "3");
+            frame(2);
+            press("RIGHTARROW");
+            check(std::fabs(con.find("sensitivity")->f - 3.05f) < 0.001f, "right arrow raises the setting in focus");
+            press("BACKSPACE");
+            check(con.find("sensitivity")->value == con.find("sensitivity")->def, "Backspace resets it");
+            press("PGDN");
+            check(menu.tab == Menu::Video, "Page Down opens the next section");
+            menu.tab = Menu::Weapons;
+            frame(2);
+            press("RIGHTARROW");
+            check(con.find("w_lg_sens")->f == 101, "a weapon has its own sensitivity");
+            con.set("w_lg_sens", "100");
+        }
+    }
+    if (part == "pages") { logf("%s", fails ? "UI: FAILED" : "UI: all passed"); return fails ? 1 : 0; }
+
+    // Click a grid over every page: nothing may crash, and settings must stay inside their limits.
+    menu.tab = 0;
+    reload = false;   // the clicks change texture settings hundreds of times; loading once at the end is enough
+    int clicks = 0;
+    for (int pg : {0, 2, 3}) {
+        menu.open(Menu::Page(pg));
+        for (float y = 80; y < 1060; y += 61)
+            for (float x = 60; x < ui.W - 20; x += 97) {
+                menu.open(Menu::Page(pg));
+                click(x, y);
+                while (menu.escape()) {}
+                clicks++;
+            }
+    }
+    for (int tb = 0; tb < Menu::TabCount; tb++)
+        for (float y = 176; y < 1060; y += 27)
+            for (float x = 260; x < ui.W - 20; x += 119) {
+                menu.open(Menu::Settings);
+                menu.tab = tb;
+                click(x, y);
+                if (menu.wantsKey()) menu.giveKey("ESCAPE");
+                while (menu.escape()) {}
+                clicks++;
+            }
+    logf("ok   %d clicks across every page", clicks);
+    reload = true;
+    r.reloadTextures();
+    const float fov = con.find("cg_fov")->f, vol = con.find("s_volume")->f;
+    check(fov >= 60 && fov <= 130 && vol >= 0 && vol <= 1, "sliders keep settings in range");
+    {   // every tone works and a user's sound file is decoded
+        int silent = 0;
+        for (auto& [k, l] : toneNames()) {
+            Pcm p;
+            float m = 0;
+            if (makeTone(k, p)) for (float v : p.data) m = std::max(m, std::fabs(v));
+            silent += m < 0.2f || m > 1.0f;
+        }
+        check(!silent, "built-in hit sounds");
+        const std::string w = dir + "/s.wav";
+        {
+            std::vector<i16> d(9600);
+            for (size_t i = 0; i < d.size(); i++) d[i] = i < 4800 ? 0 : i16(12000 * std::sin(double(i) * 0.1));
+            u32 n = u32(d.size() * 2), rate = 48000, bps = 96000, f16 = 16, all = 36 + n;
+            u16 one = 1, two = 2, bits = 16;
+            std::ofstream f(w, std::ios::binary);
+            auto W = [&](const void* p, size_t k) { f.write(static_cast<const char*>(p), long(k)); };
+            W("RIFF", 4);
+            W(&all, 4);
+            W("WAVEfmt ", 8);
+            W(&f16, 4);
+            W(&one, 2);
+            W(&one, 2);
+            W(&rate, 4);
+            W(&bps, 4);
+            W(&two, 2);
+            W(&bits, 2);
+            W("data", 4);
+            W(&n, 4);
+            W(d.data(), n);
+        }
+        Pcm p;
+        check(decodeAnyFile(w, p) && p.data.size() > 4700 && p.data.size() < 4810,
+            "own sound files load, with leading silence cut");
+    }
+    con.set("cg_drawInputCmds", "0");
+    menu.open(Menu::Settings);
+    menu.tab = 4;
+    frame(30);
+    std::sort(cost.begin(), cost.end());
+    logf("ok   menu frame CPU p50 %.2f ms, p99 %.2f ms", cost[cost.size() / 2], cost[cost.size() * 99 / 100]);
+    logf("%s", fails ? "UI: FAILED" : "UI: all passed");
+    fflush(stdout);
+    return fails ? 1 : 0;
+}

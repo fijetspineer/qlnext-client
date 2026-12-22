@@ -1,0 +1,523 @@
+#include "audio/audio.h"
+#include <windows.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <avrt.h>
+#include <functiondiscoverykeys_devpkey.h>
+
+bool decodeWav(const Bytes& f, Pcm& o) {
+    if (f.size() < 44 || memcmp(&f[0], "RIFF", 4) || memcmp(&f[8], "WAVE", 4)) return false;
+    int fmt = 0, bits = 0;
+    size_t p = 12;
+    while (p + 8 <= f.size()) {
+        u32 n;
+        memcpy(&n, &f[p + 4], 4);
+        size_t b = p + 8;
+        size_t len = std::min(size_t(n), f.size() - b);
+        if (!memcmp(&f[p], "fmt ", 4) && len >= 16) {
+            u16 a, c, w;
+            u32 r;
+            memcpy(&a, &f[b], 2);
+            memcpy(&c, &f[b + 2], 2);
+            memcpy(&r, &f[b + 4], 4);
+            memcpy(&w, &f[b + 14], 2);
+            fmt = a;
+            o.channels = c;
+            o.rate = int(r);
+            bits = w;
+        } else if (!memcmp(&f[p], "data", 4)) {
+            if (fmt != 1 || (o.channels != 1 && o.channels != 2) || (bits != 8 && bits != 16)) return false;
+            size_t c = len / size_t(bits / 8);
+            o.data.resize(c);
+            for (size_t i = 0; i < c; i++)
+                if (bits == 8)
+                    o.data[i] = float(int(f[b + i]) - 128) / 128;
+                else {
+                    i16 s;
+                    memcpy(&s, &f[b + i * 2], 2);
+                    o.data[i] = float(s) / 32768;
+                }
+            return c > 0;
+        }
+        p = b + n + (n & 1);
+    }
+    return false;
+}
+
+struct Audio::Impl {
+    struct Sample { std::vector<float> l, r; };
+    struct Voice {
+        int sound = -1;
+        double pos = 0;
+        Vec3 at;
+        int ent = -1, chan = 0, group = 0;
+        float pitch = 1, vol = 1, gl = 0, gr = 0;
+        bool local = false, loop = false, alive = false;
+        u32 seen = 0;
+        // headphones: what was played last (for the later ear and the outer ear's echoes) and each ear's filter
+        std::array<float, 128> past{};
+        u32 at0 = 0;
+        struct Ear { float delay = 0, bright = 1, x = 0, y = 0; } ear[2];
+        float dull = 0, dullY = 0, echo[5] = {};
+        bool placed = false;
+    };
+    // Where a sound is, in the terms an ear knows.
+    struct Place { float gain = 0, delay[2] = {}, bright[2] = {1, 1}, dull = 0, echo[5] = {}; };
+    const Vfs* fs = nullptr;
+    std::vector<std::unique_ptr<Sample>> samples;
+    std::unordered_map<std::string, int> index;
+    std::array<Voice, 128> v;
+    std::mutex m;
+    Vec3 ear;
+    Axis ax;
+    int self = -1;
+    u32 frameNo = 0;
+    float volume = 0.5f, groups[SND_GROUPS] = {1, 1, 1, 1, 1, 1, 1, 1};
+    bool headphones = false, offline = false;
+    std::atomic<int> active{0}, blocks{0}, misses{0};
+    std::atomic<double> margin{2.5};
+    IMMDevice* dev = nullptr;
+    IAudioClient* client = nullptr;
+    IAudioRenderClient* render = nullptr;
+    HANDLE ev = nullptr;
+    std::thread th;
+    std::atomic<bool> run{false};
+    int rate = 48000, channels = 2;
+    UINT32 bufFrames = 0, period = 0;
+    std::string name;
+    float limiter = 1;
+
+    void gains(const Voice& s, float& l, float& r) const {
+        float g = s.vol * groups[s.group];
+        if (atEar(s)) { l = r = g; return; }
+        // the original's falloff
+        Vec3 d = s.at - ear;
+        float dist = normalizeInPlace(d), a = std::max(0.0f, 1 - std::max(dist - 80, 0.0f) * 0.0008f),
+            pan = dot(d, -ax.l) * std::min(dist / 60, 1.0f);
+        r = g * a * std::sqrt(0.5f * (1 + pan)) * 1.2f;
+        l = g * a * std::sqrt(0.5f * (1 - pan)) * 1.2f;
+    }
+
+    bool atEar(const Voice& s) const { return s.local || (s.ent >= 0 && s.ent == self && !s.loop); }
+
+    // A ball for a head (Brown and Duda, 1998): the far ear hears a sound later and duller. The outer ear adds five
+    // faint echoes whose timing depends on height, and takes some treble from what is behind.
+    Place place(const Voice& s) const {
+        Place p;
+        Vec3 d = s.at - ear;
+        const float dist = normalizeInPlace(d), a = std::max(0.0f, 1 - std::max(dist - 80, 0.0f) * 0.0008f),
+            near0 = std::min(dist / 60, 1.0f), side = dot(d, -ax.l) * near0, front = dot(d, ax.f) * near0,
+            up = dot(d, ax.u) * near0, w = float(rate) * 0.0875f / 343;   // head radius in samples of travel
+        p.gain = s.vol * groups[s.group] * a * 0.85f;
+        for (int i = 0; i < 2; i++) {
+            const float c = std::clamp(i ? side : -side, -1.0f, 1.0f), g = std::acos(c);
+            p.delay[i] = w * (g < kPi / 2 ? 1 - c : 1 + g - kPi / 2);
+            p.bright[i] = 1.05f + 0.95f * std::cos(std::min(g / deg2rad(150), 1.0f) * kPi);
+        }
+        p.dull = std::max(-front, 0.0f) * 0.55f;
+        const float el = std::asin(std::clamp(up, -1.0f, 1.0f)), az = std::acos(std::clamp(front, -1.0f, 1.0f)),
+            k = float(rate) / 44100;
+        static const float A[5] = {1, 5, 5, 5, 5}, B[5] = {2, 4, 7, 11, 13}, D[5] = {1, 0.5f, 0.5f, 0.5f, 0.5f};
+        for (int i = 0; i < 5; i++)
+            p.echo[i] = std::max((A[i] * std::cos(az / 2) * std::sin(D[i] * (kPi / 2 - el)) + B[i]) * k, 1.0f);
+        return p;
+    }
+
+    void mixPlaced(Voice& s, const Sample& p, float* out, UINT32 n, bool stop) {
+        Place t = place(s);
+        if (stop) t.gain = 0;
+        if (!s.placed) {   // starts where it is
+            s.placed = true;
+            for (int i = 0; i < 2; i++) { s.ear[i].delay = t.delay[i]; s.ear[i].bright = t.bright[i]; }
+            for (int i = 0; i < 5; i++) s.echo[i] = t.echo[i];
+            s.dull = t.dull;
+            if (!s.loop) s.gl = t.gain;
+        }
+        const float in = 1 / float(n), k = 343 / 0.0875f / float(rate), k1 = 1 / (1 + k), pole = (1 - k) * k1;
+        static const float R[5] = {0.3f, -0.6f, 0.3f, -0.15f, 0.15f};
+        float dg = (t.gain - s.gl) * in, dd = (t.dull - s.dull) * in, de[5], dt[2], db[2];
+        for (int i = 0; i < 5; i++) de[i] = (t.echo[i] - s.echo[i]) * in;
+        for (int i = 0; i < 2; i++) {
+            dt[i] = (t.delay[i] - s.ear[i].delay) * in;
+            db[i] = (t.bright[i] - s.ear[i].bright) * in;
+        }
+        auto tap = [&](float back) {
+            const u32 b = u32(back);
+            const float f = back - float(b), x = s.past[(s.at0 - b) & 127], y = s.past[(s.at0 - b - 1) & 127];
+            return x + (y - x) * f;
+        };
+        const size_t len = p.l.size();
+        // the echoes and the later ear still sound after the last sample
+        for (UINT32 i = 0; i < n; i++) {
+            size_t q = size_t(s.pos);
+            if (q >= len && s.loop) { s.pos = 0; q = 0; }
+            if (q >= len + 128) { s.alive = false; break; }
+            const float a = q < len ? 0.5f * (p.l[q] + p.r[q]) : 0;
+            s.gl += dg;
+            s.dull += dd;
+            s.dullY += (a - s.dullY) * 0.35f;
+            s.past[++s.at0 & 127] = (a + (s.dullY - a) * s.dull) * s.gl;
+            for (int e = 0; e < 5; e++) s.echo[e] += de[e];
+            for (int c = 0; c < std::min(channels, 2); c++) {
+                auto& h = s.ear[c];
+                h.delay += dt[c];
+                h.bright += db[c];
+                float x = tap(h.delay);
+                for (int e = 0; e < 5; e++) x += R[e] * tap(std::min(h.delay + s.echo[e], 126.0f));
+                const float y = ((h.bright + k) * x + (k - h.bright) * h.x) * k1 + pole * h.y;
+                h.x = x;
+                h.y = y;
+                out[i * UINT32(channels) + UINT32(c)] += y;
+            }
+            s.pos += double(s.pitch);
+        }
+        s.gr = s.gl;
+    }
+
+    void mix(float* out, UINT32 n) {
+        memset(out, 0, size_t(n) * size_t(channels) * 4);
+        std::lock_guard k(m);
+        int act = 0;
+        for (auto& s : v) {
+            if (!s.alive) continue;
+            auto& p = *samples[size_t(s.sound)];
+            size_t len = p.l.size();
+            if (headphones && !atEar(s)) {
+                act++;
+                const bool stop = s.loop && s.seen + 3 < frameNo;
+                mixPlaced(s, p, out, n, stop);
+                if (stop) s.alive = false;
+                continue;
+            }
+            float tl, tr;
+            if (s.loop && s.seen + 3 < frameNo)
+                tl = tr = 0;
+            else
+                gains(s, tl, tr);
+            // ramp gains across the block: no zipper noise when turning
+            float dl = (tl - s.gl) / float(n), dr = (tr - s.gr) / float(n);
+            act++;
+            for (UINT32 i = 0; i < n; i++) {
+                size_t q = size_t(s.pos);
+                if (q >= len) {
+                    if (!s.loop) { s.alive = false; break; }
+                    s.pos = 0;
+                    q = 0;
+                }
+                s.gl += dl;
+                s.gr += dr;
+                float a = p.l[q], b = p.r[q];
+                if (s.pitch != 1) {
+                    const float f = float(s.pos - double(q));
+                    const size_t e = std::min(q + 1, len - 1);
+                    a += (p.l[e] - a) * f;
+                    b += (p.r[e] - b) * f;
+                }
+                out[i * UINT32(channels)] += a * s.gl;
+                if (channels > 1) out[i * UINT32(channels) + 1] += b * s.gr;
+                s.pos += double(s.pitch);
+            }
+            if (s.loop && s.seen + 3 < frameNo) s.alive = false;
+        }
+        for (UINT32 i = 0; i < n; i++) {
+            float a = 0;
+            for (int c = 0; c < std::min(channels, 2); c++)
+                a = std::max(a, std::fabs(out[i * UINT32(channels) + UINT32(c)]) * volume);
+            limiter = a * limiter > 0.95f ? 0.95f / a : std::min(1.0f, limiter + 0.00002f);
+            for (int c = 0; c < std::min(channels, 2); c++) out[i * UINT32(channels) + UINT32(c)] *= volume * limiter;
+        }
+        active = act;
+    }
+
+    void loop() {
+        DWORD t = 0;
+        HANDLE h = AvSetMmThreadCharacteristicsW(L"Pro Audio", &t);
+        // Windows takes sound in blocks (often 10 ms). Filling a block right away would lock in 10-20 ms of old sound,
+        // so the mix waits until shortly before the block is due. If that ever turns out too late, it permanently
+        // starts earlier.
+        const double block = period * 1000.0 / rate;
+        const bool late = block > 4;
+        while (run) {
+            if (WaitForSingleObject(ev, 200) != WAIT_OBJECT_0) continue;
+            for (;;) {
+                const i64 at = nowNs();
+                if (late) sleepUntilNs(at + i64(std::max(block - margin, 0.0) * 1e6));
+                UINT32 pad = 0;
+                if (!run || FAILED(client->GetCurrentPadding(&pad))) break;
+                const UINT32 want = std::min(bufFrames, late ? period : period * 2), n = want > pad ? want - pad : 0;
+                BYTE* b;
+                if (n && SUCCEEDED(render->GetBuffer(n, &b))) {
+                    mix(reinterpret_cast<float*>(b), n);
+                    render->ReleaseBuffer(n, 0);
+                }
+                blocks++;
+                if (!late || WaitForSingleObject(ev, 0) != WAIT_OBJECT_0) break;
+                misses++;
+                margin = std::min(margin.load() + 1.5, block - 0.3);
+            }
+        }
+        if (h) AvRevertMmThreadCharacteristics(h);
+    }
+
+    std::unique_ptr<Sample> convert(const Pcm& p) const {
+        auto s = std::make_unique<Sample>();
+        size_t n = p.data.size() / size_t(p.channels), o = size_t(double(n) * rate / p.rate);
+        s->l.resize(o);
+        s->r.resize(o);
+        double st = double(p.rate) / rate;
+        auto at = [&](i64 i, int c) {
+            return i < 0 || i >= i64(n) ? 0.0f
+                : p.data[size_t(i) * size_t(p.channels) + size_t(std::min(c, p.channels - 1))];
+        };
+        for (size_t i = 0; i < o; i++) {
+            double x = double(i) * st;
+            i64 k = i64(x);
+            float f = float(x - double(k));
+            for (int c = 0; c < 2; c++) {
+                float a = at(k - 1, c), b = at(k, c), d = at(k + 1, c), e = at(k + 2, c);
+                (c ? s->r : s->l)[i] = b + 0.5f * f
+                    * (d - a + f * (2 * a - 5 * b + 4 * d - e + f * (3 * (b - d) + e - a)));
+            }
+        }
+        return s;
+    }
+
+    std::unique_ptr<Sample> read(std::string n) const {
+        // scripts say .wav, the files are mostly .ogg
+        n = lower(n);
+        size_t dot = n.rfind('.');
+        std::string stem = dot != n.npos ? n.substr(0, dot) : n;
+        Bytes b;
+        Pcm p;
+        for (const char* e : {".ogg", ".wav"})
+            if (fs->read(stem + e, b) && (e[1] == 'o' ? decodeVorbis(b, p) : decodeWav(b, p))) return convert(p);
+        return nullptr;
+    }
+};
+
+Audio::Audio() : d(std::make_unique<Impl>()) {}
+Audio::~Audio() { shutdown(); }
+
+bool Audio::init(const Vfs* fs, bool silent) {
+    d->fs = fs;
+    if (silent) return true;
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    IMMDeviceEnumerator* en = nullptr;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en)))) return false;
+    HRESULT hr = en->GetDefaultAudioEndpoint(eRender, eConsole, &d->dev);
+    en->Release();
+    if (FAILED(hr)) return false;
+    IPropertyStore* ps = nullptr;
+    if (SUCCEEDED(d->dev->OpenPropertyStore(STGM_READ, &ps))) {
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) {
+            char n[128];
+            WideCharToMultiByte(CP_UTF8, 0, pv.pwszVal, -1, n, 128, nullptr, nullptr);
+            d->name = n;
+        }
+        PropVariantClear(&pv);
+        ps->Release();
+    }
+    if (FAILED(d->dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&d->client))))
+        return false;
+    WAVEFORMATEX* wf = nullptr;
+    if (FAILED(d->client->GetMixFormat(&wf)) || wf->wBitsPerSample != 32) return false;
+    d->rate = int(wf->nSamplesPerSec);
+    d->channels = wf->nChannels;
+    d->ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    bool ok = false;
+    IAudioClient3* c3 = nullptr;
+    if (SUCCEEDED(d->client->QueryInterface(IID_PPV_ARGS(&c3)))) {
+        UINT32 def, fund, mn, mx;
+        if (SUCCEEDED(c3->GetSharedModeEnginePeriod(wf, &def, &fund, &mn, &mx))
+            && SUCCEEDED(c3->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, mn, wf, nullptr))) {
+            d->period = mn;
+            ok = true;
+        }
+        c3->Release();
+    }
+    if (!ok) {
+        ok = SUCCEEDED(d->client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, wf,
+            nullptr));
+        d->period = UINT32(d->rate / 100);
+    }
+    CoTaskMemFree(wf);
+    if (!ok || FAILED(d->client->GetBufferSize(&d->bufFrames)) || FAILED(d->client->SetEventHandle(d->ev))
+        || FAILED(d->client->GetService(IID_PPV_ARGS(&d->render))))
+        return false;
+    d->run = true;
+    d->th = std::thread([this] { CoInitializeEx(nullptr, COINIT_MULTITHREADED); d->loop(); });
+    d->client->Start();
+    return true;
+}
+
+void Audio::startOffline(int rate) {
+    d->offline = true;
+    d->rate = rate;
+    d->channels = 2;
+    d->period = UINT32(rate / 100);
+}
+
+void Audio::render(float* o, int n) { d->mix(o, UINT32(n)); }
+
+void Audio::shutdown() {
+    if (d->run) {
+        d->run = false;
+        SetEvent(d->ev);
+        d->th.join();
+        d->client->Stop();
+    }
+    if (d->render) { d->render->Release(); d->render = nullptr; }
+    if (d->client) { d->client->Release(); d->client = nullptr; }
+    if (d->dev) { d->dev->Release(); d->dev = nullptr; }
+}
+
+int Audio::load(const std::string& n) {
+    if (n.empty()) return -1;
+    {
+        std::lock_guard k(d->m);
+        auto it = d->index.find(n);
+        if (it != d->index.end()) return it->second;
+    }
+    if (!d->fs) return -1;
+    auto s = d->read(n);
+    std::lock_guard k(d->m);
+    int id = -1;
+    if (s) { id = int(d->samples.size()); d->samples.push_back(std::move(s)); }
+    d->index[n] = id;
+    return id;
+}
+
+void Audio::preload(const std::vector<std::string>& names) {
+    std::vector<std::string> todo;
+    {
+        std::lock_guard k(d->m);
+        for (auto& n : names) if (!n.empty() && !d->index.count(n)) { d->index[n] = -1; todo.push_back(n); }
+    }
+    std::vector<std::unique_ptr<Impl::Sample>> r(todo.size());
+    jobs().parallelFor(int(todo.size()), [&](int i) { r[size_t(i)] = d->read(todo[size_t(i)]); });
+    std::lock_guard k(d->m);
+    for (size_t i = 0; i < todo.size(); i++)
+        if (r[i]) { d->index[todo[i]] = int(d->samples.size()); d->samples.push_back(std::move(r[i])); }
+}
+
+int Audio::loadExtra(const std::string& key, const Pcm& p) {
+    if (p.data.empty() || p.channels < 1 || p.rate < 1000) return -1;
+    auto s = d->convert(p);
+    std::lock_guard k(d->m);
+    const int id = int(d->samples.size());
+    d->samples.push_back(std::move(s));
+    d->index[key] = id;
+    return id;
+}
+
+void Audio::play(int s, Vec3 pos, int ent, int ch, float vol, int group) {
+    if (s < 0 || !(d->run || d->offline) || groups[group] <= 0) return;
+    std::lock_guard k(d->m);
+    Impl::Voice* best = nullptr;
+    if (ch != CHAN_AUTO)
+        for (auto& v : d->v) if (v.alive && !v.loop && !v.local && v.ent == ent && v.chan == ch) best = &v;
+    if (!best) for (auto& v : d->v) if (!v.alive) { best = &v; break; }
+    // steal the quietest
+    if (!best) {
+        float q = 1e9f;
+        for (auto& v : d->v) if (!v.loop && v.gl + v.gr < q) { q = v.gl + v.gr; best = &v; }
+        if (!best) return;
+    }
+    *best = {};
+    best->sound = s;
+    best->at = pos;
+    best->ent = ent;
+    best->chan = ch;
+    best->vol = vol;
+    best->group = group;
+    best->alive = true;
+    d->gains(*best, best->gl, best->gr);
+}
+
+void Audio::playLocal(int s, float vol, int group, float pitch) {
+    if (s < 0 || !(d->run || d->offline) || groups[group] <= 0) return;
+    std::lock_guard k(d->m);
+    for (auto& v : d->v)
+        if (!v.alive) {
+            v = {};
+            v.sound = s;
+            v.vol = vol;
+            v.group = group;
+            v.pitch = std::clamp(pitch, 0.25f, 4.0f);
+            v.local = v.alive = true;
+            v.gl = v.gr = vol * groups[group];
+            return;
+        }
+}
+
+void Audio::loop(int s, Vec3 pos, int ent, float vol, int group) {
+    // a muted loop is not started, and a running one fades out
+    if (s < 0 || !(d->run || d->offline) || groups[group] <= 0 || vol <= 0) return;
+    std::lock_guard k(d->m);
+    Impl::Voice* f = nullptr;
+    for (auto& v : d->v) {
+        if (v.alive && v.loop && v.ent == ent && v.sound == s) {
+            v.at = pos;
+            v.vol = vol;
+            v.seen = d->frameNo;
+            return;
+        }
+        if (!v.alive && !f) f = &v;
+    }
+    if (f) {
+        *f = {};
+        f->sound = s;
+        f->at = pos;
+        f->ent = ent;
+        f->vol = vol;
+        f->group = group;
+        f->loop = f->alive = true;
+        f->seen = d->frameNo;
+    }
+}
+
+void Audio::frame(Vec3 e, const Axis& a, int self) {
+    std::lock_guard k(d->m);
+    d->ear = e;
+    d->ax = a;
+    d->self = self;
+    d->volume = volume;
+    d->headphones = headphones;
+    for (int i = 0; i < SND_GROUPS; i++) d->groups[i] = groups[i];
+    d->frameNo++;
+}
+
+void Audio::stopAll() {
+    std::lock_guard k(d->m);
+    for (auto& v : d->v) v.alive = false;
+}
+
+double Audio::blockMs() const { return d->period * 1000.0 / std::max(int(d->rate), 1); }
+
+// average time from play() to the device taking the sound
+double Audio::latencyMs() const {
+    const double b = d->period * 1000.0 / d->rate;
+    return b > 4 ? d->margin + b / 2 : b * 2;
+}
+
+std::string Audio::timing() const {
+    return strf("block %.1f ms, mixed %.1f ms before it is due, %d of %d blocks late", d->period * 1000.0 / d->rate,
+        d->margin.load(), d->misses.load(), d->blocks.load());
+}
+
+void Audio::trimStart(int s) {
+    if (s < 0) return;
+    std::lock_guard k(d->m);
+    auto& p = *d->samples[size_t(s)];
+    size_t n = 0;
+    while (n < p.l.size() && std::fabs(p.l[n]) < 0.004f && std::fabs(p.r[n]) < 0.004f) n++;
+    if (n && n < p.l.size()) {
+        p.l.erase(p.l.begin(), p.l.begin() + long(n));
+        p.r.erase(p.r.begin(), p.r.begin() + long(n));
+    }
+}
+
+int Audio::activeVoices() const { return d->active; }
+const std::string& Audio::deviceName() const { return d->name; }

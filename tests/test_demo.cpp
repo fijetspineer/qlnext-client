@@ -1,0 +1,183 @@
+// Plays a demo offscreen through the full client. Writes PNGs at chosen times and measures frame cost.
+//   test_demo <demo> <outPrefix|-> <seconds,seconds,...> [cvar=value ...] [bench=1]
+// Skips quickly to two seconds before each time; bench=1 renders every frame for reliable percentiles.
+#include "game/cgame.h"
+#include "net/demo.h"
+#include "sampler.h"
+#include <filesystem>
+
+struct Feed : MessageSink {
+    ClientGame* g;
+    ServerMessageParser* p;
+    void onGamestate() override { g->setGamestate(p->gs); }
+    void onServerCommand(int, const std::string& c) override { g->serverCommand(c); }
+    void onSnapshot(const Snapshot& s) override { g->addSnapshot(s); }
+};
+
+int main(int argc, char** argv) {
+    if (argc < 4) return 2;
+    huffmanInit();
+    std::string ql = findQuakeLive();
+    Vfs fs;
+    fs.mountGame(ql);
+    std::string profile, cfg;
+    int W = 2560, H = 1440;
+    bool styled = false, bench = false, list = false, board = false;
+    MaterialLib lib;
+    lib.loadScripts(fs);
+    Renderer r;
+    Console con;
+    Audio au;
+    std::string prefix = argv[2];
+    std::vector<std::string> times;
+    {
+        std::string s = argv[3];
+        size_t i = 0;
+        while (i <= s.size()) {
+            size_t e = s.find(',', i);
+            if (e == s.npos) e = s.size();
+            times.push_back(s.substr(i, e - i));
+            i = e + 1;
+        }
+    }
+    for (int i = 4; i < argc; i++) {
+        std::string s = argv[i];
+        size_t e = s.find('=');
+        if (e == s.npos) continue;
+        std::string k = s.substr(0, e), v = s.substr(e + 1);
+        if (k == "bench")
+            bench = true;
+        else if (k == "profile")
+            profile = v;
+        else if (k == "cfg")
+            cfg = v;
+        else if (k == "size")
+            sscanf(v.c_str(), "%dx%d", &W, &H);
+        else if (k == "fights")
+            list = true;
+        else if (k == "scores")
+            board = true;
+        else if (k == "quality")
+            r.set.textureQuality = atoi(v.c_str());
+        else if (k == "picmip")
+            r.set.picmip = atoi(v.c_str());
+        else if (k == "vertexlight")
+            r.set.vertexLight = atoi(v.c_str());
+        else if (k == "white")
+            r.set.whiteWalls = atoi(v.c_str());
+        else if (k == "gamma")
+            r.set.gamma = float(atof(v.c_str()));
+        else if (k == "lightmul")
+            r.set.lightScale = float(atof(v.c_str()));
+        else if (k == "lightcap")
+            r.set.lightCap = float(atof(v.c_str()));
+        else if (k == "lightpost")
+            r.set.lightPost = float(atof(v.c_str()));
+        else if (k == "msaa")
+            r.set.msaa = atoi(v.c_str());
+        else if (k == "bloom")
+            r.set.bloom = atoi(v.c_str());
+        else {
+            con.set(k, v);
+            styled |= k.starts_with("r_");
+        }
+    }
+    if (!r.init(nullptr, W, H, &fs, &lib)) return 1;
+    Audio quiet;
+    quiet.init(&fs, true);
+    (void)au;
+    DemoReader d;
+    if (!d.open(argv[1])) { puts("FAIL cannot read demo"); return 1; }
+    i64 t0 = nowNs();
+    ClientGame g(r, quiet, con, fs, lib);
+    logf("client created in %.0f ms", nsToMs(nowNs() - t0));
+    g.showScores = board;
+    Feed f;
+    f.g = &g;
+    f.p = &d.parser;
+    double t = 0;
+    int shot = 0;
+    if (!cfg.empty()) {
+        con.execFile(cfg, true);
+        r.set.msaa = con.find("r_msaa") ? std::max(con.find("r_msaa")->i, 1) : 4;
+        r.set.textureQuality = con.find("r_textureQuality") ? con.find("r_textureQuality")->i : 2;
+        r.set.bloom = con.find("r_bloom") ? con.find("r_bloom")->i : 1;
+        r.applySettings();
+        styled = true;
+    }
+    r.stats.passes = true;
+    i64 draws = 0;
+    Sampler smp;
+    if (!profile.empty()) smp.start();
+    std::vector<double> cpu, wait, game, late;
+    std::vector<float> pass[8];
+    std::vector<float> gpu;
+    i64 loops = 0;
+    for (auto& ts : times) {
+        double target = d.first + atof(ts.c_str()) * 1000;
+        if (t == 0) t = d.first;
+        while (t < target) {
+            t += !bench && target - t > 2200 ? 100 : 8;
+            while (g.newestTime() < t + 50 && d.next(f)) {}
+            r.waitForFrame();
+            wait.push_back(r.stats.presentMs);
+            smp.on = true;
+            i64 a = nowNs();
+            if (styled) applyLook(con, r.set);
+            g.render(t, 8);
+            if (static int seen = -1000000; list && g.fights.lastEnd != seen && g.fights.last.shots) {
+                seen = g.fights.lastEnd;
+                auto& x = g.fights.last;
+                logf("ok   %6.1fs  %-20s %3d/%3d %4.0f%%  dealt %3d taken %3d streak %2d mirror %.2f anti %.2f  "
+                    "%4.1fs  %s", (seen - d.first) / 1000.0, stripColors(x.opponent).c_str(), x.hits, x.shots,
+                    double(x.accuracy()), x.dealt, x.taken, x.streak, double(x.mirror), double(x.anti),
+                    double(x.seconds), x.won > 0 ? "won" : x.won < 0 ? "lost" : "-");
+            }
+            r.endFrame();
+            smp.on = false;
+            cpu.push_back(nsToMs(nowNs() - a));
+            game.push_back(r.stats.gameMs);
+            late.push_back(r.stats.delayMs);
+            draws += r.stats.draws;
+            for (int i = 0; i < 4; i++) pass[i].push_back(r.stats.pass[i]);
+            gpu.push_back(float(r.stats.gpuMs));
+            loops++;
+            if (t > d.last) break;
+        }
+        if (prefix != "-") {
+            std::string n = prefix + std::to_string(shot++) + ".png";
+            logf("%s %s at %ss", r.capture(n) ? "ok  " : "FAIL", n.c_str(), ts.c_str());
+        }
+    }
+    if (!profile.empty()) smp.stop(profile);
+    if (cpu.size() > 100) {
+        auto med = [](std::vector<double> v) {
+            std::nth_element(v.begin(), v.begin() + long(v.size() / 2), v.end());
+            return v[v.size() / 2];
+        };
+        double all = 0;
+        for (size_t i = 60; i < cpu.size(); i++) all += cpu[i] + wait[i];
+        logf("ok   %.0f fps: our code %.3f ms (game %.3f), waiting for the card %.3f ms",
+            1000 * double(cpu.size() - 60) / all, med(cpu), med(game), med(wait));
+        {
+            std::vector<double> q(late.begin() + 60, late.end());
+            std::sort(q.begin(), q.end());
+            logf("ok   mouse read to finished picture: %.3f ms, 99%% under %.3f ms", q[q.size() / 2],
+                q[q.size() * 99 / 100]);
+        }
+        auto mf = [](std::vector<float>& v) {
+            std::nth_element(v.begin(), v.begin() + long(v.size() / 2), v.end());
+            return double(v[v.size() / 2]);
+        };
+        logf("ok   %lld draws a frame; on the card: scene %.3f, effects %.3f, final picture %.3f, interface " "%.3f ms",
+            static_cast<long long>(draws / i64(cpu.size())), mf(pass[0]), mf(pass[1]), mf(pass[2]), mf(pass[3]));
+        std::vector<double> c(cpu.begin() + 60, cpu.end());
+        std::sort(c.begin(), c.end());
+        std::sort(gpu.begin(), gpu.end());
+        auto q = [&](double p) { return c[size_t(double(c.size() - 1) * p)]; };
+        logf("ok   %lld frames: CPU p50 %.3f p99 %.3f p99.9 %.3f max %.2f ms, GPU p50 %.3f p99 %.3f ms",
+            (long long)loops, q(0.5), q(0.99), q(0.999), c.back(), double(gpu[gpu.size() / 2]),
+            double(gpu[gpu.size() * 99 / 100]));
+    }
+    return 0;
+}

@@ -1,0 +1,195 @@
+#include "game/fights.h"
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+
+static constexpr int kQuietMs = 3000, kMinShots = 15;
+
+static const char* kHead =
+    "time,map,opponent,shots,hits,dealt,taken,streak,mirror,anti,seconds,won,aimed,behind,high,react,demo,at\n";
+
+static std::string row(const LgFight& x) {
+    return strf("%lld,%s,%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.1f,%d,%d,%.1f,%.1f,%d,%s,%d\n", static_cast<long long>(x.when),
+        x.map.c_str(), x.opponent.c_str(), x.shots, x.hits, x.dealt, x.taken, x.streak, double(x.mirror),
+        double(x.anti), double(x.seconds), x.won, int(x.aimed), double(x.behind), double(x.high), x.react,
+        x.demo.c_str(), x.at);
+}
+
+void FightTracker::rewrite() {   // written next to the old file first, so a crash cannot lose anything
+    if (path.empty()) return;
+    const std::string tmp = path + ".new";
+    {
+        std::ofstream f(tmp, std::ios::binary);
+        f << kHead;
+        for (auto& x : log_) f << row(x);
+        if (!f) return;
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+}
+
+void FightTracker::remove(size_t i) {
+    if (i < log_.size()) { log_.erase(log_.begin() + long(i)); rewrite(); }
+}
+
+void FightTracker::clear() { log_.clear(); rewrite(); }
+void FightTracker::restore(std::vector<LgFight> all) { log_ = std::move(all); rewrite(); }
+
+void FightTracker::load() {
+    log_.clear();
+    std::ifstream f(path, std::ios::binary);
+    std::string l;
+    while (std::getline(f, l)) {
+        std::vector<std::string> c;
+        size_t i = 0;
+        while (i <= l.size()) {
+            size_t e = l.find(',', i);
+            if (e == l.npos) e = l.size();
+            c.push_back(l.substr(i, e - i));
+            i = e + 1;
+        }
+        if (c.size() < 12 || c[0].empty() || c[0][0] < '0' || c[0][0] > '9') continue;
+        LgFight x;
+        x.when = atoll(c[0].c_str());
+        x.map = c[1];
+        x.opponent = c[2];
+        x.shots = atoi(c[3].c_str());
+        x.hits = atoi(c[4].c_str());
+        x.dealt = atoi(c[5].c_str());
+        x.taken = atoi(c[6].c_str());
+        x.streak = atoi(c[7].c_str());
+        x.mirror = float(atof(c[8].c_str()));
+        x.anti = float(atof(c[9].c_str()));
+        x.seconds = float(atof(c[10].c_str()));
+        x.won = atoi(c[11].c_str());
+        if (c.size() >= 18) {
+            x.aimed = c[12] == "1";
+            x.behind = float(atof(c[13].c_str()));
+            x.high = float(atof(c[14].c_str()));
+            x.react = atoi(c[15].c_str());
+            x.demo = c[16];
+            x.at = atoi(c[17].c_str());
+        }
+        if (x.shots > 0 && x.hits >= 0 && x.hits <= x.shots) log_.push_back(x);
+    }
+}
+
+void FightTracker::reset() {
+    opponent_ = other_ = -1;
+    now = last = {};
+    lastEnd = -1000000;
+    totalShots = totalHits = streak = 0;
+    recent.clear();
+    result_ = spray_ = otherHits_ = 0;
+}
+
+void FightTracker::death(int victim, int killer, int me) {
+    if (victim == me) {
+        if (opponent_ < 0 && killer >= 0 && killer != me) opponent_ = killer;
+        result_ = -1;
+    } else if (killer == me && (victim == opponent_ || opponent_ < 0)) {
+        opponent_ = victim;
+        result_ = 1;
+    } else if (victim == opponent_)
+        result_ = 2;   // somebody else finished them
+}
+
+void FightTracker::finish(int time, int result, bool record) {
+    now.won = result == 2 ? 0 : result;
+    now.seconds = float(time - start_) / 1000;
+    now.when = i64(::time(nullptr));
+    now.map = map;
+    now.opponent = nameOf ? nameOf(opponent_) : "";
+    now.mirror = moveN_ ? float(mirrorN_) / float(moveN_) : 0;
+    now.anti = moveN_ ? float(antiN_) / float(moveN_) : 0;
+    now.demo = demo;
+    now.at = start_;
+    if (extra) extra(now);
+    if (now.shots >= kMinShots) {
+        last = now;
+        lastEnd = time;
+        if (record) {
+            for (char& c : now.opponent) if (c == ',' || c == '\n' || c == '\r') c = ' ';
+            log_.push_back(now);
+            if (!path.empty()) {
+                bool fresh = !std::ifstream(path).good();
+                std::ofstream f(path, std::ios::app | std::ios::binary);
+                if (fresh) f << kHead;
+                f << row(now);
+            }
+        }
+    }
+    opponent_ = other_ = -1;
+    otherHits_ = 0;
+    now = {};
+    mirrorN_ = antiN_ = moveN_ = 0;
+    streak = 0;
+}
+
+void FightTracker::step(const Step& s, bool record) {
+    const int hits = std::min(s.hits, std::max(s.shots, 0));
+    totalShots += s.shots;
+    totalHits += hits;
+    int best = 0;
+    for (int i = 0; i < s.shots; i++) {
+        const bool hit = i < hits;
+        recent.push_back(hit);
+        if (recent.size() > 40) recent.pop_front();
+        streak = hit ? streak + 1 : 0;
+        best = std::max(best, streak);
+    }
+    if (s.shots) {
+        if (s.time - sprayAt_ > 500) spray_ = 0;
+        if (opponent_ < 0) spray_ += s.shots;
+        sprayAt_ = s.time;
+    }
+
+    // A fight starts with the first contact and belongs to one opponent; hitting somebody else for a while means it
+    // moved on.
+    const int contact = hits > 0 && s.target >= 0 ? s.target : s.taken > 0 ? s.attacker : -1;
+    if (opponent_ >= 0 && hits > 0 && s.target >= 0 && s.target != opponent_) {
+        otherHits_ = s.target == other_ ? otherHits_ + hits : hits;
+        other_ = s.target;
+        if (otherHits_ >= 4 && !result_) {
+            int next = other_;
+            finish(s.time, 0, record);
+            opponent_ = next;
+            start_ = touch_ = s.time;
+            spray_ = 0;
+        }
+    } else if (hits > 0)
+        otherHits_ = 0;
+    if (opponent_ < 0 && contact >= 0) {
+        opponent_ = contact;
+        start_ = touch_ = s.time;
+        now = {};
+        now.shots = std::max(spray_ - s.shots, 0);
+        spray_ = 0;
+    }
+    if (opponent_ < 0) { result_ = 0; return; }
+
+    now.shots += s.shots;
+    now.hits += hits;
+    now.dealt += s.damage;
+    now.taken += s.taken;
+    now.streak = std::max(now.streak, best);
+    if (s.shots || s.taken) touch_ = s.time;
+    if (!start_) start_ = s.time;
+    if (s.targetSeen && s.alive) {   // who moves with whom, seen across the line between the two players
+        Vec3 d = s.targetPos - s.pos;
+        d.z = 0;
+        const float dist = normalizeInPlace(d);
+        const Vec3 side{-d.y, d.x, 0};
+        const float a = dot(s.vel, side), b = dot(s.targetVel, side);
+        if (dist > 1 && dist < 900) {
+            moveN_++;
+            if (std::fabs(a) > 90 && std::fabs(b) > 90) (a > 0) == (b > 0) ? mirrorN_++ : antiN_++;
+        }
+    }
+    if (result_) {
+        int r = result_;
+        result_ = 0;
+        finish(s.time, r, record);
+    } else if (s.time - touch_ > kQuietMs)
+        finish(touch_, 0, record);
+}

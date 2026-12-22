@@ -1,0 +1,293 @@
+// Connects to a server with the full client, plays a scripted run and reports how well it went.
+//   test_live <ip:port> <seconds> [out.png] [fps]     run against a local test server
+//   test_live practice:<folder> <seconds> ...          start the client's own practice server and check its rules
+//   test_live practice-all:<folder> <seconds> ...      the same with every weapon, changing between them
+// QLNEXT_VIA=<ip:port> in the environment connects through a relay that adds delay, to see how prediction holds up.
+#include "game/cgame.h"
+#include "net/live.h"
+#include "app/practice.h"
+#include <filesystem>
+#include <map>
+
+struct Feed : MessageSink {
+    ClientGame* g;
+    Gamestate gs;
+    LiveClient* c;
+    int snaps = 0, shown = 0;
+    void onGamestate() override { g->setGamestate(gs); c->loaded(); }
+
+    void onServerCommand(int, const std::string& s) override {
+        if (s.starts_with("scores") && shown++ < 2) logf("  %s", s.substr(0, 400).c_str());
+        g->serverCommand(s);
+    }
+
+    void onSnapshot(const Snapshot& s) override { g->addSnapshot(s); snaps++; }
+};
+
+int main(int argc, char** argv) {
+    if (argc < 3) return 2;
+    std::string ql = findQuakeLive();
+    Vfs fs;
+    fs.mountGame(ql);
+    MaterialLib lib;
+    lib.loadScripts(fs);
+    Renderer r;
+    r.set.textureQuality = 0;
+    if (!r.init(nullptr, 1280, 720, &fs, &lib)) return 1;
+    auto crc = fs.packCrcs();
+    int ok = 0;
+    for (auto& c : crc) { u32 k = u32(pakChecksum(c)); ok += k == 0x15a37833 || k == 0x7c1d0d5e; }
+    logf("%s pack checksums match the ones retail logs (%d of 2)", ok == 2 ? "ok  " : "FAIL", ok);
+    Console con;
+    Audio au;
+    au.init(&fs, true);
+    ClientGame g(r, au, con, fs, lib);
+    LiveClient c;
+    c.setPaks(crc);
+    std::mutex im;
+    Vec3 ang;
+    i64 t0 = nowNs();
+    // stands in for the input thread
+    auto sample = [&](i64 now) {
+        double t = double(now - t0) / 1e9;
+        std::lock_guard l(im);
+        ang.y = float(std::fmod(t * 70, 360.0));
+        ang.x = float(std::sin(t) * 10);
+        InputSample s;
+        s.angles = ang;
+        double k = std::fmod(t, 6.0);
+        s.forward = k < 5 ? 127 : 0;
+        s.right = k > 2 && k < 4 ? 127 : 0;
+        s.up = std::fmod(t, 1.4) < 0.25 ? 127 : 0;
+        s.buttons = std::fmod(t, 3.0) < 1 ? BUTTON_ATTACK : 0;
+        s.weapon = WP_MACHINEGUN;
+        if (std::string(argv[1]).starts_with("practice-all:")) {
+            static const u8 order[] = {WP_ROCKET, WP_PLASMA, WP_RAILGUN, WP_LIGHTNING, WP_GRENADE, WP_SHOTGUN};
+            s.weapon = order[size_t(t / 1.7) % 6];
+            s.buttons = std::fmod(t, 0.9) < 0.75 ? BUTTON_ATTACK : 0;
+            ang.x = float(std::sin(t)) * 4 - 3;
+            s.angles = ang;
+        }
+        if (std::string(argv[1]).starts_with("practice:")) {
+            /* a held button does not fire after a respawn */
+            s.weapon = WP_LIGHTNING;
+            s.buttons = std::fmod(t, 2.0) < 1.8 ? BUTTON_ATTACK : 0;
+            ang.x = 0;
+            s.angles = ang;
+        }
+        return s;
+    };
+    c.sampleInput = sample;
+    if (argc > 5) c.viewAhead = float(atof(argv[5]));
+    std::atomic<bool> typing{true};
+    std::thread keys([&] {
+        InputSample was;
+        while (typing) {
+            const InputSample s = sample(nowNs());
+            if (s.forward != was.forward || s.right != was.right || s.up != was.up || s.buttons != was.buttons)
+                c.wake();
+            was = s;
+            sleepUntilNs(nowNs() + 200000);
+        }
+    });
+    AuthTicket tk;
+    tk.steamId = 76561197960265729ull;
+    tk.ticket.assign(64, 0);
+    PracticeServer own;
+    const std::string where = argv[1];
+    const bool all = where.starts_with("practice-all:"), practice = all || where.starts_with("practice:");
+    if (std::string why; practice && !own.start(ql, where.substr(where.find(':') + 1), all ? "campgrounds" : "aerowalk",
+        all ? 2 : 7, all ? 1 : 3, !all, why)) {
+        logf("FAIL %s", why.c_str());
+        return 1;
+    }
+    struct Stop {
+        std::atomic<bool>& a;
+        std::thread& t;
+
+        ~Stop() {
+            a = false;
+            if (t.joinable()) t.join();
+        }
+    } stopKeys{typing, keys};
+    const char* via = getenv("QLNEXT_VIA");
+    if (!c.connect(via ? via : practice ? PracticeServer::kAddress : where,
+        "\\name\\qlnext-test\\rate\\25000\\model\\sarge\\headmodel\\sarge\\handicap\\100\\color1\\7\\color2\\25\\snaps\\40", tk)) {
+        logf("FAIL %s", c.message().c_str());
+        return 1;
+    }
+    std::deque<std::string> trail;
+    int dump = 0, dumps = 0, small = 0;
+    int aimJumps = 0, turned = 0, shakes = 0, lastDelta = 0;
+    Vec3 lastF, lastO, lastMv, lastBody;
+    Feed f;
+    f.g = &g;
+    f.c = &c;
+    double secs = atof(argv[2]), fps = argc > 4 ? atof(argv[4]) : 240;
+    std::string last;
+    bool joined = false;
+    int frames = 0, back = 0, lateFrames = 0;
+    double prev = 0;
+    std::vector<float> errs;
+    int lastErrs = 0;
+    Vec3 p0, pv;
+    double dist = 0;
+    bool have = false;
+    std::vector<float> stepv;
+    LinkState ls = LinkState::Off;
+    while (nsToMs(nowNs() - t0) < secs * 1000) {
+        i64 fs0 = nowNs();
+        c.drain(f, f.gs);
+        if (c.state() != ls) {
+            ls = c.state();
+            logf("  %.2fs state %d %s", nsToMs(nowNs() - t0) / 1000, int(ls), c.message().c_str());
+        }
+        if (ls == LinkState::Off) break;
+        if (g.ready() && c.state() == LinkState::Active) {
+            if (!joined) { joined = true; c.command("team f"); }
+            if (frames == int(fps) * 4)
+                c.command(
+                    "userinfo " "\"\\name\\^2renamed\\rate\\25000\\model\\keel\\headmodel\\keel\\handicap\\100\\color1\\7\\color2\\25\\snaps\\40\"");
+            if (frames == int(fps) * 6 || frames == int(fps * (secs - 1.5))) c.command("score");
+            i64 now = nowNs();
+            double t = c.serverTime(now);
+            if (t < prev) back++;
+            if (t > g.newestTime()) lateFrames++;
+            prev = t;
+            g.input.cmds = c.commandsAfter(g.newestTime() > 0 ? int(g.newestTime()) - 1000 : 0, &g.input.subMs);
+            { std::lock_guard l(im); g.input.rawAngles = ang; }
+            {
+                InputSample s = sample(now);
+                auto& u = g.input.live;
+                u.forwardmove = s.forward;
+                u.rightmove = s.right;
+                u.upmove = s.up;
+                u.buttons = s.buttons;
+                u.weapon = s.weapon;
+            }
+            g.input.predict = true;
+            auto st = c.stats();
+            g.net.live = true;
+            g.net.ping = st.ping;
+            g.net.loss = st.loss;
+            g.net.jitter = st.jitter;
+            g.net.interp = st.delay;
+            g.net.lead = st.rewind;
+            g.render(t, 1000 / fps);
+            r.endFrame();
+            frames++;
+            {
+                // flicker watch: aim must only ever turn as fast as the scripted mouse, and the camera must never step
+                // backwards along its path
+                Vec3 f = g.view().axis.f, o = g.view().origin;
+                if (frames > 2) {
+                    float turn = rad2deg(std::acos(std::clamp(dot(f, lastF), -1.0f, 1.0f)));
+                    const PlayerState* sp = g.playerState();
+                    if (turn > 3) {
+                        if (sp->delta_angles[1] != lastDelta) {
+                            turned++;
+                            logf("  view turned %.0f degrees by the server at t %.1f (spawn %d, health %d)",
+                                double(turn), t, sp->persistant[PERS_SPAWN_COUNT], sp->stats[0]);
+                        } else {
+                            aimJumps++;
+                            logf("  SNAP %.1f degrees at t %.1f, spawn %d, health %d, state %d", double(turn), t,
+                                sp->persistant[PERS_SPAWN_COUNT], sp->stats[0], sp->pm_type);
+                        }
+                    }
+                    Vec3 mv = o - lastO;
+                    {
+                        const PlayerState* q = g.playerState();
+                        trail.push_back(
+                            strf(
+                            "    t %.2f body %.2f %.2f %.2f moved %.2f, cmd %d, sub %.2f, cmds %zu, newest %.0f, flags %x " "time %d", t, double(q->origin.x), double(q->origin.y), double(q->origin.z), double(length(q->origin - lastBody)), q->commandTime, g.input.subMs, g.input.cmds.size(), g.newestTime(), unsigned(q->pm_flags), q->pm_time));
+                        if (trail.size() > 14) trail.pop_front();
+                        if (dump > 0 && --dump == 0) for (auto& s : trail) logf("%s", s.c_str());
+                    }
+                    if (length(mv) > 0.4f && length(lastMv) > 0.4f && dot(mv, lastMv) < 0) {
+                        const float big = std::max(length(mv), length(lastMv));
+                        if (big > 2.5f && big < 200)
+                            shakes++;
+                        else
+                            small++;
+                        if (big > 2.5f && !dump && dumps++ < 2) dump = 5;
+                        if (big > 2.5f && shakes < 14) {
+                            const PlayerState* q = g.playerState();
+                            logf(
+                                "  reversal %.2f then %.2f units (body %.2f %.2f %.2f, eye %.2f), t %.1f, sub %.2f, ground %d, " "vel %.0f %.0f %.0f, last correction %.2f, spawn %d, tele %d", double(length(lastMv)), double(length(mv)), double(q->origin.x - lastBody.x), double(q->origin.y - lastBody.y), double(q->origin.z - lastBody.z), double(mv.z), t, g.input.subMs, q->groundEntityNum, double(q->velocity.x), double(q->velocity.y), double(q->velocity.z), double(g.lastError), q->persistant[4], q->eFlags & 4);
+                        }
+                    }
+                    lastMv = mv;
+                }
+                lastF = f;
+                lastO = o;
+                if (g.playerState()) lastBody = g.playerState()->origin;
+                if (g.playerState()) lastDelta = g.playerState()->delta_angles[1];
+            }
+            if (const PlayerState* ps = g.playerState()) {
+                if (g.stepErrors != lastErrs) { lastErrs = g.stepErrors; errs.push_back(g.lastError); }
+                if (have && ps->pm_type == PM_NORMAL) {
+                    float d = length(ps->origin - pv);
+                    if (d < 60) { dist += double(d); stepv.push_back(d); }
+                }
+                pv = ps->origin;
+                have = true;
+            }
+        }
+        sleepUntilNs(fs0 + i64(1e9 / fps));
+    }
+    logf(
+        "flicker: %d frames with the aim snapped away, %d camera jumps, %d tiny pushes from contact, %d " "turns made by the server (spawns), in %d frames", aimJumps, shakes, small, turned, frames);
+    auto rs = g.roster();
+    int listed = 0;
+    for (auto& p : rs) listed += p.ping >= 0;
+    logf("%s scoreboard lists %d of %zu players", listed == int(rs.size()) ? "ok  " : "FAIL", listed, rs.size());
+    const bool board = listed == int(rs.size());
+    auto st = c.stats();
+    std::sort(errs.begin(), errs.end());
+    logf(
+        "state %d, %d snapshots, %d frames, %d commands in %d packets, ping %d ms, loss %.1f%%, jitter " "%.2f ms, view delay %.1f ms (enemies %.1f ms earlier, server looks back %.0f ms), key to " "network %.2f ms", int(c.state()), f.snaps, frames, st.commands, st.packetsOut, st.ping, double(st.loss), double(st.jitter), double(st.delay), double(st.ahead), double(st.rewind), double(st.keyMs));
+    typing = false;
+    keys.join();
+    const PlayerState* ps = g.playerState();
+    if (ps)
+        logf("player: type %d health %d weapon %d at %.0f %.0f %.0f, travelled %.0f units", ps->pm_type, ps->stats[0],
+            ps->weapon, double(ps->origin.x), double(ps->origin.y), double(ps->origin.z), dist);
+    logf(
+        "prediction: %zu corrections over 0.1 units (median %.2f, worst %.2f); time ran backwards %d " "times, %d frames past newest data", errs.size(), errs.empty() ? 0 : double(errs[errs.size() / 2]), errs.empty() ? 0 : double(errs.back()), back, lateFrames);
+    {
+        auto& q = g.guessStats;
+        logf("lightning shots seen by the server: %d, hits %d", g.fights.totalShots, g.fights.totalHits);
+        logf(
+            "instant hits: %d confirmed by the server, %d not, %d it saw but we did not; heard %.0f ms " "before the server's answer", q.right, q.wrong, q.missed, q.right ? q.lead / q.right : 0.0);
+    }
+    {
+        // own weapon, steps and ammo are worked out here; the server's state for the same command has to match
+        auto& q = g.predictStats;
+        const int bad = std::max({q.weapon, q.steps, q.ammo});
+        logf("%s own actions predicted: %d states compared, %d differ in weapon, %d in steps, %d in ammo",
+            q.checked > 50 && bad * 20 < q.checked ? "ok  " : "FAIL", q.checked, q.weapon, q.steps, q.ammo);
+    }
+    if (all) {
+        auto& q = g.predictStats;
+        logf("%s own projectiles: %d fired, %d taken over from the server, shown %.0f ms earlier than it "
+            "sends them, at most %.1f " "units apart at that moment (the rest hit a wall before the server sent them); %d rail beams at " "once; %d jump pads", q.taken >= 3 && q.off < 60 && q.rails > 0 ? "ok  " : "FAIL", q.shots, q.taken, q.taken ? double(q.ahead) / q.taken : 0.0, double(q.off), q.rails, q.padUsed);
+    }
+    if (argc > 3 && std::string(argv[3]) != "-") r.capture(argv[3]);
+    bool good = f.snaps > secs * 20 && dist > 300 && aimJumps <= 2 && shakes == 0 && board;
+    {
+        bool named = false;
+        for (auto& p : rs) named |= stripColors(p.name) == "renamed";
+        logf("%s a new nickname reaches the server", named ? "ok  " : "FAIL");
+        good &= named;
+    }
+    if (practice && !all && ps) {
+        const int w = ps->stats[STAT_WEAPONS];
+        const bool only = (w & (1 << WP_LIGHTNING)) && !(w & ~(1 << WP_LIGHTNING | 1 << WP_GAUNTLET));
+        logf("%s practice gives only the lightning gun (weapons %x, ammo %d), %zu players", only ? "ok  " : "FAIL", w,
+            ps->ammo[WP_LIGHTNING], rs.size());
+        good &= only && rs.size() > 2;
+    }
+    c.disconnect();
+    logf(good ? "LIVE: passed" : "LIVE: FAILED");
+    return !good;
+}

@@ -1,0 +1,151 @@
+// Direct3D 11.1 renderer. Knows nothing about the game: it draws maps, models, polys and 2D.
+#pragma once
+#include "map/bsp.h"
+#include "render/material.h"
+
+struct Color { u8 r = 255, g = 255, b = 255, a = 255; };
+
+struct Tag { Vec3 origin; Axis axis; };
+struct ModelInfo {
+    int numFrames = 0;
+    Vec3 mins, maxs;
+    float radius = 0;
+};
+
+enum EntFlags : u32 { RF_VIEWMODEL = 1, RF_FULLBRIGHT = 2, RF_MINLIGHT = 4, RF_NOLERP = 8 };
+struct RefEntity {
+    int model = -1;
+    Vec3 origin;
+    Axis axis;
+    float scale = 1;
+    int frame = 0, oldframe = 0;
+    float backlerp = 0;
+    int material = -1;   // replaces every surface when set
+    int skin = -1;
+    Color color;
+    double shaderTime = 0;
+    u32 flags = 0;
+    Vec3 lightOrigin;
+    bool hasLightOrigin = false;
+    // style: 0 textured, 1 flat, 2 bright, 3 metal
+    float outline = 0;
+    Color halo;
+    float haloPower = 0;
+    int style = 0;
+    float flash = 0;
+};
+struct PolyVert {
+    Vec3 pos;
+    Vec2 uv;
+    Color col;
+};
+struct View {
+    Vec3 origin;
+    Axis axis;
+    float fovX = 100, fovY = 70;
+    double timeMs = 0;
+    const u8* areamask = nullptr;
+    bool noWorld = false;
+};
+
+// Typefaces used by the interface. All ship with Windows.
+enum class Font : u8 { Display, Title, Body, Strong, Number, Icon, Mono, Count };
+// fill fades to fill2
+struct Box {
+    Color fill, fill2, border;
+    float radius = 0, borderWidth = 0;
+    bool horizontal = false;
+};
+
+// Everything that restyles the world without touching the game. All colours are 0-1; the fourth value is how strong it
+// is.
+struct Look {
+    float wall[4] = {1, 1, 1, 0}, floor[4] = {1, 1, 1, 0}, ceiling[4] = {1, 1, 1, 0};
+    float grid[4] = {1, 1, 1, 0}, gridSize = 64, gridWidth = 1.5f;
+    int gridWhere = 0;   // 0 everywhere, 1 floors and ceilings, 2 walls
+    float saturation = 1, brightness = 1, sky[3] = {}, plainSky = 0, bloom = 0.45f;
+};
+struct RenderSettings {
+    int msaa = 4;
+    int textureQuality = 2;   // 0 original, 1 better filtering, 2 full rework
+    int picmip = 0;
+    bool vertexLight = false, whiteWalls = false;
+    float lightCap = 4, lightPost = 1;   // competitive look: flat textures, smooth per-vertex light
+    bool vsync = false, bloom = true, bicubicLightmaps = true;
+    float bump = 1.0f, specular = 1.0f;
+    float exposure = 1.0f, gamma = 1.0f, saturation = 1.05f, contrast = 1.0f, sharpen = 0.0f, lightScale = 4.0f,
+        fullbright = 0.0f, renderScale = 1.0f;
+    int maxFrameLatency = 1;
+    float haloSize = 1;
+    Look look;
+};
+struct FrameStats {
+    double delayMs = 0;   // from the moment input may be read to the finished picture, measured on the card
+    bool passes = false;
+    float pass[4] = {};   // set passes to time the card: scene, effects, final picture, interface
+    int draws = 0, triangles = 0, batches = 0;
+    double cpuMs = 0, gpuMs = 0, presentMs = 0, gameMs = 0;
+    std::string lastLoad;
+};
+
+class Renderer {
+public:
+    RenderSettings set;
+    FrameStats stats;
+    std::string adapterName;
+    Renderer();
+    ~Renderer();
+    bool init(void* hwnd, int w, int h, const Vfs* fs, const MaterialLib* mats);   // hwnd null renders offscreen
+    void resize(int w, int h);
+    void applySettings();   // after changing msaa / renderScale / latency
+    int width() const;
+    int height() const;
+
+    void loadMap(const Map* map);
+    int registerModel(const std::string& name);
+    int registerSkin(const std::string& name);
+    int registerMaterial(const std::string& name, Surface kind = Surface::Ui);
+    void reloadTextures();   // after changing textureQuality or picmip
+    void preload(const std::vector<std::pair<std::string, Surface>>& materials);
+    const ModelInfo& modelInfo(int m) const;
+    bool lerpTag(Tag& out, int model, int oldFrame, int frame, float frac, const std::string& tag) const;
+    void lightAt(Vec3 p, Vec3& ambient, Vec3& directed, Vec3& dir) const;
+
+    int presentPath();   // 0 through the Windows desktop (about a frame later), 1 straight to the screen, -1 unknown
+    void frameBegins();   // after any waiting of your own, such as a frame cap
+    // blocks until the display queue can take a new frame, so input is sampled as late as possible
+    void waitForFrame();
+    void beginFrame();
+    void addEntity(const RefEntity& e);
+    PolyVert* addTriangles(int material, int count);   // to be filled in at once: 3 corners each
+    void addPoly(int material, const PolyVert* v, int count, double shaderTime = 0);   // convex fan
+    void addLight(Vec3 pos, float radius, Vec3 color);
+    void renderView(const View& v);
+    // 2D, in pixels of the output.
+    void quad(float x, float y, float w, float h, float s0, float t0, float s1, float t1, int material, Color c);
+    void rect(float x, float y, float w, float h, Color c);
+    void tri(Vec2 a, Vec2 b, Vec2 c, Color col);
+    // supports ^1 colour codes; returns the width
+    float text(float x, float y, float size, std::string_view s, Color c, int align = 0);
+    float textWidth(float size, std::string_view s) const;
+    // Interface drawing. Text is rasterised at its exact pixel size, so it is as crisp as the desktop's.
+    void box(float x, float y, float w, float h, const Box& b);
+    void shadow(float x, float y, float w, float h, float radius, float size, Color c);
+    void image(float x, float y, float w, float h, int material, Color c, float radius = 0, float u0 = 0, float v0 = 0,
+        float u1 = 1, float v1 = 1);
+    void line(float x0, float y0, float x1, float y1, float width, Color c);
+    void ring(float cx, float cy, float radius, float width, float from, float to, Color c);   // in turns, 0 at the top
+    // y is the top of the line; returns the width
+    float label(Font f, float px, float x, float y, std::string_view s, Color c, int align = 0, float tracking = 0);
+    float labelWidth(Font f, float px, std::string_view s, float tracking = 0) const;
+    std::string ellipsize(Font f, float px, std::string_view s, float maxWidth) const;
+    void clip(float x, float y, float w, float h);
+    void unclip();
+    bool imageReady(int material) const;   // false while its texture is still loading
+    void endFrame();   // resolve, 2D, present
+    bool capture(const std::string& png);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> d;
+};
+Color colorCode(char c);

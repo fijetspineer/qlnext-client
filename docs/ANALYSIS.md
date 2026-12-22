@@ -1,0 +1,152 @@
+# What is wrong with the original engine, and what this client does instead
+
+Everything here was read out of the retail Steam build (1069, June 2016) or measured in real demos.
+Addresses refer to `quakelive_steam.exe` unless marked `cgame`.
+
+## Frame rate, latency and stutter
+
+| Original behaviour | Where | Effect | Here |
+|---|---|---|---|
+| One movement command per rendered frame | `0x4b5de0` | Frame rate changes what the server receives | Commands tick on their own thread at a fixed rate (`cl_cmdrate`, default 250) |
+| Movement has no fixed time step | cgame `0x10006870` | Physics differ slightly between 125 and 250 FPS players | Fixed tick, same feel at any FPS |
+| Running straight adds a flat 0.55 u/s per step, not per second | cgame `0x100024bd` | More frames, slightly more speed | Reproduced exactly (the server does it too), but at a constant rate |
+| Frame cap clamped to 30-250 | `0x4cc2d5` | No use above 250 Hz | Any cap, or none |
+| Cap computed as whole milliseconds, `1000 / maxfps` | `0x4cc833` | 240 gives 250, 144 gives 166 | Nanosecond schedule: 240 gives 4.167 ms |
+| Only clock is `timeGetTime` | `0x4ef510` | 1 ms rounding on all motion | QPC, sub-millisecond view interpolation |
+| Mouse read once per frame on the render thread | `0x4ed14d` | Aim is up to a frame old | Raw input on its own thread, read last before drawing |
+| Fixed-function OpenGL, geometry re-sent every frame, one thread | GL imports | CPU-bound | Everything static lives on the GPU |
+| Drops to 60 FPS when unfocused | `0x4cc82e` | | Drops to the monitor refresh rate |
+| Textures and models load during play | | Stutter when someone joins | Loaded on a background thread |
+| Curves change detail with distance | | Popping, cracks | One fixed, exact subdivision |
+| Lights clip to white | | Burnt-out areas | 16-bit float light with a soft shoulder |
+
+The first eight rows come from the retail code or from measurements. The last four are known traits of id Tech 3
+engines that were designed around here but not measured in the original.
+
+## Delay between hand, screen and server
+
+The server's side was read from `qagamex86.dll`, the rest was measured.
+
+* **How shots are judged.** `0x10051970` moves everybody back to the shooter's command time before a machine gun, shotgun,
+  lightning or rail shot is traced. The time is limited to `g_lagHaxMs` (80), but each player only has `g_lagHaxHistory` (4)
+  stored positions, one per server frame, so at 40 frames a second it can really look back 75 ms. A command time newer than the
+  last frame means no look back at all.
+* **What that means.** Drawing enemies one update behind (25 ms plus jitter) and a ping above about 50 ms together exceed 75 ms.
+  Shots are then judged against a newer position than the one on screen. `LiveClient::viewSample` measures the real distance
+  from every update and moves the picture forward by what is missing, up to 45 ms, and never past the server's present.
+* **Price of drawing ahead.** `test_view` compares the prediction (`predict.h`) with 340,991 recorded player steps: 0.49 units off
+  on average 10 ms ahead, 1.23 at 25 ms, 1.57 at 45 ms. The hitbox is 33 wide. 5 ms earlier changes about 0.1% of shots.
+* **Commands.** A changed key or button makes a command and a packet at once (0.02 ms) instead of waiting for the next 4 ms tick
+  and 8 ms packet slot. The slots then move along, so the packet rate hardly changes.
+* **Measured on a local server through a relay**: ping 55, enemies drawn 17 ms behind instead of 29; ping 95, look back 82 ms
+  instead of 127.
+* **Tried without gain and removed.** NVIDIA Reflex "boost": 0.40 against 0.40 ms per frame at 700 fps on an RTX 4070 SUPER. Its
+  queue control is not needed, the renderer already waits for the card before it starts the next frame.
+
+## What a player does is worked out here
+
+The original runs the same movement code as the server, including its events, so your own jump is heard at once. This client
+only predicted the position at first; sounds, weapon changes and jump pads came back from the server one ping later. Now:
+
+| Action | Rule | Check |
+|---|---|---|
+| Weapon change, firing, ammo | 200 ms to lower, 200 ms to raise, `weapon_reload_*` from configstring 683 | 508 to 751 states per run on a local server: weapon wrong in 1, ammo in 0 |
+| Steps, landing, water | 0.4 of a step cycle per ms running, 0.5 crouched, 0.3 walking | step cycle wrong in 1 to 4 of the same states |
+| Jump pads | touching the trigger sets the speed to its `origin2` | nine recorded matches: 6 of 6 the same, no false pad in 23,260 updates |
+| Own rail beam | traced against the map when fired; the server's copy is then skipped | |
+| Own rockets, plasma, grenades | 1000, 2000 and 700 units/s from 14 units in front of the eye, 25 ms along the path | at most 16 units off when the server's version takes over at ping 0, 36 at ping 65; the gap is blended out over 150 ms |
+
+Your own projectile starts one ping ahead of the server's version. After the handover it falls back to it over 400 ms, because
+enemies are drawn in the past too and it has to meet them there. Enemy projectiles go the other way: a dodge pressed now
+reaches the server `rewind` ms after the picture, so that is how much further they are drawn, never past a wall.
+
+The server puts health and armour of *every* player into the updates (`health`, `armor` in the entity state). The team list
+uses it for teammates only.
+
+## Sound for headphones
+
+`Audio::Impl::place`: a rigid ball for a head after Brown and Duda (1998). Each ear gets the sound with its own delay and a
+one-pole filter for the shadow of the head, five weak echoes stand for the outer ear and change with height, and sounds from
+behind lose some treble. `test_audio` measures it without a device: from the right the left ear is 0.67 ms later and 27 dB
+duller, from the front both ears are equal, from behind it is 4 dB duller, and turning around a steady tone does not click.
+
+## Where frame time goes
+
+Measured with `test_demo <demo> - 40 bench=1 cfg=<file> profile=<out>`: `tests/sampler.h` looks at the main thread a few thousand
+times a second, and the renderer times each pass on the card (`stats.passes`).
+
+| Found | Cost | Now |
+|---|---|---|
+| Next frame only started after the card had finished the last one | a third of all time idle | Work overlaps. The start is timed so that a frame is handed over just as the card gets free; the measured wait steers it (`Renderer::waitForFrame`) |
+| Hitbox outline switched material on every line segment | 1,600 draws a frame instead of 240 | One closed band, two draws per player |
+| Same wall state set again for every piece | 20% of our time in the driver | Pieces that need the same become one draw (all of them with white walls) |
+| Walls shaded, then covered by nearer walls | 10% of the scene pass, more with mirrors | Depth of the solid world first |
+| Settings looked up through lower-case copies of their names | 5% | A hash of the name, no copies |
+| Fog material compiled again for every frame, light angles through sin and cos, skin parts by name | 3% | Looked up once |
+
+Overlapping on its own added 0.14 ms of delay, because one late frame made the next ones queue. With the steering the time from
+reading the mouse to the finished picture is 0.41 ms either way. Set `QLNEXT_SERIAL=1` to compare without overlap.
+
+Recorded Clan Arena match, 2560x1440, white walls, hitboxes on, RTX 4070 SUPER: 1,563 frames per second before, 2,800 to 3,200 after.
+Taking out the ray tracing later gave 2,961 to 3,556 with the same settings.
+Pictures before and after are identical except for the hitbox outline. Tried and dropped: a separate lean wall shader (no gain) and
+an 11-bit picture format (4%, but visible steps on white walls).
+
+## Network protocol 91
+
+* Classic id Tech 3 framing: 32-bit sequence, 16-bit qport, 1300-byte fragments, static Huffman code
+  trained from the table at file offset `0x140f90`, XOR scrambling keyed on the challenge.
+* Field tables: 58 entity fields and 58 player fields at `0x542220`.
+* Handshake: `getchallenge ` + 8-byte SteamID + Steam auth ticket, then `connect "<userinfo>"`.
+* User commands add `weaponPrimary` and `fov` bytes to the Quake 3 layout.
+* Pure reply is `cp <serverid> <module pack> @ <packs...> <check>`; Quake 3 sent the module twice.
+* **Self-check byte.** Each client packet carries one byte after the acknowledgements: a status mask
+  (`0x565948`) starting at 128, with bits added when function pointers were hooked or the view angles were
+  changed behind the engine's back. The 1069 server reads and discards it (`0x4e05fe`). This client sends 0, a
+  value the original never reports, so it does not pass itself off as the untouched original.
+
+## Player hitbox
+
+Shots are not tested against the 30-unit box that movement uses. `g_playerCylinders` (default 1) makes the game module use
+capsule traces, and the engine turns every player into two shapes (`0x4c6bd0`):
+
+* a vertical cylinder over the full height of the box (-24 to 32, 16 when crouched) with radius 15 x `sv_cylinderScale`,
+  1.1 by default, so 16.5. Its flat top and bottom are never tested;
+* a sphere of radius 15 x 0.7 = 10.5 centred on the top of the box. A hit there is marked separately (`contents | 0x400`).
+
+Both settings live on the server and are not sent to clients, so a server that changes them cannot be recognised.
+
+## Lightning gun: what you see and when
+
+* The server rewinds other players in a straight line between two snapshots when it checks a hit, so that is
+  exactly how they are drawn. Smoother-looking curves would show enemies where they cannot be hit.
+* A strafe reversal shows first in the legs, because the pressed direction arrives before the body has turned round.
+  The original eases legs towards it: median 125 ms, 90th percentile 200 ms, measured in demos. The *Instant* setting takes 18 and 22 ms but looks
+  abrupt; the default, *Balanced*, lies between the two.
+  The body itself starts moving the new way after about 41 ms.
+* Your own beam and firing sound start on the frame the button goes down instead of a round trip later. Only the server
+  decides hits; nothing here changes that.
+* Strafe and aim analysis is shown after a fight, never during it, and uses only what was on screen.
+
+## Bugs found and fixed in this client
+
+* Flicker online: once 128 snapshots were stored, each new one dropped the player state for a frame and the view snapped.
+* Stairs: a step was counted in the unsent part of a tick and again in the tick itself, so the view dipped 8 units.
+* Pushing against a player: collision used the drawn position, not the server's latest one, which pulled the view back
+  3-8 units on every update.
+* Lightning gun: every tick that hit something drew a bullet impact and played a ricochet. The server sends wall hits
+  without a weapon number, which means lightning.
+* Clan Arena scoreboard: rows were read with the wrong length and showed players several times.
+
+## Verification
+
+* Local retail server, six game types with bots: no view snaps outside spawns and match end, no camera jumps, and the
+  scoreboard lists every player.
+* `test_ui` renders every page offscreen, clicks through all of them, and checks config import, undo and fight
+  statistics.
+
+* 56,800 messages from nine real demos decode without error.
+* Movement replayed against real server results: median error 0.003 units on Campgrounds (9,988 steps).
+* Joined and played on an unmodified local retail server with `sv_pure 1`.
+* `a51` servers identify as `Q3 1.32e`: a Quake 3 engine speaking protocol 91. They round velocity every step,
+  which is detected and matched; positions there differ by about a third of a unit.

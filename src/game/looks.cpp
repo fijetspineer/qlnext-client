@@ -1,0 +1,104 @@
+#include "game/looks.h"
+
+struct LookVar { const char *name, *def, *help; };
+static const LookVar kVars[] = {
+    {"r_fullbright", "0", "plain white walls that keep their lighting"},
+    {"r_picmip", "0", "flatten textures; 10 = plain colours"},
+    {"r_vertexLight", "0", "smooth per-vertex light instead of light maps"},
+    {"r_textureQuality", "2", "0 original, 1 filtered, 2 sharpened with relief"},
+    {"r_mapOverBrightBits", "2", "world light strength, 0-4"},
+    {"r_mapOverBrightCap", "255", "limits how bright walls get, 0-255"},
+    {"r_bloom", "1", "glow around bright things"},
+    {"r_bloomStrength", "0.45", "0-1.5"},
+    {"r_wallColor", "0xffffffff", "wall colour"},
+    {"r_wallTint", "0", "how much the wall colour replaces the texture, 0-1"},
+    {"r_floorColor", "0xffffffff", "floor colour"},
+    {"r_floorTint", "0", "0-1"},
+    {"r_ceilingColor", "0xffffffff", "ceiling colour"},
+    {"r_ceilingTint", "0", "0-1"},
+    {"r_worldSaturation", "1", "0 grey, 1 normal, 2 vivid"},
+    {"r_worldBrightness", "1", "brightness of the map only"},
+    {"r_grid", "0", "lines on the surfaces: 0 off, 1 everywhere, 2 floors and ceilings, 3 walls"},
+    {"r_gridColor", "0x6b7c98ff", ""},
+    {"r_gridStrength", "0.45", "0-1"},
+    {"r_gridSize", "64", "units between lines; a player is 30 wide"},
+    {"r_sky", "0", "0 original, 1 one colour"},
+    {"r_skyColor", "0x23262dff", ""},
+    {"r_saturation", "1.05", "whole picture"},
+    {"r_contrast", "1", ""},
+    {"r_sharpen", "0", "0-1"}
+};
+
+const std::vector<MapStyle> kMapStyles = {
+    {"Original", "How Quake Live ships.", "r_textureQuality 0;r_bloom 0"},
+    {"Sharpened", "The original art with more detail and relief.", "r_textureQuality 2;r_bloom 1"},
+    {"Plain", "Every texture becomes one colour. The usual competitive setup.",
+        "r_picmip 10;r_vertexLight 1;r_bloom 0"},
+    {"White", "White walls with soft light. Nothing competes with the enemy.",
+        "r_fullbright 1;r_vertexLight 1;r_picmip 10;r_bloom 0;r_mapOverBrightBits 1;r_mapOverBrightCap 190"},
+    {"Dark", "Even dark grey. Bright enemies stand out most here.",
+        "r_wallTint 1;r_wallColor 0x5a616eff;r_floorTint 1;r_floorColor 0x3d434eff;r_ceilingTint 1;" "r_ceilingColor 0x3d434eff;r_vertexLight 1;r_picmip 10;r_bloom 0;r_mapOverBrightBits 1;" "r_mapOverBrightCap 200;r_sky 1;r_skyColor 0x23262dff"}
+};
+
+void registerLookVars(Console& con) {
+    for (auto& v : kVars) con.cvar(v.name, v.def, v.help);
+}
+
+Color toColor(const std::string& h, Color fb) {
+    const u32 a = parseColor(h, 0x01020304), b = parseColor(h, 0x04030201);
+    if (a != b) return fb;
+    return {u8(a >> 24), u8(a >> 16), u8(a >> 8), 255};
+}
+
+std::string toHex(Color c) { return strf("0x%02x%02x%02xff", c.r, c.g, c.b); }
+
+void applyLook(Console& con, RenderSettings& s) {
+    static std::unordered_map<std::string, Cvar*> cache;
+    static Console* owner = nullptr;
+    if (owner != &con) { cache.clear(); owner = &con; }
+    auto V = [&](const char* n) {
+        auto& p = cache[n];
+        if (!p) p = con.find(n);
+        return p;
+    };
+    auto F = [&](const char* n, float lo, float hi) { return std::clamp(V(n)->f, lo, hi); };
+    auto C = [&](const char* n, float* o) {
+        const Color c = toColor(V(n)->value);
+        o[0] = c.r / 255.0f;
+        o[1] = c.g / 255.0f;
+        o[2] = c.b / 255.0f;
+    };
+    s.textureQuality = std::clamp(V("r_textureQuality")->i, 0, 2);
+    s.picmip = std::clamp(V("r_picmip")->i, 0, 16);
+    s.vertexLight = V("r_vertexLight")->i;
+    s.whiteWalls = V("r_fullbright")->i;
+    s.bloom = V("r_bloom")->i;
+    const int cap = std::clamp(V("r_mapOverBrightCap")->i, 0, 255), grid = V("r_grid")->i;
+    s.lightScale = float(1 << std::clamp(V("r_mapOverBrightBits")->i, 0, 4));
+    s.lightCap = cap < 255 || s.picmip > 4 ? float(cap) / 255 : 4;
+    s.saturation = F("r_saturation", 0, 3);
+    s.contrast = F("r_contrast", 0.3f, 3);
+    s.sharpen = F("r_sharpen", 0, 2);
+    Look& l = s.look;
+    C("r_wallColor", l.wall);
+    l.wall[3] = F("r_wallTint", 0, 1);
+    C("r_floorColor", l.floor);
+    l.floor[3] = F("r_floorTint", 0, 1);
+    C("r_ceilingColor", l.ceiling);
+    l.ceiling[3] = F("r_ceilingTint", 0, 1);
+    l.saturation = F("r_worldSaturation", 0, 3);
+    l.brightness = F("r_worldBrightness", 0.05f, 4);
+    C("r_gridColor", l.grid);
+    l.grid[3] = grid > 0 ? F("r_gridStrength", 0, 1) : 0;
+    l.gridWhere = std::clamp(grid - 1, 0, 2);
+    l.gridSize = F("r_gridSize", 8, 2048);
+    l.gridWidth = 1;
+    l.plainSky = V("r_sky")->i ? 1.0f : 0.0f;
+    C("r_skyColor", l.sky);
+    l.bloom = F("r_bloomStrength", 0, 2);
+}
+
+void useStyle(Console& con, const std::string& cmds) {
+    for (auto& v : kVars) con.set(v.name, v.def);
+    con.exec(cmds);
+}

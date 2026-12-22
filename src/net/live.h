@@ -1,0 +1,135 @@
+// Live connection to a Quake Live server. Three independent clocks:
+//   receive thread - decodes packets the moment they arrive, so acknowledgements never wait for a frame
+//   command thread - samples input and sends commands at a fixed rate, whatever the frame rate is
+//   render thread  - only reads results
+#pragma once
+#include "net/protocol.h"
+#include "core/fs.h"
+#include <deque>
+
+enum class LinkState { Off, Challenging, Connecting, AwaitingGamestate, Loading, Active };
+
+struct AuthTicket { u64 steamId = 0; Bytes ticket; };
+
+// What the command thread asks for on every tick.
+struct InputSample {
+    Vec3 angles;
+    i8 forward = 0, right = 0, up = 0;
+    int buttons = 0;
+    u8 weapon = 0, fov = 100;
+};
+
+struct LinkStats {
+    int ping = 0;
+    float loss = 0, jitter = 0, delay = 0, ahead = 0, rewind = 0, keyMs = 0, kbpsIn = 0, kbpsOut = 0;
+    int packetsOut = 0, packetsIn = 0, commands = 0;
+};
+
+class LiveClient {
+public:
+    std::function<InputSample(i64 now)> sampleInput;   // called on the command thread
+    std::function<void()> onPureChecksums;
+    int commandRate = 250, packetRate = 125, packetDup = 1;
+    float extraDelay = 0, viewAhead = -1;
+    std::string recordDir;   // set to record every match as a .dm_91
+
+    LiveClient();
+    ~LiveClient();
+    bool connect(const std::string& address, const std::string& userinfo, AuthTicket ticket);
+    void disconnect(const std::string& why = "");
+    void command(const std::string& reliable);   // "say hi", "team s", ...
+    // central-directory CRCs per pk3, used to answer sv_pure
+    void setPaks(std::vector<Bytes> pakCrcs) { pakCrcs_ = std::move(pakCrcs); }
+
+    // Render thread: hands over everything received since the last call, in order.
+    void drain(MessageSink& sink, Gamestate& gsOut);
+    void loaded();   // the map is ready; start sending movement
+    void wake();   // a key or button changed: send it now instead of at the next tick
+    double serverTime(i64 now);   // smooth, monotonic time to render at
+    std::deque<Usercmd> commandsAfter(int serverTime, double* msSinceLast = nullptr);   // both from the same instant
+
+    LinkState state() const { return state_; }
+    std::string message() const;
+
+    std::string recording() const {
+        std::lock_guard l(m_);
+        return demo_ ? demoPath_.substr(demoPath_.find_last_of("\\/") + 1) : std::string();
+    }
+
+    LinkStats stats();
+    std::string address;
+private:
+    struct Event {
+        int kind;
+        std::string text;
+        Snapshot snap;
+        std::shared_ptr<Gamestate> gs;
+        int seq = 0;
+    };
+    void rxLoop();
+    void txLoop();
+    void onPacket(u8* d, int n, i64 at);
+    void onConnectionless(const u8* d, int n);
+    void onMessage(Bytes& data, int seq, i64 at);
+    void sendOob(const void* d, size_t n);
+    void sendConnect(i64 now);
+    void writePacket(i64 now);
+    void transmit(Bytes data);
+    void sendRaw(const Bytes& b);
+    void fail(std::string why);
+    void sendPure();
+    void addReliable(const std::string& s);
+    void clockSample(i64 at, int serverTime);
+
+    std::atomic<LinkState> state_{LinkState::Off};
+    mutable std::mutex m_;
+    std::thread rx_, tx_;
+    std::atomic<bool> run_{false};
+    u64 sock_ = ~0ull;
+    u8 addr_[16] = {};
+    std::string userinfo_, msg_;
+    AuthTicket ticket_;
+    int challenge_ = 0;
+    u16 qport_ = 0;
+    i64 lastSend_ = 0, lastRecv_ = 0;
+    int outSeq_ = 1, inSeq_ = 0, fragSeq_ = 0;
+    Bytes frag_, outFrag_;
+    size_t outFragPos_ = 0;
+    ServerMessageParser parser_;
+    std::array<std::string, kMaxReliable> reliable_;
+    int reliableSeq_ = 0, reliableAck_ = 0, serverId_ = 0, checksumFeed_ = 0;
+    bool snapValid_ = false;
+    int lastSnapMsg_ = -1, lastSnapTime_ = 0;
+    std::array<Usercmd, kCmdBackup> cmds_;
+    int cmdNum_ = 0;
+    struct Out { int cmdNum = 0, serverTime = 0; i64 at = 0; };
+    std::array<Out, kPacketBackup> outs_;
+    std::vector<Event> events_;
+    std::vector<Bytes> pakCrcs_;
+    std::deque<std::pair<i64, double>> offsets_;
+    double base_ = 0, jitter_ = 0, timeAdj_ = 0;
+    bool clockOk_ = false;
+    double lastTime_ = 0;
+    i64 lastTimeAt_ = 0;
+    double snapMs_ = 25;
+    std::deque<int> gaps_;
+    std::deque<std::pair<i64, int>> lossWin_;
+    i64 bytesIn_ = 0, bytesOut_ = 0, rateAt_ = 0;
+    LinkStats st_;
+    std::atomic<i64> lastCmdAt_{0};
+    std::array<i64, kCmdBackup> cmdAt_{};
+    std::deque<float> ages_;
+    double lead_ = 5;
+    std::atomic<bool> woke_{false};
+    std::atomic<i64> wokeAt_{0};
+    void* wakeEv_ = nullptr;
+    void viewSample(const Snapshot& s);
+    FILE* demo_ = nullptr;
+    std::string demoPath_;
+    void demoWrite(int seq, const u8* d, int n, bool gamestate);
+    void demoClose();
+    friend struct ParserSink;
+};
+
+int pakChecksum(const Bytes& crcs);   // same value the server lists in sv_paks
+int pakPureChecksum(const Bytes& crcs, int feed);
