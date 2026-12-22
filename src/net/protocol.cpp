@@ -434,13 +434,11 @@ std::string Msg::readString(int cap) {
 }
 
 u32 hashReliable(std::string_view s, int maxlen) {
-    u32 h = 0;
-    for (int i = 0; i < maxlen && i < int(s.size()) && s[size_t(i)]; i++) {
-        int c = i8(s[size_t(i)]);
-        if ((c & 0x80) || c == '%') c = '.';
-        h += u32(c * (119 + i));
-    }
-    return h ^ (h >> 10) ^ (h >> 20);
+    // Matches retail MSG_HashKey (0x4c9160): raw signed bytes (no >127/'%' rewrite) and signed arithmetic shifts.
+    i32 h = 0;
+    for (int i = 0; i < maxlen && i < int(s.size()) && s[size_t(i)]; i++)
+        h += i32(i8(s[size_t(i)])) * (119 + i);
+    return u32(h ^ (h >> 10) ^ (h >> 20));
 }
 
 void Msg::writeUsercmd(u32 key, const Usercmd& f, const Usercmd& t) {
@@ -589,6 +587,8 @@ bool ServerMessageParser::parse(Msg& m, int messageNum, MessageSink& sink) {
 bool ServerMessageParser::parseGamestate(Msg& m, MessageSink& sink) {
     gs = Gamestate{};
     for (auto& s : snaps) s = Snapshot{};
+    for (auto& r : raw_) r.clear();
+    big_.clear();
     gs.serverCommandSequence = serverCommandSequence = m.readLong();
     for (;;) {
         int op = m.readByte();

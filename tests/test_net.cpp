@@ -102,6 +102,15 @@ int main(int argc, char** argv) {
     for (auto [b, x] : v) if (r.readBits(b) != x) bad++;
     logf("%s encoder round trip: %d mismatches", bad ? "FAIL" : "ok  ", bad);
     fails += bad != 0;
+
+    // Reliable-command hash must match retail QL MSG_HashKey (0x4c9160) on UTF-8 bytes and negative signed shifts.
+    const std::string utf8Cmd = "print \"^6\xe2\x97\x84\xe2\x96\xa0\xe2\x96\xa0\xe2\x96\xa0\xe2\x96\xa0\xe2\x96\xa0\xe2\x96\xa0\xe2\x96\xa0\xe2\x96\xa0";
+    const u32 gotUtf8 = hashReliable(utf8Cmd, 32), wantUtf8 = 0xfffda57cu;
+    const u32 gotAscii = hashReliable("print \"^4sudarik007^7 connected\n\"", 32), wantAscii = 0x0005c368u;
+    const bool hashOk = gotUtf8 == wantUtf8 && gotAscii == wantAscii;
+    logf("%s hashReliable: utf8=%08x (want %08x) ascii=%08x (want %08x)", hashOk ? "ok  " : "FAIL",
+        gotUtf8, wantUtf8, gotAscii, wantAscii);
+    fails += !hashOk;
     logf(fails ? "NET: %d FAILED" : "NET: all passed", fails);
     return fails != 0;
 }
