@@ -587,8 +587,6 @@ bool ServerMessageParser::parse(Msg& m, int messageNum, MessageSink& sink) {
 bool ServerMessageParser::parseGamestate(Msg& m, MessageSink& sink) {
     gs = Gamestate{};
     for (auto& s : snaps) s = Snapshot{};
-    for (auto& r : raw_) r.clear();
-    big_.clear();
     gs.serverCommandSequence = serverCommandSequence = m.readLong();
     for (;;) {
         int op = m.readByte();
