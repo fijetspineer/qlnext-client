@@ -605,7 +605,6 @@ int main(int argc, char** argv) {
         menu.tab = Menu::Enemies;
         for (int k = 1; k < 7; k++) {
             con.set("cg_enemyStyle", std::to_string(k));
-            con.set("cg_enemyGlow", k == 3 ? "1" : "0");
             con.set("cg_enemyOutline", k > 3 ? "2.5" : "0");
             con.set("cg_enemyDetail", k == 4 ? "0.6" : "0");
             con.set("cg_enemyGun", std::to_string(k % 3));

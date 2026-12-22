@@ -169,11 +169,9 @@ Values presetValues(const Preset& p, int parts, const Console& con) {
             v["cg_" + who + "Style"] = "2";
             v["cg_" + who + "HeadColor"] = hex(en ? p.head : p.team);
             v["cg_" + who + "UpperColor"] = v["cg_" + who + "LowerColor"] = hex(en ? p.body : p.team);
-            v["cg_" + who + "GlowColor"] = "";
-            for (auto n : {"Outline", "OutlineColor", "Glow", "Detail"})
+            for (auto n : {"Outline", "OutlineColor", "Detail"})
                 v["cg_" + who + n] = cvar("cg_" + who + n)->def;
         }
-        v["cg_enemyGlowSize"] = "0.7";
         readCommands(p.players, v);
     }
     if (parts & PRESET_BEAM) {

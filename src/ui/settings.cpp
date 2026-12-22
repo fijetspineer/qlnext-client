@@ -152,11 +152,6 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             N("Outline Width", "A sharp line around the part of the enemy you can see. In pixels.", "cg_enemyOutline", 0, 6,
                 0.5f, "%.1f"),
             K("Outline Colour", "", "cg_enemyOutlineColor", "cg_enemyOutline"),
-            N("Glow Intensity", "A soft halo made from the part of the enemy you can really see. It never shows through walls.",
-                "cg_enemyGlow", 0, 2, 0.05f, "%.2f"),
-            N("Glow Size", "", "cg_enemyGlowSize", 0.3f, 3, 0.1f, "%.1f", "cg_enemyGlow"),
-            K("Glow Colour", "Automatic uses the body colour. Black gives a shadow on white walls.", "cg_enemyGlowColor",
-                "cg_enemyGlow", true),
             C("Weapon Visibility", "", "cg_enemyGun", inHand),
             N("Hit Flash", "The enemy lights up for a moment on each of your hits.", "cg_enemyHitFlash", 0, 1,
                 0.05f, "%.2f"),
@@ -180,8 +175,6 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             K("Legs Colour", "", "cg_teamLowerColor"),
             N("Outline Width", "", "cg_teamOutline", 0, 6, 0.5f, "%.1f"),
             K("Outline Colour", "", "cg_teamOutlineColor", "cg_teamOutline"),
-            N("Glow Intensity", "", "cg_teamGlow", 0, 2, 0.05f, "%.2f"),
-            K("Glow Colour", "Automatic uses the body colour.", "cg_teamGlowColor", "cg_teamGlow", true),
             C("Weapon Visibility", "", "cg_teamGun", inHand),
             H("Corpses"),
             T("Corpse Visibility", "", "cg_deadBodies"),
@@ -595,8 +588,7 @@ float Menu::settingRow(Rect q, const Setting& s) {
         u32 v = parseColor(c->value, 0xffffffff);
         if (none) {   // left empty it follows an older setting or another colour; show which one that is
             const Color k = s.var == "cg_crosshairRGB" ? crosshairFromSettings(*sh.con).color
-                : s.var == "cg_crosshairHitRGB" ? reactionFromSettings(*sh.con).hit : s.var == "cg_enemyGlowColor"
-                ? toColor(var("cg_enemyUpperColor")) : s.var == "cg_teamGlowColor" ? toColor(var("cg_teamUpperColor"))
+                : s.var == "cg_crosshairHitRGB" ? reactionFromSettings(*sh.con).hit
                 : s.var == "cg_chDotRGB" ? crosshairFromSettings(*sh.con).color : s.var == "cg_hudColor" ? hi
                 : s.var == "cg_hudAccent" ? accent : s.var == "cg_hudHealthColor" ? hi : s.var == "cg_hudArmorColor" ? good : Color{0, 0, 0, 0};
             v = k.a ? u32(k.r) << 24 | u32(k.g) << 16 | u32(k.b) << 8 | 255 : 0;

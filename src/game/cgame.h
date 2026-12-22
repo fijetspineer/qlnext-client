@@ -59,7 +59,7 @@ public:
     // live: what the keys say right now, for the part of a tick not yet sent
     struct Input {
         // mouse angles before the server's own offset
-        std::deque<Usercmd> cmds;
+        std::vector<Usercmd> cmds;
         Vec3 rawAngles;
         bool predict = false;
         double subMs = 0;
@@ -308,6 +308,8 @@ private:
     std::vector<std::string> voiceOf(int client);   // everything a player can say
     int acc_[16] = {};
     double accAt_ = -1e9;
+    int hudGametype_ = 0, hudWarmup_ = 0, hudLevelStart_ = 0;
+    void syncHudCs();
     void hudAccuracy(double t);
     struct LagPoint { int ping; float loss; };
     std::deque<LagPoint> lag_;

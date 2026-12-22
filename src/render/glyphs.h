@@ -27,7 +27,14 @@ public:
     }
 
     const Glyph& get(Font f, int size, u32 cp) {
-        if (cp >= 128) return find(f, size, cp);
+        if (cp >= 128) {
+            const u64 key = u64(f) << 56 | u64(u32(size)) << 32 | cp;
+            auto& e = fast_[(key ^ (key >> 16) ^ (key >> 32)) & 255];
+            if (e.key == key) return e.g;
+            const Glyph g = find(f, size, cp);
+            e = {key, g};
+            return e.g;
+        }
         const u32 key = u32(f) << 16 | u32(size);   // plain letters: a table for every font and size in use
         if (!page_ || page_->key != key) {
             page_ = nullptr;
@@ -48,8 +55,10 @@ public:
     }
 private:
     struct Page { u32 key = 0; std::array<Glyph, 128> g; std::array<bool, 128> known{}; };
+    struct Fast { u64 key = ~0ull; Glyph g; };
     std::vector<std::unique_ptr<Page>> pages_;
     Page* page_ = nullptr;
+    std::array<Fast, 256> fast_{};
 
     const Glyph& find(Font f, int size, u32 cp) {
         const u64 key = u64(f) << 56 | u64(u32(size)) << 32 | cp;
@@ -96,6 +105,7 @@ private:
             if (y_ + g.h + 1 > kSize) {
                 map_.clear();
                 for (auto& p : pages_) p->known.fill(false);
+                for (auto& e : fast_) e.key = ~0ull;
                 x_ = y_ = 1;
                 row_ = 0;
                 std::fill(px.begin(), px.end(), u8(0));

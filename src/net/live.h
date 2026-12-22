@@ -48,7 +48,8 @@ public:
     void loaded();   // the map is ready; start sending movement
     void wake();   // a key or button changed: send it now instead of at the next tick
     double serverTime(i64 now);   // smooth, monotonic time to render at
-    std::deque<Usercmd> commandsAfter(int serverTime, double* msSinceLast = nullptr);   // both from the same instant
+    void commandsAfter(int serverTime, std::vector<Usercmd>& out, double* msSinceLast = nullptr);   // both from the same instant
+    std::vector<Usercmd> commandsAfter(int serverTime, double* msSinceLast = nullptr);
 
     LinkState state() const { return state_; }
     std::string message() const;

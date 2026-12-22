@@ -515,14 +515,19 @@ double LiveClient::serverTime(i64 now) {
     return lastTime_;
 }
 
-std::deque<Usercmd> LiveClient::commandsAfter(int t, double* ms) {
+void LiveClient::commandsAfter(int t, std::vector<Usercmd>& r, double* ms) {
     std::lock_guard l(m_);
     if (ms) *ms = lastCmdAt_ ? double(nowNs() - lastCmdAt_) / 1e6 : 0;
-    std::deque<Usercmd> r;
+    r.clear();
     for (int i = std::max(cmdNum_ - kCmdBackup + 1, 1); i <= cmdNum_; i++) {
         auto& c = cmds_[size_t(i & (kCmdBackup - 1))];
         if (c.serverTime > t) r.push_back(c);
     }
+}
+
+std::vector<Usercmd> LiveClient::commandsAfter(int t, double* ms) {
+    std::vector<Usercmd> r;
+    commandsAfter(t, r, ms);
     return r;
 }
 

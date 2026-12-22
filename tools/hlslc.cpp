@@ -20,10 +20,14 @@ int main(int argc, char** argv) {
     struct Entry { const char *name, *target; std::vector<const char*> switches; };
     const std::vector<Entry> entries = {
         {"VsWorld", "vs_5_0", {}},
+        {"VsWorldStatic", "vs_5_0", {}},
+        {"VsDepth", "vs_5_0", {}},
         {"VsModel", "vs_5_0", {}},
-        {"PsStage", "ps_5_0", {"DIRECT"}},
-        {"PsSolid", "ps_5_0", {"TEXTURED", "LIGHTMAP", "RELIEF", "DIRECT"}},
+        {"PsStage", "ps_5_0", {"MODEL", "DIRECT"}},
+        {"PsPlayerStyled", "ps_5_0", {"DIRECT"}},
+        {"PsSolid", "ps_5_0", {"TEXTURED", "LIGHTMAP", "RELIEF", "DIRECT", "FAST"}},
         {"PsSky", "ps_5_0", {"DIRECT"}},
+        {"PsSkyFlat", "ps_5_0", {"DIRECT"}},
         {"VsPoly", "vs_5_0", {}},
         {"VsUi", "vs_5_0", {}},
         {"PsUi", "ps_5_0", {}},
@@ -33,10 +37,8 @@ int main(int argc, char** argv) {
         {"PsFinish", "ps_5_0", {}},
         {"PsBright", "ps_5_0", {}},
         {"PsBlur", "ps_5_0", {}},
-        {"PsHaloMask", "ps_5_0", {}},
         {"PsMaskResolve", "ps_5_0", {}},
-        {"PsSoften", "ps_5_0", {}},
-        {"PsHalo", "ps_5_0", {"DIRECT"}},
+        {"PsOutline", "ps_5_0", {"BOTH", "DIRECT"}},
         {"VsEdge", "vs_5_0", {}},
         {"PsEdge", "ps_5_0", {"DIRECT"}}
     };
@@ -45,7 +47,7 @@ int main(int argc, char** argv) {
         std::string table = std::string("static const ShaderCode k") + e.name + "[] = {";
         for (size_t v = 0; v < versions; v++) {
             std::vector<D3D_SHADER_MACRO> macros;
-            for (auto n : {"DIRECT", "TEXTURED", "LIGHTMAP", "RELIEF"}) {
+            for (auto n : {"DIRECT", "TEXTURED", "LIGHTMAP", "RELIEF", "MODEL", "BOTH", "FAST"}) {
                 const char* value = "0";
                 for (size_t i = 0; i < e.switches.size(); i++)
                     if (!strcmp(e.switches[i], n) && (v >> (e.switches.size() - 1 - i) & 1)) value = "1";

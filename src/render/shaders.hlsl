@@ -84,6 +84,29 @@ cbuffer StageCb : register(b2) {
 #define F_ADDITIVE 16384u
 #define F_ADDS 32768u     // lies on the picture as light
 #define F_TINTS 65536u   // multiplies what is behind it
+#define F_ENTCOLOR_INV 131072u
+#define F_ENTALPHA 262144u
+#define F_ENTALPHA_INV 524288u
+
+struct ObjData {
+    float4 row0, row1, row2;
+    float4 entColor;
+    float3 ambient;
+    float lerpT;
+    float3 directed;
+    uint ofsNew;
+    float3 lightDir;
+    uint ofsOld;
+    float4 fogColor;
+    float3 fogMin;
+    float outline;
+    float3 fogMax;
+    float objDetail;
+    uint ofsUv;
+    uint objStyle;
+    float objFlash;
+    uint objHalo;
+};
 
 Texture2D tex0 : register(t0);
 Texture2DArray lightmaps : register(t1);
@@ -93,6 +116,7 @@ SamplerState sWrap : register(s0);
 SamplerState sClamp : register(s1);
 SamplerState sLinClamp : register(s2);
 ByteAddressBuffer modelVerts : register(t4);
+StructuredBuffer<ObjData> objs : register(t6);
 
 // ---- from light to the colour on the screen --------------------------------------------------------------------
 static const float3 kLuma = float3(0.299, 0.587, 0.114);
@@ -114,12 +138,27 @@ float3 picture(float3 c, float2 at, float4 k, float lift) {   // k: exposure, sa
     return c + (frac(52.9829189 * frac(dot(at, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
 }
 
+float3 pictureFast(float3 c, float2 at, float4 k) {   // lift == 0, gamma == 1
+    c = tonemap(c * k.x);
+    c = saturate(lerp(dot(c, kLuma).xxx, c, k.y));
+    c = saturate((c - 0.5) * k.z + 0.5);
+    return c + (frac(52.9829189 * frac(dot(at, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+}
+
+// HDR light target stores linear colour scaled by 0.25 in R10G10B10A2_UNORM (range 0..4, 10-bit = 256 steps in 0..1).
+// Multiplicative tint stages (F_TINTS: DstColor/Zero) multiply destination directly and stay unscaled.
+static const float kHdrScale = 0.25;
+static const float kHdrInv = 4.0;
+
 float4 shown(float3 c, float a, float2 at) {   // what a program for the scene returns
 #if DIRECT
     if (flags & F_ADDS)
         c = lerp(dot(c, kLuma).xxx, c, finalParm.y) * finalParm.x * finalParm.z;
     else if (!(flags & F_TINTS))
         c = picture(c, at, finalParm, finalMore.x);
+#else
+    if (!(flags & F_TINTS))
+        c *= kHdrScale;
 #endif
     return float4(c, a);
 }
@@ -131,6 +170,8 @@ struct VsOut {
     float4 col : COLOR0;
     float3 wpos : TEXCOORD2;
     float3 nrm : TEXCOORD3;
+    float4 tan : TEXCOORD4;
+    float3 gridUv : TEXCOORD5;
 };
 
 float waveEval(uint fn, float4 w, float phaseAdd) {
@@ -175,7 +216,7 @@ float2 texgen(float2 uv, float2 lm, float3 w, float3 n) {
     return float2(dot(float3(t, 1), tc0.xyz), dot(float3(t, 1), tc1.xyz));
 }
 
-VsOut finish(float3 p, float3 n, float2 uv, float3 lm, float4 c) {
+VsOut finish(float3 p, float3 n, float4 tan, float2 uv, float3 lm, float4 c) {
     VsOut o;
     p = deform(p, n, uv);
     o.wpos = float3(dot(row0, float4(p, 1)), dot(row1, float4(p, 1)), dot(row2, float4(p, 1)));
@@ -185,6 +226,8 @@ VsOut finish(float3 p, float3 n, float2 uv, float3 lm, float4 c) {
     o.uv = texgen(uv, lm.xy, o.wpos, o.nrm);
     o.lm = lm;
     o.col = c;
+    o.tan = float4(float3(dot(row0.xyz, tan.xyz), dot(row1.xyz, tan.xyz), dot(row2.xyz, tan.xyz)), tan.w);
+    o.gridUv = ((o.wpos - gridOrigin) * gridInvSize + 0.5) * gridInvDim;
     return o;
 }
 
@@ -194,23 +237,60 @@ struct VsWorldIn {
     float3 lm : TEXCOORD1;
     float4 nrm : NORMAL;
     float4 col : COLOR;
+    float4 tan : TANGENT;
 };
-VsOut VsWorld(VsWorldIn i) { return finish(i.pos, normalize(i.nrm.xyz), i.uv, i.lm, i.col); }
+VsOut VsWorld(VsWorldIn i) { return finish(i.pos, normalize(i.nrm.xyz), i.tan, i.uv, i.lm, i.col); }
+VsOut VsWorldStatic(VsWorldIn i) {
+    VsOut o;
+    o.wpos = i.pos;
+    o.nrm = i.nrm.xyz;
+    o.pos = mul(viewProj, float4(i.pos, 1));
+    float2 t = (flags & 1u) ? i.lm.xy : i.uv;
+    o.uv = float2(dot(float3(t, 1), tc0.xyz), dot(float3(t, 1), tc1.xyz));
+    o.lm = i.lm;
+    o.col = i.col;
+    o.tan = i.tan;
+    o.gridUv = ((i.pos - gridOrigin) * gridInvSize + 0.5) * gridInvDim;
+    return o;
+}
+float4 VsDepth(float3 pos : POSITION) : SV_Position { return mul(viewProj, float4(pos, 1)); }
 
-// Models live in one raw buffer: 8 bytes per vertex per frame, then 8 bytes of UV per vertex.
+// Models live in one raw buffer: 8 bytes per vertex per frame (3x i16 pos + 2x i8 octahedral normal), then 8 bytes UV.
 void fetchVert(uint ofs, out float3 p, out float3 n) {
     uint2 d = modelVerts.Load2(ofs);
     p = float3(int(d.x << 16) >> 16, int(d.x) >> 16, int(d.y << 16) >> 16) / 64.0;
-    float lng = float((d.y >> 16) & 255) * (6.2831853 / 256.0), lat = float(d.y >> 24) * (6.2831853 / 256.0);
-    n = float3(cos(lat) * sin(lng), sin(lat) * sin(lng), cos(lng));
+    float2 e = float2(int(d.y << 8) >> 24, int(d.y) >> 24) / 127.0;
+    n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    float t = saturate(-n.z);
+    n.xy += (n.xy >= 0 ? -t : t);
+    n = normalize(n);
 }
 
-VsOut VsModel(uint id : SV_VertexID) {
+struct VsModelOut {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD0;
+    float3 wpos : TEXCOORD1;
+    float3 nrm : TEXCOORD2;
+    nointerpolation uint objId : TEXCOORD3;
+};
+
+VsModelOut VsModel(uint id : SV_VertexID, uint objId : OBJID) {
+    ObjData od = objs[objId];
     float3 p0, n0, p1, n1;
-    fetchVert(ofsOld + id * 8, p0, n0);
-    fetchVert(ofsNew + id * 8, p1, n1);
-    float2 uv = asfloat(modelVerts.Load2(ofsUv + id * 8));
-    return finish(lerp(p1, p0, lerpT), normalize(lerp(n1, n0, lerpT)), uv, 0, 1);
+    fetchVert(od.ofsOld + id * 8, p0, n0);
+    fetchVert(od.ofsNew + id * 8, p1, n1);
+    float2 uv = asfloat(modelVerts.Load2(od.ofsUv + id * 8));
+    float3 p = lerp(p1, p0, od.lerpT);
+    float3 n = normalize(lerp(n1, n0, od.lerpT));
+    p = deform(p, n, uv);
+    VsModelOut o;
+    o.wpos = float3(dot(od.row0, float4(p, 1)), dot(od.row1, float4(p, 1)), dot(od.row2, float4(p, 1)));
+    o.nrm = normalize(float3(dot(od.row0.xyz, n), dot(od.row1.xyz, n), dot(od.row2.xyz, n)));
+    o.wpos += o.nrm * od.outline;
+    o.pos = mul(viewProj, float4(o.wpos, 1));
+    o.uv = texgen(uv, 0, o.wpos, o.nrm);
+    o.objId = objId;
+    return o;
 }
 
 float4 cubicWeights(float t) {
@@ -311,6 +391,67 @@ float3 modelStyle(uint s, float3 k, float3 n, float3 v) {
     return (e + pow(saturate(dot(r, normalize(float3(0.4, 0.3, 0.85)))), 50) * 1.4) * lerp(1, k * 1.35, 0.8);
 }
 
+#if MODEL
+struct PsModelOut {
+    float4 col : SV_Target0;
+    float2 mask : SV_Target1;
+};
+
+PsModelOut PsStage(VsModelOut i) {
+    ObjData od = objs[i.objId];
+    float4 t = tex0.Sample(sWrap, i.uv);
+    float a = t.a;
+    if (flags & F_VALPHA_INV)
+        a = 0;
+    if (flags & F_ENTALPHA)
+        a *= od.entColor.a;
+    else if (flags & F_ENTALPHA_INV)
+        a *= 1 - od.entColor.a;
+    a *= color.a;
+    uint at = F_ATEST(flags);
+    if (at == 1)
+        clip(a - 0.004);
+    else if (at == 2)
+        clip(0.5 - a);
+    else if (at == 3)
+        clip(a - 0.5);
+    float3 n = normalize(i.nrm);
+    float3 v = normalize(eye - i.wpos);
+    PsModelOut mo;
+    mo.mask = float2(od.objHalo == 1, od.objHalo == 2);
+    if (od.objStyle > 0) {
+        float3 k = od.entColor.rgb;
+        if (od.objDetail > 0) k *= lerp(1, clamp(dot(t.rgb, float3(0.3, 0.59, 0.11)) * 2.4 + 0.12, 0, 1.25), od.objDetail);
+        mo.col = shown(lerp(modelStyle(od.objStyle, k, n, v), 1, od.objFlash), 1, i.pos.xy);
+        return mo;
+    }
+    float3 c = t.rgb * color.rgb;
+    if (flags & F_ENTCOLOR)
+        c *= od.entColor.rgb;
+    else if (flags & F_ENTCOLOR_INV)
+        c *= 1 - od.entColor.rgb;
+    if (flags & F_DIFFUSE) {
+        float3 l = od.ambient + od.directed * saturate(dot(n, od.lightDir));
+        for (int k = 0; k < numLights; k++) {
+            float3 d = lights[k].pos - i.wpos;
+            float q = dot(d, d) / (lights[k].radius * lights[k].radius);
+            if (q < 1) l += lights[k].color * ((1 - q) * (1 - q) * 0.6);
+        }
+        c *= l;
+    }
+    if (flags & F_VCOLOR_INV)
+        c = 0;
+    if (flags & F_SPECALPHA) {
+        float3 L = normalize(float3(-960, 1980, 96) - i.wpos);
+        float s = saturate(dot(n * (2 * dot(n, L)) - L, v));
+        s *= s;
+        a = saturate(s * s);
+    }
+    c = lerp(c, 1, od.objFlash);
+    mo.col = shown(c, a, i.pos.xy);
+    return mo;
+}
+#else
 float4 PsStage(VsOut i) : SV_Target {
     float4 t = tex0.Sample(sWrap, i.uv);
     float a = t.a;
@@ -353,11 +494,11 @@ float4 PsStage(VsOut i) : SV_Target {
         if (whiteWalls > 0) c = color.rgb;
         if (flags & F_LIT) c = styled(c, n);
         if ((flags & F_BUMP) && bumpScale > 0 && fullbright == 0) {
-            float3 L = normalize(gridDirTex.SampleLevel(sLinClamp,
-                ((i.wpos - gridOrigin) * gridInvSize + 0.5) * gridInvDim, 0).xyz * 2 - 1 + n * 0.35);
+            float3 L = normalize(gridDirTex.SampleLevel(sLinClamp, i.gridUv, 0).xyz * 2 - 1 + n * 0.35);
             l *= clamp(1 + 0.75 * (dot(nb, L) - dot(n, L)), 0.6, 1.4);
-            float s = pow(saturate(dot(nb, normalize(L + v))), 32) * gloss * gloss * specScale;
-            c += s * l * 0.22;
+            float sp = saturate(dot(nb, normalize(L + v)));
+            sp *= sp; sp *= sp; sp *= sp; sp *= sp; sp *= sp;
+            c += sp * gloss * gloss * specScale * l * 0.22;
         }
         for (int k = 0; k < numLights; k++) {
             float3 d = lights[k].pos - i.wpos;
@@ -402,6 +543,26 @@ float4 PsStage(VsOut i) : SV_Target {
     }
     return shown(c, a, i.pos.xy);
 }
+#endif
+
+// Lean shader for opaque restyled player models (objStyle > 0, no alphaTest, no diffuse/lights).
+struct PsPlayerOut {
+    float4 col : SV_Target0;
+    float2 mask : SV_Target1;
+};
+
+PsPlayerOut PsPlayerStyled(VsModelOut i) {
+    ObjData od = objs[i.objId];
+    float3 n = normalize(i.nrm), v = normalize(eye - i.wpos), k = od.entColor.rgb;
+    [branch] if (od.objDetail > 0) {
+        float3 t = tex0.Sample(sWrap, i.uv).rgb;
+        k *= lerp(1, clamp(dot(t, float3(0.3, 0.59, 0.11)) * 2.4 + 0.12, 0, 1.25), od.objDetail);
+    }
+    PsPlayerOut mo;
+    mo.col = shown(lerp(modelStyle(od.objStyle, k, n, v), 1, od.objFlash), 1, i.pos.xy);
+    mo.mask = float2(od.objHalo == 1, od.objHalo == 2);
+    return mo;
+}
 
 // ---- the solid map ------------------------------------------------------------------------------------------------
 // Nearly every pixel on the screen is one of these, so they get programs with nothing in them that is not needed.
@@ -418,35 +579,45 @@ float4 PsStage(VsOut i) : SV_Target {
     l *= lightPost;
 #if RELIEF
     float3 m = normalTex.Sample(sWrap, i.uv).xyz, v = normalize(eye - i.wpos);
-    float2 xy = (m.xy * 2 - 1) * bumpScale;
-    nb = normalize(mul(float3(xy, sqrt(saturate(1 - dot(xy, xy)))), cotangent(n, i.wpos, i.uv)));
-    float3 L = normalize(gridDirTex.SampleLevel(sLinClamp, ((i.wpos - gridOrigin) * gridInvSize + 0.5) * gridInvDim,
-        0).xyz * 2 - 1 + n * 0.35);
+    float2 xy = (1 - m.xy * 2) * bumpScale;
+    float3 T = normalize(i.tan.xyz - n * dot(n, i.tan.xyz));
+    float3 B = cross(n, T) * (i.tan.w < 0 ? -1.0 : 1.0);
+    nb = normalize(T * xy.x + B * xy.y + n * sqrt(saturate(1 - dot(xy, xy))));
+    float3 L = normalize(gridDirTex.SampleLevel(sLinClamp, i.gridUv, 0).xyz * 2 - 1 + n * 0.35);
     l *= clamp(1 + 0.75 * (dot(nb, L) - dot(n, L)), 0.6, 1.4);
-    extra = pow(saturate(dot(nb, normalize(L + v))), 32) * m.z * m.z * specScale * l * 0.22;
+    float sp = saturate(dot(nb, normalize(L + v)));
+    sp *= sp; sp *= sp; sp *= sp; sp *= sp; sp *= sp;
+    extra = sp * m.z * m.z * specScale * l * 0.22;
 #endif
 #if TEXTURED
     float3 c = styled(tex0.Sample(sWrap, i.uv).rgb * color.rgb, n) + extra;
 #else
     float3 c = styled(color.rgb, n) + extra;
 #endif
+#if !FAST
     for (int k = 0; k < numLights; k++) {
         float3 d = lights[k].pos - i.wpos;
         float q = dot(d, d) / (lights[k].radius * lights[k].radius);
         if (q < 1) l += lights[k].color * ((1 - q) * (1 - q)) * saturate(dot(nb, normalize(d)) * 0.8 + 0.2);
     }
+#endif
     c *= l;
+#if !FAST
     [branch] if (patColor.a > 0) c = grid(c, i.wpos, n, length(fwidth(i.wpos)) * 0.6);
     [branch] if (fadeColor.a > 0) c = lerp(c, fadeColor.rgb, fadeAmount(i.wpos));
     [branch] if (fogColor.a > 0) c = lerp(c, fogColor.rgb, fogAmount(i.wpos));
+#endif
 #if DIRECT
+#if FAST
+    c = pictureFast(c, i.pos.xy, finalParm);
+#else
     c = picture(c, i.pos.xy, finalParm, finalMore.x);
+#endif
+#else
+    c *= kHdrScale;
 #endif
     return float4(c, 1);
 }
-
-// the visible silhouettes: enemies in red, teammates in green
-float4 PsHaloMask(VsOut i) : SV_Target { return float4(objHalo == 1, objHalo == 2, 0, 1); }
 
 // ---- lines on the corners of the map ------------------------------------------------------------------------------
 struct Seg {
@@ -462,11 +633,10 @@ struct EdgeOut {
     float3 wpos : TEXCOORD1;
 };
 
-EdgeOut VsEdge(uint id : SV_VertexID) {   // six corners a line, as wide on the screen near and far
-    static const uint corner[6] = {0, 1, 2, 2, 1, 3};
+EdgeOut VsEdge(uint id : SV_VertexID) {   // four indexed corners a line, as wide on the screen near and far
     EdgeOut o;
-    Seg s = segs[id / 6];
-    uint k = corner[id % 6];
+    Seg s = segs[id >> 2];
+    uint k = id & 3u;
     float4 p0 = mul(viewProj, float4(s.a, 1)), p1 = mul(viewProj, float4(s.b, 1));
     const float n = 3;
     o.pos = float4(0, 0, -1, 1);
@@ -499,9 +669,10 @@ float4 PsEdge(EdgeOut i) : SV_Target {
     a *= lerp(1, 0.3, saturate(length(i.wpos - eye) / 3500));   // many lines meet far away
     if (fadeColor.a > 0) a *= 1 - fadeAmount(i.wpos);
 #if DIRECT
-    return float4(picture(edgeColor.rgb, i.pos.xy, finalParm, finalMore.x), a);
+    float d = (frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+    return float4(edgeColor.rgb + d, a);
 #else
-    return float4(edgeColor.rgb, a);
+    return float4(edgeColor.rgb * kHdrScale, a);
 #endif
 }
 
@@ -522,6 +693,15 @@ float4 PsSky(VsOut i) : SV_Target {
     return shown(q.rgb, q.a, i.pos.xy);
 }
 
+float4 PsSkyFlat(VsOut i) : SV_Target {
+#if DIRECT
+    float d = (frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+    return float4(skyFlat.rgb + d, 1);
+#else
+    return float4(skyFlat.rgb * kHdrScale, 1);
+#endif
+}
+
 // ---- polys, sprites, beams --------------------------------------------------------------------------------------
 struct PolyIn {
     float3 pos : POSITION;
@@ -537,6 +717,8 @@ VsOut VsPoly(PolyIn i) {
     o.uv = float2(dot(float3(i.uv, 1), tc0.xyz), dot(float3(i.uv, 1), tc1.xyz));
     o.lm = 0;
     o.col = i.col;
+    o.tan = float4(1, 0, 0, 1);
+    o.gridUv = 0;
     return o;
 }
 
@@ -620,7 +802,7 @@ struct FsOut {
     float2 uv : TEXCOORD0;
 };
 
-cbuffer Rects : register(b1) { float4 rects[8]; };   // parts of the screen, 0 to 1
+cbuffer Rects : register(b1) { float4 rects[32]; };   // parts of the screen, 0 to 1
 
 FsOut VsRects(uint id : SV_VertexID) {
     static const float2 corner[6] = {float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0),
@@ -634,11 +816,14 @@ FsOut VsRects(uint id : SV_VertexID) {
 
 Texture2DMS<float2> maskMs : register(t0);
 
-float2 PsMaskResolve(FsOut i) : SV_Target {   // the average of all samples, but only where it is needed
+float2 PsMaskResolve(FsOut i) : SV_Target {   // resolves only inside tight player rects instead of the whole screen
+    int2 p = int2(i.pos.xy);
     uint w, h, n;
     maskMs.GetDimensions(w, h, n);
+    [branch] if (n == 4)
+        return (maskMs.Load(p, 0) + maskMs.Load(p, 1) + maskMs.Load(p, 2) + maskMs.Load(p, 3)) * 0.25;
     float2 c = 0;
-    for (uint k = 0; k < n; k++) c += maskMs.Load(int2(i.pos.xy), k);
+    for (uint k = 0; k < n; k++) c += maskMs.Load(p, k);
     return c / n;
 }
 
@@ -653,7 +838,7 @@ cbuffer Post : register(b0) {
     float exposure, gammaInv, saturation, bloomAmount;
     float2 texel;
     float contrast, sharpen;
-    float4 rimGlow[2], rimLine[2];   // enemies, teammates: colour, and strength or width in pixels
+    float4 rimLine[2];   // enemies, teammates: colour and width in pixels
     float lift;
     float3 postPad;
 };
@@ -661,13 +846,13 @@ cbuffer Post : register(b0) {
 Texture2D bloomTex : register(t1);
 
 float4 PsPost(FsOut i) : SV_Target {
-    float3 c = tex0.SampleLevel(sLinClamp, i.uv, 0).rgb;
+    float3 c = tex0.SampleLevel(sLinClamp, i.uv, 0).rgb * kHdrInv;
     if (sharpen > 0) {
-        float3 s = min(tex0.SampleLevel(sLinClamp, i.uv + float2(texel.x, 0), 0).rgb, 4)
-            + min(tex0.SampleLevel(sLinClamp, i.uv - float2(texel.x, 0), 0).rgb, 4)
-            + min(tex0.SampleLevel(sLinClamp, i.uv + float2(0, texel.y), 0).rgb, 4)
-            + min(tex0.SampleLevel(sLinClamp, i.uv - float2(0, texel.y), 0).rgb, 4);
-        c = max(c + (c - s * 0.25) * sharpen, 0);
+        float3 s = tex0.SampleLevel(sLinClamp, i.uv + float2(texel.x, 0), 0).rgb
+            + tex0.SampleLevel(sLinClamp, i.uv - float2(texel.x, 0), 0).rgb
+            + tex0.SampleLevel(sLinClamp, i.uv + float2(0, texel.y), 0).rgb
+            + tex0.SampleLevel(sLinClamp, i.uv - float2(0, texel.y), 0).rgb;
+        c = max(c + (c - s * (0.25 * kHdrInv)) * sharpen, 0);
     }
     if (bloomAmount > 0) c += bloomTex.SampleLevel(sLinClamp, i.uv, 0).rgb * bloomAmount;
     return float4(picture(c, i.pos.xy, float4(exposure, saturation, contrast, gammaInv), lift), 1);
@@ -689,68 +874,120 @@ float4 PsFinish(FsOut i) : SV_Target {   // the colours are final already: only 
 float4 PsBright(FsOut i) : SV_Target {
     float3 c = 0;
     [unroll] for (int k = 0; k < 4; k++)
-        c += min(tex0.SampleLevel(sLinClamp, i.uv + texel * float2(k & 1 ? 1 : -1, k & 2 ? 1 : -1), 0).rgb, 8);
-    c *= 0.25;
+        c += tex0.SampleLevel(sLinClamp, i.uv + texel * float2(k & 1 ? 1 : -1, k & 2 ? 1 : -1), 0).rgb;
+    c *= 0.25 * kHdrInv;
     float m = max(c.r, max(c.g, c.b));
     return float4(c * saturate((m - 0.9) / max(m, 1e-4)), 1);
 }
 
-static const float kBlur[5] = {0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216};
-
+// Exact bilinear-paired 9-tap Gaussian: adjacent pairs (1,2) and (3,4) collapse into one linear tap each (5 taps total).
 float4 PsBlur(FsOut i) : SV_Target {
-    float4 c = tex0.SampleLevel(sLinClamp, i.uv, 0) * kBlur[0];
-    [unroll] for (int k = 1; k < 5; k++)
-        c += (tex0.SampleLevel(sLinClamp, i.uv + texel * k, 0) + tex0.SampleLevel(sLinClamp, i.uv - texel * k, 0))
-            * kBlur[k];
+    float4 c = tex0.SampleLevel(sLinClamp, i.uv, 0) * 0.22702703;
+    c += (tex0.SampleLevel(sLinClamp, i.uv + texel * 1.38461538, 0)
+        + tex0.SampleLevel(sLinClamp, i.uv - texel * 1.38461538, 0)) * 0.31621622;
+    c += (tex0.SampleLevel(sLinClamp, i.uv + texel * 3.23076923, 0)
+        + tex0.SampleLevel(sLinClamp, i.uv - texel * 3.23076923, 0)) * 0.07027027;
     return c;
 }
 
-// A soft blur in one direction. texel: one step, sharpen: how many to each side, contrast: how fast the weight falls.
-float2 PsSoften(FsOut i) : SV_Target {
-    float2 c = tex0.SampleLevel(sLinClamp, i.uv, 0).rg;
-    float sum = 1;
-    [loop] for (float k = 1; k <= sharpen; k++) {
-        float w = exp(-k * k * contrast);
-        c += (tex0.SampleLevel(sLinClamp, i.uv + texel * k, 0).rg + tex0.SampleLevel(sLinClamp, i.uv - texel * k, 0).rg)
-            * w;
-        sum += w * 2;
+// Crisp pixel-exact outlines around visible player silhouettes, laid over the picture so they show on white walls too.
+static const float2 kDir8[8] = {
+    float2(1, 0), float2(0.70710678, 0.70710678), float2(0, 1), float2(-0.70710678, 0.70710678),
+    float2(-1, 0), float2(-0.70710678, -0.70710678), float2(0, -1), float2(0.70710678, -0.70710678)
+};
+static const float2 kDir4[4] = {
+    float2(0.92387953, 0.38268343), float2(-0.38268343, 0.92387953),
+    float2(-0.92387953, -0.38268343), float2(0.38268343, -0.92387953)
+};
+static const float2 kDir12[12] = {
+    float2(1, 0), float2(0.8660254, 0.5), float2(0.5, 0.8660254), float2(0, 1),
+    float2(-0.5, 0.8660254), float2(-0.8660254, 0.5), float2(-1, 0), float2(-0.8660254, -0.5),
+    float2(-0.5, -0.8660254), float2(0, -1), float2(0.5, -0.8660254), float2(0.8660254, -0.5)
+};
+
+float dilate1(float2 uv, float w, uint ch) {
+    float2 s = texel * w;
+    float e = 0;
+    [branch] if (w <= 3.5) {
+        [unroll] for (int q = 0; q < 8; q++) {
+            float2 m = tex0.SampleLevel(sLinClamp, uv + kDir8[q] * s, 0).rg;
+            e = max(e, ch ? m.y : m.x);
+        }
+        [branch] if (w > 2.0 && e < 0.999) {
+            float2 hs = s * 0.5;
+            [unroll] for (int q = 0; q < 4; q++) {
+                float2 m = tex0.SampleLevel(sLinClamp, uv + kDir4[q] * hs, 0).rg;
+                e = max(e, ch ? m.y : m.x);
+            }
+        }
+    } else {
+        [unroll] for (int q = 0; q < 12; q++) {
+            float2 m = tex0.SampleLevel(sLinClamp, uv + kDir12[q] * s, 0).rg;
+            e = max(e, ch ? m.y : m.x);
+        }
+        [branch] if (e < 0.999) {
+            float2 hs = s * 0.5;
+            [unroll] for (int q = 0; q < 6; q++) {
+                float2 m = tex0.SampleLevel(sLinClamp, uv + kDir12[q * 2 + 1] * hs, 0).rg;
+                e = max(e, ch ? m.y : m.x);
+            }
+        }
     }
-    return c / sum;
+    return e;
 }
 
-// Glow and outline around silhouettes, laid over the picture so they show on white walls too.
-float4 PsHalo(FsOut i) : SV_Target {
-    float2 g = 0;
-    if (rimGlow[0].a + rimGlow[1].a > 0) {
-        g = tex0.SampleLevel(sLinClamp, i.uv, 0).rg;
-        if (g.x + g.y < 0.002) discard;   // nobody near
-    }
-    float2 body = bloomTex.SampleLevel(sLinClamp, i.uv, 0).rg;
-    float inside = saturate(body.x + body.y);
-    float4 o = 0;
-    [unroll] for (int k = 0; k < 2; k++) {
-        float p = rimGlow[k].a, m = k ? g.y : g.x;
-        if (p > 0) {
-            float a = (1 - exp(-m * (1.2 + 2.6 * p) * p)) * (1 - 0.88 * inside);
-            float3 c = rimGlow[k].rgb;
-            o = o * (1 - a) + float4(c * a * (1.1 + 0.35 * p) + m * a * 0.25 * max(c.r, max(c.g, c.b)), a);
+float2 dilate2(float2 uv, float w) {
+    float2 s = texel * w;
+    float2 e = 0;
+    [branch] if (w <= 3.5) {
+        [unroll] for (int q = 0; q < 8; q++)
+            e = max(e, tex0.SampleLevel(sLinClamp, uv + kDir8[q] * s, 0).rg);
+        [branch] if (w > 2.0 && min(e.x, e.y) < 0.999) {
+            float2 hs = s * 0.5;
+            [unroll] for (int q = 0; q < 4; q++)
+                e = max(e, tex0.SampleLevel(sLinClamp, uv + kDir4[q] * hs, 0).rg);
+        }
+    } else {
+        [unroll] for (int q = 0; q < 12; q++)
+            e = max(e, tex0.SampleLevel(sLinClamp, uv + kDir12[q] * s, 0).rg);
+        [branch] if (min(e.x, e.y) < 0.999) {
+            float2 hs = s * 0.5;
+            [unroll] for (int q = 0; q < 6; q++)
+                e = max(e, tex0.SampleLevel(sLinClamp, uv + kDir12[q * 2 + 1] * hs, 0).rg);
         }
     }
-    [unroll] for (int j = 0; j < 2; j++) {
-        float w = rimLine[j].a, e = 0;
-        [branch] if (w > 0 && inside < 0.999) {
-            [unroll] for (int q = 0; q < 12; q++) {
-                float2 d = float2(cos(q * 0.5235988), sin(q * 0.5235988)) * texel * w;
-                float2 m = max(bloomTex.SampleLevel(sLinClamp, i.uv + d, 0).rg,
-                    bloomTex.SampleLevel(sLinClamp, i.uv + d * 0.5, 0).rg);
-                e = max(e, j ? m.y : m.x);
-            }
-            e *= 1 - inside;
+    return e;
+}
+
+float4 PsOutline(FsOut i) : SV_Target {
+#if BOTH
+    float2 body = tex0.Load(int3(i.pos.xy, 0)).rg;
+    float inside = saturate(body.x + body.y);
+    if (inside >= 0.999) discard;
+    float4 o = 0;
+    [branch] if (rimLine[0].a == rimLine[1].a) {
+        float2 e = dilate2(i.uv, rimLine[0].a) * (1 - inside);
+        if (e.x + e.y <= 0.001) discard;
+        o = float4(rimLine[0].rgb * e.x, e.x);
+        o = o * (1 - e.y) + float4(rimLine[1].rgb * e.y, e.y);
+    } else {
+        [unroll] for (int j = 0; j < 2; j++) {
+            float e = dilate1(i.uv, rimLine[j].a, j) * (1 - inside);
             o = o * (1 - e) + float4(rimLine[j].rgb * e, e);
         }
+        if (o.a <= 0.001) discard;
     }
+#else
+    float inside = tex0.Load(int3(i.pos.xy, 0)).r;
+    if (inside >= 0.999) discard;
+    float e = dilate1(i.uv, rimLine[0].a, 0) * (1 - inside);
+    if (e <= 0.001) discard;
+    float4 o = float4(rimLine[0].rgb * e, e);
+#endif
 #if DIRECT
-    o.rgb = lerp(dot(o.rgb, kLuma).xxx, o.rgb, saturation) * exposure * contrast;   // light on top of the picture
+    o.rgb = lerp(dot(o.rgb, kLuma).xxx, o.rgb, saturation) * exposure * contrast;
+#else
+    o.rgb *= kHdrScale;
 #endif
     return o;
 }

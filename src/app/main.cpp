@@ -76,7 +76,9 @@ struct App : MessageSink {
     i64 mouseMovedAt = 0;
     std::atomic<int> cmdWeapon{0}, cmdFov{100};
     std::atomic<bool> cmdTalk{false};
-    std::vector<float> frameMs;
+    float frameMs[240] = {};
+    int frameMsN = 0, frameMsPos = 0;
+    int lastCursor = -1;
     std::string autoShot;
     double autoQuit = 0;
     Cvar *maxfps, *sens, *mYaw, *mPitch, *mAccel, *zoomSens, *vol, *name, *rate, *cmdrate, *dup, *nudge, *viewAhead,
@@ -714,9 +716,9 @@ struct App : MessageSink {
         }
     }
 
-    InputSample sample(i64 at) {   // command thread, which also passes the time; it alone uses up short taps
+    InputSample sample(i64 at, const Vec3* knownAngles = nullptr) {   // command thread, which also passes the time; it alone uses up short taps
         InputSample s;
-        s.angles = input.angles();
+        s.angles = knownAngles ? *knownAngles : input.angles();
         s.weapon = u8(cmdWeapon.load());
         s.fov = u8(std::clamp(cmdFov.load(), 10, 130));
         auto h = [&](Action a) { return at ? input.take(a) : input.held(a); };
@@ -981,7 +983,6 @@ struct App : MessageSink {
             }
             game->weaponSelect = weapon;
             const auto tune = game->tune();
-            input.setView(delta.x, sens->f * tune.sens * zs, mYaw->f, mPitch->f, mAccel->f);
             cmdFov = int(F("cg_fov"));
             if (game->showScores || (overlay == MenuOv && pages.page == ::Menu::Match)
                 || (p && p->pm_type == PM_INTERMISSION))
@@ -993,13 +994,13 @@ struct App : MessageSink {
             n.jitter = st.jitter;
             n.interp = st.delay;
             n.lead = st.rewind;
-            // read the mouse last: this is the freshest aim possible
+            // read the mouse last: this is the freshest aim possible, in a single lock with view settings
             double t = live.serverTime(nowNs());
-            game->input.cmds = live.commandsAfter(game->doneCommand() - 100, &game->input.subMs);
+            live.commandsAfter(game->doneCommand() - 100, game->input.cmds, &game->input.subMs);
             game->input.predict = true;
-            game->input.rawAngles = input.angles();
+            game->input.rawAngles = input.updateView(delta.x, sens->f * tune.sens * zs, mYaw->f, mPitch->f, mAccel->f);
             {
-                InputSample s = sample(0);
+                InputSample s = sample(0, &game->input.rawAngles);
                 auto& c = game->input.live;
                 c.forwardmove = s.forward;
                 c.rightmove = s.right;
@@ -1178,7 +1179,7 @@ struct App : MessageSink {
             if (nowNs() - at > 1000000000LL) { at = nowNs(); path = r.presentPath(); }
             d.path = path;
             d.vsync = r.set.vsync;
-            for (float f : frameMs) d.frame += f / float(std::max(frameMs.size(), size_t(1)));
+            for (int i = 0; i < frameMsN; i++) d.frame += frameMs[i] / float(frameMsN);
             d.gpu = float(r.stats.gpuMs);
             d.draw = float(std::clamp(r.stats.delayMs, 0.0, 100.0));
             d.sound = float(audio.latencyMs());
@@ -1237,7 +1238,15 @@ struct App : MessageSink {
             ui.unclip();
         }
         if (overlay == ConsoleOv) console();
-        SetCursor(LoadCursor(nullptr, ui.editing && ui.cursorHand ? IDC_IBEAM : ui.cursorHand ? IDC_HAND : IDC_ARROW));
+        if (overlay != None) {
+            const int want = ui.editing && ui.cursorHand ? 2 : ui.cursorHand ? 1 : 0;
+            if (want != lastCursor) {
+                lastCursor = want;
+                SetCursor(LoadCursor(nullptr, want == 2 ? IDC_IBEAM : want == 1 ? IDC_HAND : IDC_ARROW));
+            }
+        } else {
+            lastCursor = -1;
+        }
         hand = ui.cursorHand;
         ui.end();
         click = dbl = false;
@@ -1626,9 +1635,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         i64 now = nowNs();
         double ms = std::min(double(now - last) / 1e6, 200.0);
         last = now;
-        a.frameMs.push_back(float(ms));
-        if (a.frameMs.size() > 240) a.frameMs.erase(a.frameMs.begin());
-        a.game->net.frames = a.frameMs;
+        a.frameMs[a.frameMsPos] = float(ms);
+        a.frameMsPos = (a.frameMsPos + 1) % 240;
+        if (a.frameMsN < 240) a.frameMsN++;
         a.frame(ms);
         a.autosave();
         if (a.r.lost) {

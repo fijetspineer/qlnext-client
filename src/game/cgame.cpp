@@ -196,8 +196,6 @@ void registerGameVars(Console& con) {
         {"cg_enemyOutlineColor", "0x000000ff", ""},
         {"cg_teamOutline", "0", ""},
         {"cg_teamOutlineColor", "0x000000ff", ""},
-        {"cg_teamGlow", "0", ""},
-        {"cg_teamGlowColor", "", "empty uses the body colour"},
         {"cg_enemyDetail", "0", "how much of the texture shows through the material, 0-1"},
         {"cg_teamDetail", "0", ""},
         {"cg_enemyGun", "0", "weapons in enemy hands: 0 as they are, 1 like the body, 2 black"},
@@ -210,9 +208,6 @@ void registerGameVars(Console& con) {
         {"cg_gibs", "1", ""},
         {"cg_hitTiming", "1",
             "1 plays hit sounds the moment your shot touches an enemy on screen, 0 waits for the server"},
-        {"cg_enemyGlow", "0", "halo around visible enemies, 0-2"},
-        {"cg_enemyGlowSize", "1", "0.3-3"},
-        {"cg_enemyGlowColor", "", "empty uses the body colour"},
         {"cg_showHitbox", "0", "true hitbox in demos, while spectating and on your own server"},
         {"cg_hitboxColor", "0xff3c3cff", ""},
         {"cg_gunBob", "1", "weapon sway"},
@@ -441,6 +436,7 @@ void ClientGame::setGamestate(const Gamestate& gs) {
     errTime_ = stepTime_ = duckAt_ = landAt_ = kickAt_ = zoomAt_ = crackleAt_[0] = crackleAt_[1] = lastFireSound_ = -1e9;
     stepAmount_ = liveStep_ = 0;
     mapName = lower(infoValue(gs_.cs[CS_SERVERINFO], "mapname"));
+    syncHudCs();
     if (mapName != old || !mapLoaded_) loadMap();
     parsePmove();
     for (int i = 0; i < 64; i++) parseClient(i);
@@ -526,6 +522,7 @@ void ClientGame::serverCommand(const std::string& cmd) {
         if (i < 0 || i >= kMaxConfigstrings) return;
         const std::string old = gs_.cs[size_t(i)];
         gs_.cs[size_t(i)] = a[2];
+        if (i == CS_SERVERINFO || i == CS_WARMUP || i == CS_LEVEL_START) syncHudCs();
         if (i == CS_WARMUP) {   // the countdown begins
             auto at = [](const std::string& w) {
                 const std::string t = infoValue(w, "time");
@@ -1714,12 +1711,9 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
             o[2] = float(k.b) / 255;
             o[3] = a;
         };
-        put(rim.glow, col(en ? "cg_enemyGlowColor" : "cg_teamGlowColor", col(en ? "cg_enemyUpperColor"
-            : "cg_teamUpperColor")), std::clamp(con_.find(en ? "cg_enemyGlow" : "cg_teamGlow")->f, 0.0f, 2.0f));
         put(rim.line, col(en ? "cg_enemyOutlineColor" : "cg_teamOutlineColor"),
             std::clamp(con_.find(en ? "cg_enemyOutline" : "cg_teamOutline")->f, 0.0f, 8.0f));
         legs.rim = en ? 1 : 2;
-        r_.set.haloSize = std::clamp(con_.find("cg_enemyGlowSize")->f, 0.2f, 4.0f);
     }
     legs.detail = std::clamp(con_.find(en ? "cg_enemyDetail" : "cg_teamDetail")->f, 0.0f, 1.0f);
     // servers can enlarge models to fill the hitbox

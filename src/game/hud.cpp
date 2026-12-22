@@ -42,7 +42,7 @@ void ClientGame::hudCrosshair(double t) {
     if (const std::string own = tune().crosshair; !own.empty()) crosshairFromCode(own, ch);
     drawCrosshairAt(r_, ch, reactionFromSettings(con_), st, float(r_.width()) / 2, float(r_.height()) / 2);
     if (con_.find("cg_streakCounter")->i && fights.streak >= 3 && t - streakAt_ >= 0 && t - streakAt_ < 500) {
-        const float k = std::min(float(fights.streak) / 18, 1.0f), sz = 20 + 16 * k;
+        const float k = std::min(float(fights.streak) / 18, 1.0f), sz = std::round((20 + 16 * k) * 0.5f) * 2.0f;
         const std::string n = std::to_string(fights.streak);
         u.text(Font::Number, sz, cx + 41.5f, cy - sz * 0.6f + 1.5f, n, {0, 0, 0, 210});
         u.text(Font::Number, sz, cx + 40, cy - sz * 0.6f, n, mix(kText, kAccent, k));
@@ -287,15 +287,19 @@ void ClientGame::hudFight(double t) {
 }
 
 // ---- clock and score ------------------------------------------------------------------------------------------
+void ClientGame::syncHudCs() {
+    hudGametype_ = atoi(infoValue(gs_.cs[CS_SERVERINFO], "g_gametype").c_str());
+    const std::string& wu = gs_.cs[CS_WARMUP];
+    const std::string wt = infoValue(wu, "time");
+    hudWarmup_ = wt.empty() ? atoi(wu.c_str()) : atoi(wt.c_str());
+    hudLevelStart_ = atoi(gs_.cs[CS_LEVEL_START].c_str());
+}
+
 void ClientGame::hudMatch(double t) {
     auto& u = u_;
     const auto& p = pred_;
     const float cx = u.W / 2, y = 0, h = 48, cw = 116, sw = 262;
-    const std::string& wu = gs_.cs[CS_WARMUP];
-    const int gt = atoi(infoValue(gs_.cs[CS_SERVERINFO], "g_gametype").c_str()),
-        start = atoi(gs_.cs[CS_LEVEL_START].c_str());
-    const std::string wt = infoValue(wu, "time");
-    const int warm = wt.empty() ? atoi(wu.c_str()) : atoi(wt.c_str());
+    const int gt = hudGametype_, start = hudLevelStart_, warm = hudWarmup_;
     // time left, when there is a limit; afterwards how long it has been over
     auto levelClock = [&](int played) {
         const int limit = match_.timelimit * 60000;
@@ -405,15 +409,14 @@ void ClientGame::hudItems(double t) {
         map_.trace(tr, view_.origin, p, {}, {}, CONTENTS_SOLID);
         if (tr.fraction < 1) continue;
         const float left = float(double(e.time) - t), k = std::clamp(left / float(e.time2), 0.0f, 1.0f),
-            sz = std::clamp(9000 / d, 13.0f, 34.0f);
+            sz = std::clamp(9000 / d, 13.0f, 34.0f), tsz = std::round(sz * 0.95f * 0.5f) * 2.0f;
         x /= u.s;
         y /= u.s;
         u.ring(x, y, sz, sz * 0.34f, 0, 1, {0, 0, 0, 130});
         u.ring(x, y, sz, sz * 0.22f, 0, 1 - k, kText);
-        u.text(Font::Number, sz * 0.95f, x + 1, y - sz * 0.56f + 1, strf("%.0f", std::ceil(double(left) / 1000)),
-            {0, 0, 0, 220}, 1);
-        u.text(Font::Number, sz * 0.95f, x, y - sz * 0.56f, strf("%.0f", std::ceil(double(left) / 1000)),
-            left < 5000 ? warn : kText, 1);
+        const std::string sec = strf("%.0f", std::ceil(double(left) / 1000));
+        u.text(Font::Number, tsz, x + 1, y - sz * 0.56f + 1, sec, {0, 0, 0, 220}, 1);
+        u.text(Font::Number, tsz, x, y - sz * 0.56f, sec, left < 5000 ? warn : kText, 1);
     }
 }
 
@@ -490,11 +493,11 @@ void ClientGame::hudMessages(double t) {
         w.z += 20 - 40 * k * k;
         float x, yy, d;
         if (project(w, x, yy, d)) {
-            const float sz = std::clamp(24 + float(q.value) * 0.12f, 24.0f, 46.0f)
-                * std::clamp(con_.find("cg_damagePlumSize")->f, 0.4f, 3.0f);
-            u.text(Font::Number, sz, x / u.s + 1.5f, yy / u.s + 1.5f, std::to_string(q.value),
-                fade({0, 0, 0, 220}, 1 - k * k), 1);
-            u.text(Font::Number, sz, x / u.s, yy / u.s, std::to_string(q.value), fade(q.c, 1 - k * k), 1);
+            const float sz = std::round(std::clamp(24 + float(q.value) * 0.12f, 24.0f, 46.0f)
+                * std::clamp(con_.find("cg_damagePlumSize")->f, 0.4f, 3.0f) * 0.5f) * 2.0f;
+            const std::string val = std::to_string(q.value);
+            u.text(Font::Number, sz, x / u.s + 1.5f, yy / u.s + 1.5f, val, fade({0, 0, 0, 220}, 1 - k * k), 1);
+            u.text(Font::Number, sz, x / u.s, yy / u.s, val, fade(q.c, 1 - k * k), 1);
         }
     }
 }
@@ -662,31 +665,45 @@ void ClientGame::hudPerf(double, double ms) {
     auto& u = u_;
     const float cx = u.W / 2;
     static double acc = 0, worst = 0, shown = 0, low = 0;
-    static int n = 0;
+    static int n = 0, clkH = 0, clkM = -1;
+    static std::string cachedLine;
+    static u64 cachedKey = ~0ull;
+    const bool drawClk = con_.find("cg_drawClock")->i != 0;
+    const bool drawFps = con_.find("cg_drawFPS")->i != 0;
+    const int lag = con_.find("cg_lagometer")->i;
     acc += ms;
     worst = std::max(worst, ms);
     n++;
-    if (acc >= 250) {
-        shown = n * 1000 / acc;
-        low = 1000 / worst;
-        acc = worst = 0;
-        n = 0;
+    if (acc >= 250 || (drawClk && clkM < 0)) {
+        if (acc >= 250) {
+            shown = n * 1000 / acc;
+            low = 1000 / worst;
+            acc = worst = 0;
+            n = 0;
+        }
+        if (drawClk) {
+            const time_t now = ::time(nullptr);
+            if (const tm* c = localtime(&now)) { clkH = c->tm_hour; clkM = c->tm_min; }
+        }
     }
-    std::string l;
-    if (con_.find("cg_drawClock")->i) {
-        const time_t now = ::time(nullptr);
-        if (const tm* c = localtime(&now)) l = strf("%02d:%02d   ", c->tm_hour, c->tm_min);
-    }
-    if (con_.find("cg_drawFPS")->i) l += strf("%.0f fps, lowest %.0f", shown, low);
-    const int lag = con_.find("cg_lagometer")->i;
     const bool trouble = net.live && (net.loss > 0.5f || net.ping > 120);
-    if (lag && net.live)
-        l += strf("%s%d ms%s", l.empty() || l.ends_with(" ") ? "" : "   ", net.ping,
-            net.loss > 0 ? strf("   %.1f%% lost", double(net.loss)).c_str() : "");
-    if (!l.empty()) {
-        const float w = u.width(Font::Number, 17, l) + 24;
+    const int iShown = int(shown + 0.5), iLow = int(low + 0.5), iLoss = int(net.loss * 10.0f + 0.5f);
+    const u64 key = u64(drawClk) | (u64(drawFps) << 1) | (u64(lag != 0) << 2) | (u64(net.live) << 3)
+        | (u64(clkH & 31) << 4) | (u64(clkM & 63) << 9) | (u64(iShown & 65535) << 15)
+        | (u64(iLow & 65535) << 31) | (u64(net.ping & 1023) << 47) | (u64(iLoss & 127) << 57);
+    if (key != cachedKey) {
+        cachedKey = key;
+        cachedLine.clear();
+        if (drawClk && clkM >= 0) cachedLine = strf("%02d:%02d   ", clkH, clkM);
+        if (drawFps) cachedLine += strf("%d fps, lowest %d", iShown, iLow);
+        if (lag && net.live)
+            cachedLine += strf("%s%d ms%s", cachedLine.empty() || cachedLine.ends_with(" ") ? "" : "   ", net.ping,
+                net.loss > 0 ? strf("   %.1f%% lost", double(net.loss)).c_str() : "");
+    }
+    if (!cachedLine.empty()) {
+        const float w = u.width(Font::Number, 17, cachedLine) + 24;
         u.box({u.W - w, u.H - 27, w, 27}, kPanel);
-        u.text(Font::Number, 17, u.W - 12, u.H - 23, l, trouble ? bad : dim, 2);
+        u.text(Font::Number, 17, u.W - 12, u.H - 23, cachedLine, trouble ? bad : dim, 2);
     }
     if (net.live && now_ - lagAt_ > 100) {
         lagAt_ = now_;

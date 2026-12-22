@@ -1,5 +1,14 @@
 cmake_minimum_required(VERSION 3.24)
-project(qlnext VERSION 0.16.3 LANGUAGES CXX RC)
+project(qlnext VERSION 0.17.0 LANGUAGES CXX RC)
+find_program(QLNEXT_GCC_AR gcc-ar)
+find_program(QLNEXT_GCC_RANLIB gcc-ranlib)
+if(QLNEXT_GCC_AR AND QLNEXT_GCC_RANLIB)
+  set(CMAKE_AR "${QLNEXT_GCC_AR}" CACHE FILEPATH "" FORCE)
+  set(CMAKE_RANLIB "${QLNEXT_GCC_RANLIB}" CACHE FILEPATH "" FORCE)
+  set(CMAKE_CXX_ARCHIVE_CREATE "\"${QLNEXT_GCC_AR}\" qc <TARGET> <LINK_FLAGS> <OBJECTS>")
+  set(CMAKE_CXX_ARCHIVE_APPEND "\"${QLNEXT_GCC_AR}\" q <TARGET> <LINK_FLAGS> <OBJECTS>")
+  set(CMAKE_CXX_ARCHIVE_FINISH "\"${QLNEXT_GCC_RANLIB}\" <TARGET>")
+endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS ON)
@@ -7,14 +16,16 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# AVX2/FMA are on every CPU this renderer targets. FMA contraction stays off so that player
-# movement rounds the same way as the server's; one fused multiply is enough to mispredict.
+# AVX2/FMA are on every CPU this renderer targets. FMA contraction stays off on movement and
+# collision so player physics rounds identically to the server; rendering and UI can use FMA.
 add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-cast-function-type -Wno-misleading-indentation
-                    -march=x86-64-v3 -ffp-contract=off -fno-math-errno)
+                    -march=x86-64-v3 -fno-math-errno)
 # GCC emits aligned 32-byte stack stores that the Win64 ABI does not guarantee (GCC bug 54412).
 add_compile_options(-Wa,-muse-unaligned-vector-move)
-set(CMAKE_CXX_FLAGS_RELEASE "-O2 -g1")
+set(CMAKE_CXX_FLAGS_RELEASE "-O3 -flto=auto -g1")
+set(CMAKE_EXE_LINKER_FLAGS_RELEASE "-O3 -flto=auto -march=x86-64-v3 -fno-math-errno -Wa,-muse-unaligned-vector-move")
 add_link_options(-static)
+set_source_files_properties(src/game/pmove.cpp src/map/bsp.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 # Debug information names source files relative to the project, not to the folder on this computer.
 add_compile_options(-ffile-prefix-map=${CMAKE_SOURCE_DIR}/= -ffile-prefix-map=${CMAKE_BINARY_DIR}=build)
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _WIN32_WINNT=0x0A00 WINVER=0x0A00 NTDDI_VERSION=0x0A000007)

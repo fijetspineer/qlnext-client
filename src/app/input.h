@@ -50,6 +50,16 @@ public:
         accel_ = accel;
     }
 
+    Vec3 updateView(float pitchDelta, float sens, float yaw, float pitch, float accel) {
+        std::lock_guard l(m_);
+        pitchDelta_ = pitchDelta;
+        sens_ = sens;
+        yaw_ = yaw;
+        pitch_ = pitch;
+        accel_ = accel;
+        return ang_;
+    }
+
     bool held(Action a) const { return held_[a] > 0; }
     // for commands: also true for a tap that is already over, such as a wheel notch
     bool take(Action a) { return tapped_[a].exchange(false) || held_[a] > 0; }

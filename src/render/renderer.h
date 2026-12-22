@@ -29,7 +29,7 @@ struct RefEntity {
     bool hasLightOrigin = false;
     // style: 0 textured, 1 flat, 2 bright, 3 metal, 4 matte, 5 comic, 6 rim
     float outline = 0;
-    int rim = 0;   // gets the glow and outline of 1 enemies, 2 teammates
+    int rim = 0;   // gets the outline of 1 enemies, 2 teammates
     int style = 0;
     float detail = 0;   // how much of the texture shows through a style
     float flash = 0;
@@ -81,17 +81,17 @@ struct RenderSettings {
         fullbright = 0.0f, renderScale = 1.0f;
     int maxFrameLatency = 1;
     struct Rim {
-        float glow[4] = {}, line[4] = {};   // colour, then strength or width in pixels at 1440 lines
-        bool on() const { return glow[3] > 0 || line[3] > 0; }
+        float line[4] = {};   // colour, then width in pixels at 1440 lines
+        bool on() const { return line[3] > 0; }
     } rim[2];
-    float haloSize = 1, shadowLift = 0;
+    float shadowLift = 0;
     Look look;
 };
 struct FrameStats {
     double delayMs = 0;   // from the moment input may be read to the finished picture, measured on the card
     bool passes = false;
     float pass[4] = {};   // set passes to time the card: scene, effects, final picture, interface
-    float part[7] = {};   // finer: depth, map, players and effects, silhouettes, glow and bloom, final picture, interface
+    float part[7] = {};   // finer: depth, map, players and effects, silhouettes, outlines and bloom, final picture, interface
     int draws = 0, triangles = 0, batches = 0;
     double cpuMs = 0, gpuMs = 0, presentMs = 0, gameMs = 0;
     std::string lastLoad;

@@ -51,15 +51,15 @@ static const std::set<std::string> kOnlyHere = {
     "cg_crosshairhitfade", "cg_crosshairhitpart", "cg_crosshairhitrgb", "cg_crosshairhitrgb2",
     "cg_crosshairkillrgb", "cg_crosshairopacity", "cg_crosshairrgb", "cg_crosshairtype", "cg_damagedirection",
     "cg_damageplumcolor", "cg_damageplummode", "cg_damageplumsize", "cg_deadbodies", "cg_drawclock", "cg_enemybeam",
-    "cg_enemybeamcolor", "cg_enemybeamwidth", "cg_enemydetail", "cg_enemyglow", "cg_enemyglowcolor",
-    "cg_enemyglowsize", "cg_enemygun", "cg_enemyhitflash", "cg_enemyoutline", "cg_enemyoutlinecolor",
+    "cg_enemybeamcolor", "cg_enemybeamwidth", "cg_enemydetail", "cg_enemygun", "cg_enemyhitflash", "cg_enemyoutline",
+    "cg_enemyoutlinecolor",
     "cg_enemystyle", "cg_explosionsize", "cg_gibs", "cg_gunbob", "cg_gunsize", "cg_hitboxcolor", "cg_hitmarker",
     "cg_hitmarkercolor", "cg_hitmarkersize", "cg_hitpitch", "cg_hitsound", "cg_hittiming", "cg_hittune",
     "cg_hitvolume", "cg_hudaccent", "cg_hudarmorcolor", "cg_hudchat", "cg_hudcolor", "cg_hudhealthcolor",
     "cg_hudkillfeed", "cg_hudopacity", "cg_hudrise", "cg_hudscale", "cg_hudtop", "cg_hudvitals", "cg_killsound",
     "cg_killtune", "cg_killvolume", "cg_lgpanel", "cg_lgrecap", "cg_predictweapons", "cg_projectilecolor",
-    "cg_railwidth", "cg_showhitbox", "cg_streakcounter", "cg_teamdetail", "cg_teamglow", "cg_teamglowcolor",
-    "cg_teamgun", "cg_teamoutline", "cg_teamoutlinecolor", "cg_teamstyle", "cg_weaponlight", "r_aspect", "r_bloom",
+    "cg_railwidth", "cg_showhitbox", "cg_streakcounter", "cg_teamdetail", "cg_teamgun", "cg_teamoutline",
+    "cg_teamoutlinecolor", "cg_teamstyle", "cg_weaponlight", "r_aspect", "r_bloom",
     "r_bloomstrength", "r_brightness", "r_bump", "r_ceilingcolor", "r_ceilingtint", "r_corners", "r_edgecolor",
     "r_edges", "r_edgewidth", "r_fade", "r_fadecolor", "r_fadedistance", "r_floorcolor", "r_floortint", "r_grid",
     "r_gridcolor", "r_gridsize", "r_gridstrength", "r_gridstyle", "r_gridwidth", "r_saturation", "r_shadowlift",
@@ -220,8 +220,12 @@ void upgradeConfig(ConfigFile& c, float shape) {
     if (auto z = v.find("cg_crosshairsize"); z != v.end() && c.version < 5)
         z->second = strf("%.0f", double(std::clamp(float(atof(z->second.c_str())) * shape * 2 / 3, 4.0f, 100.0f)));
     if (c.version < 6)   // came with older presets and configs; both are off now unless you want them
-        for (auto n : {"r_sharpen", "cg_enemyglow", "r_bloom"}) v[n] = "0";
-    for (auto n : {"cg_straferesponse"}) v.erase(n);
+        for (auto n : {"r_sharpen", "r_bloom"}) v[n] = "0";
+    for (auto n : {"cg_straferesponse", "cg_enemyglow", "cg_enemyglowcolor", "cg_enemyglowsize", "cg_teamglow",
+        "cg_teamglowcolor"}) {
+        v.erase(n);
+        c.data.own.erase(n);
+    }
     if (c.version < 8) {
         fix("cg_crosshaircolor", 26, 26, "25");   // white, which was in the wrong place
         fix("rate", 25000, 25000, "50000");
