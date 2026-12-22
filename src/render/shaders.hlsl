@@ -488,7 +488,7 @@ EdgeOut VsEdge(uint id : SV_VertexID) {   // six corners a line, as wide on the 
     bool end = k & 1;
     o.pos = end ? p1 : p0;
     o.pos.xy += (float2(-d.y, d.x) * sg * h + d * (end ? 0.5 : -0.5) * edgeParm.x) / v * o.pos.w;
-    o.pos.z *= 1.004;   // a touch nearer than the surfaces it lies on
+    o.pos.z *= 1.012;   // nearer than the surfaces it lies on, also where those are seen at a flat angle
     o.side = sg * h;
     o.wpos = end ? s.b : s.a;
     return o;

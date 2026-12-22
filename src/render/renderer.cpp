@@ -2398,13 +2398,12 @@ void Renderer::endFrame() {
         base.lift = std::clamp(set.shadowLift, 0.0f, 1.0f);
         bool ready = false;
         auto pass = [&](ID3D11RenderTargetView* rt, int w, int h, ID3D11PixelShader* ps, ID3D11ShaderResourceView* a,
-            ID3D11ShaderResourceView* b, const PostCb& p, bool parts = false) {
+            ID3D11ShaderResourceView* b, const PostCb& p, bool parts = false, ID3D11BlendState* mix = nullptr) {
             if (!ready) {
                 ready = true;
                 c->IASetInputLayout(nullptr);
                 c->RSSetState(g.raster[2][0].p);
                 c->OMSetDepthStencilState(g.depthOff.p, 0);
-                c->OMSetBlendState(nullptr, nullptr, ~0u);
                 c->PSSetSamplers(2, 1, &g.sLin.p);
                 c->PSSetConstantBuffers(0, 1, &g.postCb.p);
             }
@@ -2413,6 +2412,7 @@ void Renderer::endFrame() {
             c->OMSetRenderTargets(1, &rt, nullptr);
             const D3D11_VIEWPORT vp{0, 0, float(w), float(h), 0, 1};
             c->RSSetViewports(1, &vp);
+            c->OMSetBlendState(mix, nullptr, ~0u);   // every pass says for itself whether it covers or blends
             g.upload(g.postCb.p, &p, sizeof p);
             ID3D11ShaderResourceView* s[2] = {a, b};
             c->PSSetShaderResources(0, 2, s);
@@ -2451,15 +2451,13 @@ void Renderer::endFrame() {
             over.blended = true;
             over.src = Blend::One;
             over.dst = Blend::InvSrcAlpha;
-            c->OMSetBlendState(g.blend(over), nullptr, ~0u);
             PostCb q = base;
             for (int i = 0; i < 2; i++) {
                 memcpy(q.rim[0][i], set.rim[i].glow, 16);
                 memcpy(q.rim[1][i], set.rim[i].line, 16);
                 if (q.rim[1][i][3] > 0) q.rim[1][i][3] = std::max(q.rim[1][i][3] * float(g.rh) / 1440, 1.0f);
             }
-            pass(scene.rtv.p, g.rw, g.rh, g.psHalo[g.direct].p, glows ? g.halo[0].srv.p : nullptr, mask.srv.p, q, true);
-            c->OMSetBlendState(nullptr, nullptr, ~0u);
+            pass(scene.rtv.p, g.rw, g.rh, g.psHalo[g.direct].p, glows ? g.halo[0].srv.p : nullptr, mask.srv.p, q, true, g.blend(over));
         }
         if (bloom) {
             const int bw = std::max(g.rw / 4, 1), bh = std::max(g.rh / 4, 1);

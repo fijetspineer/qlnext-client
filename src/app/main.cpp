@@ -452,7 +452,8 @@ struct App : MessageSink {
         std::string why;
         if (!practice.start(ql, home, map, bots, skill, lg, why)) { tell(why); return; }
         const auto keep = recent;
-        connectTo(PracticeServer::kAddress);
+        connectTo(PracticeServer::kAddress, true);
+        if (mode != Live) practice.stop();
         recent = keep;
     }
 
@@ -464,8 +465,8 @@ struct App : MessageSink {
         live.command("userinfo \"" + u + "\"");
     }
 
-    void connectTo(std::string a) {
-        leave("");
+    void connectTo(std::string a, bool ownServer = false) {
+        if (!ownServer) leave("");   // leaving also ends the practice server, which has only just started
         std::string why;
         const bool local = a.starts_with("127.") || a.starts_with("localhost");
         if (!steam.init(why) && !local) {
