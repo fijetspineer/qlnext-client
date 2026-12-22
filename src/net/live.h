@@ -31,7 +31,9 @@ public:
     std::function<void()> onPureChecksums;
     int commandRate = 250, packetRate = 125, packetDup = 1;
     float extraDelay = 0, viewAhead = -1;
-    std::string recordDir;   // set to record every match as a .dm_91
+    std::string recordDir;   // every match goes there as a .dm_91.tmp
+    bool recordAll = false;   // and stays; otherwise only after keepDemo
+    bool keepDemo() { std::lock_guard l(m_); keep_ = demo_ != nullptr; return keep_; }   // from joining on, not only from now
 
     LiveClient();
     ~LiveClient();
@@ -77,6 +79,9 @@ private:
     void transmit(Bytes data);
     void sendRaw(const Bytes& b);
     void fail(std::string why);
+    std::string refused_;   // what the server said instead of letting us in
+    double flood_ = 0;
+    i64 floodAt_ = 0;
     void sendPure();
     void addReliable(const std::string& s);
     void clockSample(i64 at, int serverTime);
@@ -125,6 +130,7 @@ private:
     void* wakeEv_ = nullptr;
     void viewSample(const Snapshot& s);
     FILE* demo_ = nullptr;
+    bool keep_ = false;
     std::string demoPath_;
     void demoWrite(int seq, const u8* d, int n, bool gamestate);
     void demoClose();

@@ -147,8 +147,8 @@ void Menu::statsPage(Rect q) {
         ui.unclip();
         hints({{"", "Damage each way: dealt and taken in an average fight"}});
     } else {
-        const float c[5] = {q.x + lw * 0.46f, q.x + lw * 0.62f, q.x + lw * 0.73f, q.x + lw * 0.87f, q.x + lw - 20};
-        head(c[0], "Accuracy", true);
+        const float c[5] = {q.x + lw * 0.48f, q.x + lw * 0.63f, q.x + lw * 0.73f, q.x + lw * 0.87f, q.x + lw - 20};
+        head(c[0], "Accuracy, you / them", true);
         head(c[1], "Dealt / taken", true);
         head(c[2], "Streak", true);
         head(c[3], "Aim", true);
@@ -167,7 +167,8 @@ void Menu::statsPage(Rect q) {
             if (on || ui.hot(b)) ui.box(b, on ? hi : panel);
             const Color c1 = on ? ink : hi, c2 = on ? ink : dim;
             ui.textFit(Font::Strong, 18, q.x + 12, ry + 7, lw * 0.30f, on ? stripColors(x.opponent) : x.opponent, c1);
-            ui.text(Font::Number, 18, c[0], ry + 7, strf("%.0f%%", double(x.accuracy())), c1, 2);
+            ui.text(Font::Number, 18, c[0], ry + 7, x.theirShots > 0 ? strf("%.0f / %.0f%%", double(x.accuracy()), double(x.theirAccuracy()))
+                : strf("%.0f%%", double(x.accuracy())), c1, 2);
             ui.text(Font::Number, 18, c[1], ry + 7, strf("%d / %d", x.dealt, x.taken), c2, 2);
             ui.text(Font::Number, 18, c[2], ry + 7, std::to_string(x.streak), c2, 2);
             ui.text(Font::Body, 18, c[3], ry + 7, !x.aimed ? "" : std::fabs(x.behind) < 0.5f ? "on it"
@@ -184,7 +185,7 @@ void Menu::statsPage(Rect q) {
     const float x = q.x + q.w - pw;
     shotMap(ui, {x, q.y, pw, 330}, r.shots);
     y = q.y + 346;
-    ui.text(Font::Title, 22, x, y, "Your last fight, shot by shot", hi);
+    ui.text(Font::Title, 22, x, y, "Aim, last fight", hi);
     y += 34;
     if (r.ok)
         for (auto& s : aimAdvice(r.behind, r.high, r.react)) y = ui.paragraph(Font::Body, 18, x, y, pw, s, dim) + 6;
@@ -195,12 +196,19 @@ void Menu::statsPage(Rect q) {
     const LgFight* sel = byOpponent_ ? nullptr : &f[N - 1 - size_t(std::clamp(fightSel_, 0, int(N) - 1))];
     const float by = q.y + q.h - 92;
     if (sel) {
+        const auto lines = dodgeAdvice(*sel);
+        y = std::max(y + 14, q.y + 520);
+        if (y < by - 130) {
+            ui.text(Font::Title, 22, x, y, "Dodging, selected fight", hi);
+            y += 34;
+            if (lines.empty()) ui.paragraph(Font::Body, 18, x, y, pw, "Too few changes of direction to say anything.", mute);
+            for (auto& s : lines) if (y < by - 60) y = ui.paragraph(Font::Body, 18, x, y, pw, s, dim) + 6;
+        }
         const std::string demo = sel->demo.empty() ? "" : sh.home + "/demos/" + sel->demo;
         std::error_code ec;
         const bool can = !demo.empty() && stdfs::exists(demo, ec);
         if (!can)
-            ui.text(Font::Body, 16, x, by - 26, sel->demo.empty() ? "Not recorded. Switch recording on under Demos."
-                : "Its recording was deleted.", mute);
+            ui.text(Font::Body, 16, x, by - 26, sel->demo.empty() ? "Not recorded." : "Not saved. A key for Save Match Demo keeps a match afterwards.", mute);
         if (ui.button({x, by, pw, 50}, "Watch this fight", Ui::Primary, can) || (can && ui.key == "ENTER")) {
             sh.watch(demo, sel->at);
             return;

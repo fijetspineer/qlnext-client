@@ -17,7 +17,12 @@ static std::string clockText(int s) {
 static constexpr Color kRed{246, 88, 78, 255}, kBlue{96, 150, 255, 255};
 static Color kPanel{17, 18, 19, 214};   // its strength is a setting
 static Color kText = theme::hi, kAccent = theme::accent;   // both can be chosen
-static Color healthColor(int hp) { return hp > 60 ? kText : hp > 30 ? warn : bad; }
+
+// From c over yellow to red, by how much damage you can still take. Armour counts.
+static Color healthColor(int hp, int ar, Color c) {
+    const float left = float(survives(hp, ar));
+    return left > 45 ? mix(warn, c, (left - 60) / 10) : mix(bad, warn, (left - 25) / 10);
+}
 
 bool ClientGame::project(Vec3 p, float& x, float& y, float& depth) const {
     Vec3 d = p - view_.origin;
@@ -51,76 +56,117 @@ void ClientGame::hudCrosshair(double t) {
 }
 
 // ---- health, armour, weapon -------------------------------------------------------------------------------
+// A strip from the middle outwards, cut into pieces of 25. 200 always fills it, so a length always means the same
+// amount; only when a server gives more than that does the scale grow.
+struct Strip {
+    const Vital& v;
+    Color low, high;   // up to 100, and above
+    Color lost, won;   // during the last second
+    int useful;   // beyond this it is drawn dark: armour you will not live to use
+    template <class Draw> void pieces(float gap, Draw draw) const {   // draw(from, to, top colour, bottom colour), 0-1
+        const float now = float(v.now), most = std::max(200.0f, std::ceil(std::max(now, v.then) / 25) * 25),
+            steady = std::min(now, v.then), used = float(useful);
+        for (float from = 0; from < most; from += 25) {
+            const float to = from + 25, end = to / most - (to >= most ? 0 : to == 100 ? gap * 2.4f : gap);
+            auto part = [&](float x, float y, Color top, Color bottom) {
+                x = std::max(x, from) / most;
+                y = std::min(std::min(y, to) / most, end);
+                if (y > x) draw(x, y, top, bottom);
+            };
+            const Color c = from >= 100 ? high : low, faint = a(kText, from >= 100 ? 16 : 30), unused = a(c, 90);
+            part(from, to, faint, faint);
+            part(0, std::min(steady, used), mix(c, {255, 255, 255, c.a}, 0.08f), mix(c, {0, 0, 0, c.a}, 0.08f));
+            part(used, steady, unused, unused);
+            part(v.then, now, won, won);
+            part(now, v.then, lost, lost);
+        }
+    }
+};
+
 void ClientGame::hudVitals(double t) {
     auto& u = u_;
     const auto& p = pred_;
     const int hp = p.stats[STAT_HEALTH], ar = std::max(p.stats[STAT_ARMOR], 0);
-    if (hp <= 0) { ghostHp_ = ghostAr_ = 0; return; }
-    const float cx = u.W / 2, w = 344, h = 62, y = u.H - 30 - h - rise_,
-        flash = t >= hurtAt_ ? float(std::exp(-(t - hurtAt_) / 170)) : 0;
-    const bool hold = t >= hurtAt_ && t - hurtAt_ < 240;
-    auto follow = [&](float& g, int v) {
-        if (g < float(v) || g > float(v) + 300)
-            g = float(v);
-        else if (!hold)
-            g += (float(v) - g) * (1 - std::exp(-u.dt / 110));
-    };
-    follow(ghostHp_, hp);
-    follow(ghostAr_, ar);
-    Color hc = healthColor(hp);
-    if (hp <= 30 && std::fmod(t, 500.0) < 250) hc = kText;
+    if (hp <= 0) { health_.reset(); armor_.reset(); return; }
+    if (vitalsOf_ != p.clientNum) { vitalsOf_ = p.clientNum; health_.reset(); armor_.reset(); }
+    // Above 100 both lose a point a second. A hit never takes just one of each.
+    const int lostHp = health_.now - hp, lostAr = armor_.now - ar;
+    health_.step(hp, t, lostHp == 1 && lostAr <= 1 && hp >= 100);
+    armor_.step(ar, t, lostAr == 1 && lostHp <= 1 && ar >= 100);
+    armorSeen_ |= ar > 0;
+    // Lightning servers have no armour. Health gets the whole width there.
+    const bool alone = lgHud_ && !armorSeen_;
+    const float cx = u.W / 2, w = 344, h = 62, y = u.H - 30 - h - rise_, hurt = std::min(health_.hit + armor_.hit, 1.0f);
+    const Color own = col("cg_hudHealthColor", clear), plate = col("cg_hudArmorColor", clear);
+    const Color white{255, 255, 255, 255}, base = own.a ? own : kText;
+    const int left = survives(hp, ar);
+    Color hc = healthColor(hp, ar, base);
+    if (left <= 30) hc = mix(hc, white, 0.2f - 0.2f * float(std::cos(t * 0.0126)));   // a slow pulse, twice a second
+    const Strip life{health_, hc, own.a ? mix(own, white, 0.45f) : blue, mix(bad, white, std::clamp((35 - float(left)) / 10, 0.0f, 1.0f) * 0.7f),
+        own.a ? mix(own, white, 0.7f) : good, hp};
+    const Color ac = plate.a ? plate : good;
+    const Strip armour{armor_, ac, mix(ac, white, 0.4f), bad, mix(ac, white, 0.7f), usefulArmor(hp, ar)};
+    const Color number = mix(hc, bad, health_.hit * 0.8f), plates = ar ? ac : mute;
+    const std::string hn = std::to_string(hp), an = std::to_string(ar);
     const int look = con_.find("cg_hudVitals")->i;
-    if (look == 2) {   // rings: health on the left, armour on the right, close enough to read without looking down
-        auto arc = [&](bool left, int v, float ghost, Color c) {
-            const float cy = u.H / 2, r0 = 86, from = left ? 0.64f : 0.14f, sp = 0.22f;
-            auto seg = [&](float k0, float k1, float wd, Color q) {
-                k0 = std::clamp(k0, 0.0f, 1.0f);
-                k1 = std::clamp(k1, 0.0f, 1.0f);
-                if (k1 > k0) {
-                    if (left)
-                        u.ring(cx, cy, r0, wd, from + sp * k0, from + sp * k1, q);
-                    else
-                        u.ring(cx, cy, r0, wd, from + sp * (1 - k1), from + sp * (1 - k0), q);
-                }
-            };
-            seg(0, 1, 11, {0, 0, 0, 120});
-            seg(0, ghost / 100, 6, bad);
-            seg(0, float(v) / 100, 6, c);
-            if (v > 100) seg(0, float(v - 100) / 100, 6, blue);
-            const float tx = cx + (left ? -78.0f : 78.0f), ty = cy + 68;
-            u.text(Font::Number, 24, tx + 1.5f, ty + 1.5f, std::to_string(v), {0, 0, 0, 220}, left ? 2 : 0);
-            u.text(Font::Number, 24, tx, ty, std::to_string(v), v ? c : mute, left ? 2 : 0);
+    if (look == 2) {   // around the crosshair, close enough to read without looking down
+        const float cy = u.H / 2;
+        // piece by piece, from `at` on, in turns: one side forwards, the other backwards
+        auto arc = [&](const Strip& s, float r0, float at, float sweep) {
+            const float lo = std::min(at, at + sweep), hi = std::max(at, at + sweep);
+            u.ring(cx, cy, r0, 12, lo - 0.004f, hi + 0.004f, {0, 0, 0, 120});
+            s.pieces(1.6f / (r0 * 6.28f * std::fabs(sweep)), [&](float x, float y, Color c, Color) {
+                u.ring(cx, cy, r0, 7, at + std::min(sweep * x, sweep * y), at + std::max(sweep * x, sweep * y), c);
+            });
         };
-        arc(true, hp, ghostHp_, hc);
-        arc(false, ar, ghostAr_, good);
-    } else if (look == 1)
-        for (int i = 0; i < 2; i++) {
-            const std::string n = std::to_string(i ? ar : hp);
-            const Color c = i ? (ar ? good : mute) : mix(hc, bad, flash);
-            const float x = cx + (i ? 26.0f : -26.0f);
-            u.text(Font::Number, 64, x + 2, y + 2, n, {0, 0, 0, 220}, i ? 0 : 2);
-            u.text(Font::Number, 64, x, y, n, c, i ? 0 : 2);
+        auto value = [&](float x, float vy, const std::string& n, Color c, int align) {
+            u.text(Font::Number, 26, x + 1.5f, vy + 1.5f, n, {0, 0, 0, 220}, align);
+            u.text(Font::Number, 26, x, vy, n, c, align);
+        };
+        if (alone) {   // below the crosshair, where nobody strafes through it
+            arc(life, 112, 0.5f, 0.115f);
+            arc(life, 112, 0.5f, -0.115f);
+            value(cx, cy + 121, hn, number, 1);
+        } else {
+            arc(life, 88, 0.63f, 0.24f);
+            arc(armour, 88, 0.37f, -0.24f);
+            value(cx - 74, cy + 68, hn, number, 2);
+            value(cx + 74, cy + 68, an, plates, 0);
         }
-    // Mirrored around the centre: both bars shrink towards the middle, so their length reads out of the corner of the
-    // eye.
-    auto gauge = [&](bool left, int v, float ghost, Color c) {
-        const Rect q{left ? cx - 1 - w : cx + 1, y, w, h};
-        u.box(q, mix(kPanel, a(bad, 235), flash * 0.5f));
-        const float bw = 216, in = left ? q.x + q.w - 112 : q.x + 112, by = y + 17, bh = 28;
-        auto bar = [&](float from, float to, Color k) {
-            from = std::clamp(from, 0.0f, 1.0f);
-            to = std::clamp(to, 0.0f, 1.0f);
-            if (to > from) u.box({left ? in - bw * to : in + bw * from, by, bw * (to - from), bh}, k);
+    } else if (look == 1) {
+        auto value = [&](float x, const std::string& n, Color c, int align) {
+            u.text(Font::Number, 64, x + 2, y + 2, n, {0, 0, 0, 220}, align);
+            u.text(Font::Number, 64, x, y, n, c, align);
         };
-        bar(0, 1, a(kText, 24));
-        bar(0, ghost / 100, bad);
-        bar(0, float(v) / 100, c);
-        if (v > 100) bar(0, float(v - 100) / 100, blue);
-        if (ghost > 100 && ghost > float(v)) bar(std::max(float(v) - 100, 0.0f) / 100, (ghost - 100) / 100, bad);
-        u.text(Font::Number, 52, left ? q.x + q.w - 14 : q.x + 14, y, std::to_string(v), left ? c : v ? kText : mute,
-            left ? 2 : 0);
-    };
-    if (look <= 0) { gauge(true, hp, ghostHp_, hc); gauge(false, ar, ghostAr_, good); }
+        if (alone)
+            value(cx, hn, number, 1);
+        else {
+            value(cx - 26, hn, number, 2);
+            value(cx + 26, an, plates, 0);
+        }
+    } else if (look <= 0) {
+        // Both sides shrink towards the middle, so the length reads out of the corner of the eye.
+        auto side = [&](bool l, const Strip& s, float in, float bw) {
+            const float by = y + 13, bh = 36;
+            s.pieces(2.5f / bw, [&](float a, float b, Color top, Color low) {
+                u.grad({l ? cx - in - bw * b : cx + in + bw * a, by, bw * (b - a), bh}, top, low, false);
+            });
+        };
+        const Color back = mix(kPanel, a(bad, std::max(int(kPanel.a), 150)), hurt * 0.55f);
+        if (alone) {
+            u.box({cx - 1 - w, y, w * 2 + 2, h}, back);
+            side(true, life, 66, w - 80);
+            side(false, life, 66, w - 80);
+            u.text(Font::Number, 54, cx, y + 2, hn, number, 1);
+        } else {
+            u.box({cx - 1 - w, y, w, h}, back);
+            u.box({cx + 1, y, w, h}, mix(kPanel, back, armor_.hit > 0 ? 1.0f : 0.0f));
+            side(true, life, 112, w - 128);
+            side(false, armour, 112, w - 128);
+            u.text(Font::Number, 52, cx - 15, y + 3, hn, number, 2);
+            u.text(Font::Number, 52, cx + 15, y + 3, an, plates, 0);
+        }
+    }
 
     const int wp = p.weapon, ammo = wp > 0 && wp < 16 ? p.ammo[wp] : 0;
     int n = 0;
@@ -217,6 +263,7 @@ void ClientGame::hudFight(double t) {
         name = r_.ellipsize(Font::Title, 24 * u.s, l.opponent, 320 * u.s);
     std::vector<std::pair<std::string, std::string>> cell = {
         {strf("%.0f%%", double(l.accuracy())), "accuracy"},
+        {l.theirShots > 0 ? strf("%.0f%%", double(l.theirAccuracy())) : "-", "theirs"},
         {std::to_string(l.dealt), "dealt"},
         {std::to_string(l.taken), "taken"},
         {std::to_string(l.streak), "in a row"}
@@ -249,10 +296,16 @@ void ClientGame::hudMatch(double t) {
         start = atoi(gs_.cs[CS_LEVEL_START].c_str());
     const std::string wt = infoValue(wu, "time");
     const int warm = wt.empty() ? atoi(wu.c_str()) : atoi(wt.c_str());
+    // time left, when there is a limit; afterwards how long it has been over
+    auto levelClock = [&](int played) {
+        const int limit = match_.timelimit * 60000;
+        if (!limit || !con_.find("cg_levelTimerDirection")->i) return played;
+        return played < limit ? limit - played + 999 : played - limit;
+    };
     u.box({cx - cw / 2, y, cw, h}, kPanel);
     u.text(Font::Number, warm ? 24 : 34, cx, y + (warm ? 10 : 4),
-        warm < 0 ? "Warmup" : warm > int(t) ? strf("In %d", (warm - int(t)) / 1000 + 1)
-        : clockText((int(t) - start) / 1000), warm ? warn : kText, 1);
+        warm < 0 ? "Warmup" : warm > int(t) ? "Starting"
+        : clockText(levelClock(matchClock(t) - start) / 1000), warm ? warn : kText, 1);
     auto side = [&](bool left, const std::string& nm, const std::string& score, Color c, bool strong,
         const std::string& note = "") {
         const Rect q{left ? cx - cw / 2 - 2 - sw : cx + cw / 2 + 2, y, sw, h};
@@ -331,7 +384,7 @@ void ClientGame::hudTeam(double) {
         else {
             if (e.weapon > 0 && e.weapon < WP_COUNT)
                 u.image({x + 146, y + 3, 20, 20}, weaponIcons_[e.weapon], {255, 255, 255, 255});
-            u.text(Font::Number, 19, x + 214, y + 3, std::to_string(e.health), healthColor(e.health), 2);
+            u.text(Font::Number, 19, x + 214, y + 3, std::to_string(e.health), healthColor(e.health, e.armor, kText), 2);
             u.text(Font::Number, 19, x + w - 12, y + 3, std::to_string(std::max(e.armor, 0)), e.armor > 0 ? good : mute,
                 2);
         }
@@ -455,7 +508,7 @@ void ClientGame::hudNames(double t) {
     // only what is actually in line of sight
     for (auto& e : cur_->entities)
         if (e.eType == ET_PLAYER && !(e.eFlags & i32(EF_DEAD)) && e.number != pred_.clientNum) {
-            if (e.powerups & (1 << 7)) continue;
+            if (e.powerups & (1 << 7) ) continue;
             Trace k;
             k.endpos = {};
             const Vec3 o = ents_[size_t(e.number)].origin;
@@ -586,6 +639,24 @@ void ClientGame::hudScores(double) {
     }
 }
 
+void ClientGame::hudAccuracy(double t) {
+    if (!showAcc || t - accAt_ > 4000 || accAt_ > t + 50) return;
+    auto& u = u_;
+    const float x = u.W - 210;
+    float y = u.H * 0.3f;
+    for (int w = 1; w < WP_COUNT; w++) {
+        if (acc_[w] <= 0) continue;
+        u.box({x, y, 210, 38}, kPanel);
+        u.image({x + 12, y + 5, 28, 28}, weaponIcons_[w], {255, 255, 255, 255});
+        u.text(Font::Number, 26, u.W - 16, y + 3, strf("%d%%", acc_[w]), w == WP_LIGHTNING ? kAccent : kText, 2);
+        y += 40;
+    }
+    if (y == u.H * 0.3f) {
+        u.box({x, y, 210, 38}, kPanel);
+        u.text(Font::Strong, 18, x + 14, y + 9, "No hits yet", dim);
+    }
+}
+
 // ---- performance, speed, keys --------------------------------------------------------------------------------------
 void ClientGame::hudPerf(double, double ms) {
     auto& u = u_;
@@ -617,14 +688,18 @@ void ClientGame::hudPerf(double, double ms) {
         u.box({u.W - w, u.H - 27, w, 27}, kPanel);
         u.text(Font::Number, 17, u.W - 12, u.H - 23, l, trouble ? bad : dim, 2);
     }
-    if (lag > 1 && !net.frames.empty()) {
+    if (net.live && now_ - lagAt_ > 100) {
+        lagAt_ = now_;
+        lag_.push_back({net.ping, net.loss});
+        if (lag_.size() > 118) lag_.pop_front();
+    }
+    if (now_ < lagAt_) lagAt_ = now_;
+    if (lag > 1 && net.live) {   // the last twelve seconds: ping, red where something got lost
         const float gw = 236, gh = 40, x = u.W - gw, y = u.H - 27 - gh;
         u.box({x, y, gw, gh}, kPanel);
-        const size_t c = net.frames.size(), st = std::max(c / 118, size_t(1));
-        for (size_t i = 0; i < c; i += st) {
-            const float f = net.frames[i], v = std::max(std::min(f / 8.0f, 1.0f) * (gh - 6), 1.0f);
-            u.box({x + gw * float(i) / float(c), y + gh - v, std::max(gw * float(st) / float(c) - 0.4f, 1.0f), v},
-                f > 6 ? bad : f > 3 ? warn : dim);
+        for (size_t i = 0; i < lag_.size(); i++) {
+            const float v = std::clamp(float(lag_[i].ping) / 150, 0.03f, 1.0f) * (gh - 6);
+            u.box({x + gw - float(lag_.size() - i) * 2, y + gh - v, 1.6f, v}, lag_[i].loss > 0 ? bad : lag_[i].ping > 100 ? warn : dim);
         }
     }
     if (const int m = con_.find("cg_speedometer")->i; m && pred_.stats[STAT_HEALTH] > 0) {
@@ -641,7 +716,7 @@ void ClientGame::hudPerf(double, double ms) {
                     cx - 100 + float(i), y + 88 - std::min(speeds_[i] / 1000, 1.0f) * 50, 2, kAccent);
         }
     }
-    if (con_.find("cg_drawInputCmds")->i && pred_.stats[STAT_HEALTH] > 0) {
+    if (const int keys = con_.find("cg_drawInputCmds")->i; (keys == 1 || (keys && pred_.pm_flags & PMF_FOLLOW)) && pred_.stats[STAT_HEALTH] > 0) {
         // same position settings as the original: a 640x480 grid
         const float k = std::clamp(con_.find("cg_drawInputCmdsSize")->f, 8.0f, 64.0f) * 1.4f, g = k + 2,
             x0 = cx + (con_.find("cg_drawInputCmdsX")->f - 320) * 2.25f - g * 1.5f,
@@ -662,6 +737,7 @@ void ClientGame::hudPerf(double, double ms) {
 }
 
 void ClientGame::hud(double t, double ms) {
+    matchFrame(t);
     if (!con_.find("cg_drawStatus")->i) return;
     u_.begin(float(ms), hudScale_);
     kPanel.a = u8(std::clamp(con_.find("cg_hudOpacity")->f, 0.0f, 1.0f) * 255);
@@ -688,6 +764,8 @@ void ClientGame::hud(double t, double ms) {
         if (con_.find("cg_hudTop")->i) hudMatch(t);
         hudTeam(t);
         if (playing) hudFight(t);
+        hudNotices(t);
+        hudAccuracy(t);
     }
     hudMessages(t);
     hudPerf(t, ms);
@@ -703,13 +781,29 @@ void ClientGame::hudPreview(Rect px) {
     const auto obits = obits_;
     const double hurt = hurtAt_, dir = hurtDirAt_;
     const bool lg = lgHud_, live = net.live;
-    const float ghosts[2] = {ghostHp_, ghostAr_};
+    const Vital vitals[2] = {health_, armor_};
+    const int of = vitalsOf_;
+    const bool seen = armorSeen_;
     const Client me = clients_[0];
     const double t = now_;
     pred_ = {};
     pred_.pm_type = PM_NORMAL;
-    pred_.stats[STAT_HEALTH] = 87;
-    pred_.stats[STAT_ARMOR] = 45;
+    // a short fight over and over: a beam, two pickups, a rocket
+    const int mode = con_.find("ui_hud")->i;
+    const double at = std::fmod(t, 8000.0);
+    const bool plates = mode == 2 || (mode == 0 && std::fmod(t, 16000.0) >= 8000);
+    int hits = 0;
+    for (int i = 0; i < 44 && 1200 + i * 50 < at; i++) hits += i % 5 != 2 && i % 7 != 3;
+    int hp = plates ? 125 - hits * 2 : 200 - hits * 6, ar = plates ? std::max(150 - hits * 4, 0) : 0;
+    if (at > 4400) hp += 25;
+    if (at > 5000) hp += 50;
+    if (at > 6200) { hp -= plates ? 90 : 80; ar = std::max(ar - 40, 0); }
+    pred_.stats[STAT_HEALTH] = std::max(hp, 18);
+    pred_.stats[STAT_ARMOR] = ar;
+    health_ = pvHealth_;
+    armor_ = pvArmor_;
+    vitalsOf_ = pred_.clientNum;
+    armorSeen_ = plates;
     pred_.stats[STAT_WEAPONS] = 1 << WP_GAUNTLET | 1 << WP_MACHINEGUN | 1 << WP_LIGHTNING | 1 << WP_ROCKET | 1
         << WP_RAILGUN;
     pred_.weapon = WP_LIGHTNING;
@@ -782,7 +876,11 @@ void ClientGame::hudPreview(Rect px) {
     hurtDirAt_ = dir;
     lgHud_ = lg;
     net.live = live;
-    ghostHp_ = ghosts[0];
-    ghostAr_ = ghosts[1];
+    pvHealth_ = health_;
+    pvArmor_ = armor_;
+    health_ = vitals[0];
+    armor_ = vitals[1];
+    vitalsOf_ = of;
+    armorSeen_ = seen;
     clients_[0] = me;
 }

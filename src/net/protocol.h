@@ -7,7 +7,7 @@ constexpr int kProtocol = 91;
 constexpr int kMaxGentities = 1024, kEntNone = 1023, kEntWorld = 1022;
 constexpr int kMaxClients = 64, kMaxConfigstrings = 1024;
 constexpr int kMaxMsgLen = 49152;   // demos contain gamestates far above the UDP MTU
-constexpr int kPacketBackup = 32, kCmdBackup = 64, kMaxReliable = 64;
+constexpr int kPacketBackup = 32, kCmdBackup = 256, kMaxReliable = 64;
 constexpr int kMaxPacketUsercmds = 32;
 
 enum SvcOp { svc_bad, svc_nop, svc_gamestate, svc_configstring, svc_baseline, svc_serverCommand, svc_download,
@@ -65,7 +65,7 @@ enum Buttons { BUTTON_ATTACK = 1, BUTTON_TALK = 2, BUTTON_USE_HOLDABLE = 4, BUTT
 enum StatIndex { STAT_HEALTH, STAT_HOLDABLE_ITEM, STAT_RUNE, STAT_WEAPONS, STAT_ARMOR, STAT_BSKILL, STAT_CLIENTS_READY,
     STAT_MAX_HEALTH };
 enum PersIndex { PERS_SCORE, PERS_HITS, PERS_RANK, PERS_TEAM, PERS_SPAWN_COUNT, PERS_PLAYEREVENTS, PERS_ATTACKER,
-    PERS_ATTACKEE_ARMOR, PERS_KILLED };
+    PERS_ATTACKEE_ARMOR };
 
 struct Snapshot {
     bool valid = false;

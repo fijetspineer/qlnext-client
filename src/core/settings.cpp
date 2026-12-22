@@ -34,19 +34,77 @@ int settingPart(const std::string& n0) {
     if (among(n, {"com_maxfps", "rate", "r_fullscreen", "r_vsync", "r_swapinterval", "r_mode", "r_msaa",
         "r_renderscale"}) || n.starts_with("cl_"))
         return PART_SYSTEM;
-    if (n.starts_with("s_") || among(n, {"cg_hitbeep", "cg_killbeep", "cg_hitsound", "cg_hitvolume", "cg_hitpitch",
-        "cg_hittune", "cg_killsound", "cg_killvolume", "cg_killtune"}))
+    if (n.starts_with("s_") || n.starts_with("cg_announcer") || among(n, {"cg_hitbeep", "cg_killbeep", "cg_hitsound", "cg_hitvolume", "cg_hitpitch",
+        "cg_hittune", "cg_killsound", "cg_killvolume", "cg_killtune", "cg_buzzersound", "cg_isolate",
+        "cg_lowammowarningsound", "cg_lowammowarningpercentile", "cg_chatbeep", "cg_teamchatbeep"}))
         return PART_SOUND;
     if (n.starts_with("r_") || among(n, {"ui_look", "ui_preset", "ui_presetparts"})) return PART_VIDEO;
     if (n.starts_with("cg_") || n.starts_with("w_") || n == "ui_hud") return PART_GAME;
     return 0;
 }
 
+// Settings the original does not have. Old configs contain some of these names from other mods, with another meaning.
+static const std::set<std::string> kOnlyHere = {
+    "cg_isolate", "cg_beam", "cg_beamcolor", "cg_beamhit", "cg_beamhitcolor", "cg_beamopacity", "cg_beamstart", "cg_beamwidth",
+    "cg_brightitems", "cg_chcircle", "cg_chdot", "cg_chdotrgb", "cg_chgap", "cg_chlength", "cg_choutline",
+    "cg_choutlinergb", "cg_chrotate", "cg_chsquare", "cg_chsquareopen", "cg_chthickness", "cg_chtop",
+    "cg_crosshairhitfade", "cg_crosshairhitpart", "cg_crosshairhitrgb", "cg_crosshairhitrgb2",
+    "cg_crosshairkillrgb", "cg_crosshairopacity", "cg_crosshairrgb", "cg_crosshairtype", "cg_damagedirection",
+    "cg_damageplumcolor", "cg_damageplummode", "cg_damageplumsize", "cg_deadbodies", "cg_drawclock", "cg_enemybeam",
+    "cg_enemybeamcolor", "cg_enemybeamwidth", "cg_enemydetail", "cg_enemyglow", "cg_enemyglowcolor",
+    "cg_enemyglowsize", "cg_enemygun", "cg_enemyhitflash", "cg_enemyoutline", "cg_enemyoutlinecolor",
+    "cg_enemystyle", "cg_explosionsize", "cg_gibs", "cg_gunbob", "cg_gunsize", "cg_hitboxcolor", "cg_hitmarker",
+    "cg_hitmarkercolor", "cg_hitmarkersize", "cg_hitpitch", "cg_hitsound", "cg_hittiming", "cg_hittune",
+    "cg_hitvolume", "cg_hudaccent", "cg_hudarmorcolor", "cg_hudchat", "cg_hudcolor", "cg_hudhealthcolor",
+    "cg_hudkillfeed", "cg_hudopacity", "cg_hudrise", "cg_hudscale", "cg_hudtop", "cg_hudvitals", "cg_killsound",
+    "cg_killtune", "cg_killvolume", "cg_lgpanel", "cg_lgrecap", "cg_predictweapons", "cg_projectilecolor",
+    "cg_railwidth", "cg_showhitbox", "cg_streakcounter", "cg_teamdetail", "cg_teamglow", "cg_teamglowcolor",
+    "cg_teamgun", "cg_teamoutline", "cg_teamoutlinecolor", "cg_teamstyle", "cg_weaponlight", "r_aspect", "r_bloom",
+    "r_bloomstrength", "r_brightness", "r_bump", "r_ceilingcolor", "r_ceilingtint", "r_corners", "r_edgecolor",
+    "r_edges", "r_edgewidth", "r_fade", "r_fadecolor", "r_fadedistance", "r_floorcolor", "r_floortint", "r_grid",
+    "r_gridcolor", "r_gridsize", "r_gridstrength", "r_gridstyle", "r_gridwidth", "r_saturation", "r_shadowlift",
+    "r_sharpen", "r_sky", "r_skycolor", "r_specular", "r_texturequality", "r_wallcolor", "r_walltint",
+    "r_worldbrightness", "r_worldsaturation", "s_beamhum", "s_enemyweapons", "s_headphones", "s_items", "s_other",
+    "s_steps", "s_voices", "s_weapons", "ui_dpi", "ui_hud", "ui_look", "ui_preset", "ui_presetparts"
+};
+bool onlyHere(const std::string& n) { return kOnlyHere.count(lower(n)) || lower(n).starts_with("w_"); }
+
 bool fromQuakeLive(const std::string& n0) {
     const std::string n = lower(n0);
     const int part = settingPart(n);
-    return part && !(part & (PART_SYSTEM | PART_STATE)) && !among(n, {"r_gamma", "r_contrast", "cg_playerlean",
-        "cg_speedometer", "cg_projectilenudge", "cg_autoprojectilenudge", "ui_preset", "ui_presetparts"});
+    return part && !(part & (PART_SYSTEM | PART_STATE)) && !onlyHere(n) && !among(n, {"r_gamma", "r_contrast", "cg_playerlean",
+        "cg_speedometer", "cg_projectilenudge", "cg_autoprojectilenudge"});
+}
+
+const char* wheelColor(int i) {
+    static const char* c[] = {"ffffff", "ff0000", "ff4600", "ff8000", "ffbb00", "ffff00", "bbff00", "80ff00", "46ff00", "00ff00",
+        "00ff46", "00ff80", "00ffbb", "00ffff", "00bbff", "0080ff", "0046ff", "0000ff", "4600ff", "8000ff", "bb00ff", "ff00ff",
+        "ff00bb", "ff0080", "ff0046", "ffffff", "808080"};
+    return c[i < 1 || i > 26 ? 0 : i];
+}
+
+bool translateConfig(ConfigFile& c) {
+    auto& v = c.data.vars;
+    if (c.version || std::any_of(v.begin(), v.end(), [](auto& x) { return x.first.starts_with("r_") && onlyHere(x.first); }))
+        return false;   // written for this client
+    auto num = [&](const char* n, int none) { auto i = v.find(n); return i == v.end() ? none : atoi(i->second.c_str()); };
+    std::erase_if(v, [](auto& x) { return onlyHere(x.first); });
+    v.erase("cg_crosshairpulse");   // there it means item pickups
+    if (const int s = num("cg_crosshairhitstyle", -1); s >= 0) {
+        static const char* to[] = {"0", "2", "1", "0", "2", "1", "0", "2", "1"};
+        v["cg_crosshairhitstyle"] = to[std::min(s, 8)];
+        v["cg_crosshairpulse"] = s >= 3 ? "0.5" : "0";
+    }
+    if (auto b = v.find("cg_crosshairbrightness"); b != v.end() && atof(b->second.c_str()) < 0.995) {
+        const u32 k = u32(strtoul(wheelColor(num("cg_crosshaircolor", 25)), nullptr, 16));
+        const float f = std::clamp(float(atof(b->second.c_str())), 0.0f, 1.0f);
+        v["cg_crosshairrgb"] = strf("0x%02x%02x%02xff", int(float(k >> 16 & 255) * f), int(float(k >> 8 & 255) * f), int(float(k & 255) * f));
+    }
+    if (num("cg_railstyle", 0) > 0) v["cg_railstyle"] = "0";
+    if (const int b = num("cg_weaponbar", 0); b > 0) v["cg_weaponbar"] = b == 1 ? "2" : b == 2 ? "3" : "1";
+    if (num("cg_drawgun", 0) > 1) { v["cg_drawgun"] = "1"; v["cg_gunbob"] = "0"; }
+    if (auto k = v.find("s_killbeepvolume"); k != v.end()) v["cg_killvolume"] = strf("%.2f", std::clamp(atof(k->second.c_str()), 0.0, 3.0));
+    return true;
 }
 
 // ---- reading and writing -----------------------------------------------------------------------------------------
@@ -164,6 +222,18 @@ void upgradeConfig(ConfigFile& c, float shape) {
     if (c.version < 6)   // came with older presets and configs; both are off now unless you want them
         for (auto n : {"r_sharpen", "cg_enemyglow", "r_bloom"}) v[n] = "0";
     for (auto n : {"cg_straferesponse"}) v.erase(n);
+    if (c.version < 8) {
+        fix("cg_crosshaircolor", 26, 26, "25");   // white, which was in the wrong place
+        fix("rate", 25000, 25000, "50000");
+        if (const int d = atoi(c.get("cg_drawgun").c_str()); d > 1) { v["cg_drawgun"] = "1"; v["cg_gunbob"] = "0"; }
+        // came along from old Quake Live configs, where these mean nothing
+        for (auto* x : {&v, &c.data.own})
+            std::erase_if(*x, [](auto& q) {
+                return ((q.first == "cg_gunsize" || q.first == "cg_railwidth" || q.first == "cg_hudcolor") && q.second == "0")
+                    || (q.first == "cg_crosshairrgb" && !q.second.empty() && q.second.size() < 6);
+            });
+        if (c.data.vars.count("cg_railstyle")) fix("cg_railstyle", 2, 9, "0");
+    }
     c.version = kConfigVersion;
     v["cfg_version"] = std::to_string(kConfigVersion);
 }

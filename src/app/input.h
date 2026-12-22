@@ -10,7 +10,7 @@
 
 enum Action : u8 {
     ACT_NONE, ACT_FORWARD, ACT_BACK, ACT_LEFT, ACT_RIGHT, ACT_UP, ACT_DOWN, ACT_WALK, ACT_ATTACK, ACT_ZOOM, ACT_USE,
-    ACT_GESTURE, ACT_SCORES, ACT_CHAT, ACT_TURNLEFT, ACT_TURNRIGHT, ACT_LOOKUP, ACT_LOOKDOWN, ACT_COUNT
+    ACT_GESTURE, ACT_SCORES, ACT_CHAT, ACT_TURNLEFT, ACT_TURNRIGHT, ACT_LOOKUP, ACT_LOOKDOWN, ACT_ACC, ACT_COUNT
 };
 
 class Input {
@@ -28,7 +28,11 @@ public:
     // off while a menu, the console or another window has focus
     void capture(bool on) {
         captured_ = on;
-        if (!on) {
+        if (on) {   // whatever is still pressed goes on, except mouse buttons: that was a click in the menu
+            std::lock_guard l(m_);
+            for (auto& [k, d] : down_)
+                if (auto a = act_.find(k); d.really() && a != act_.end() && !k.starts_with("MOUSE")) for (Action x : a->second) held_[x] = 1;
+        } else {
             for (auto& a : held_) a = 0;
             for (auto& a : tapped_) a = false;
         }
@@ -59,7 +63,7 @@ public:
 
     int reportRate() const { return rate_; }
     i64 lastMotion() const { return lastMove_; }
-    static std::string keyName(int vk, bool ext);
+    static std::string keyName(int vk, bool ext, int scan = 0);   // letters and signs by their place, like the original
 private:
     void run();
     void key(const std::string& name, bool down, int vk);
@@ -74,8 +78,14 @@ private:
     Vec3 ang_;
     float pitchDelta_ = 0, sens_ = 1, yaw_ = 0.022f, pitch_ = 0.022f, accel_ = 0;
     std::vector<KeyEvent> ev_;
-    std::map<std::string, Action> act_;
-    std::map<std::string, bool> down_;
+    std::map<std::string, std::vector<Action>> act_;   // a key can hold several: "+attack; +zoom"
+    struct Pressed {
+        bool on = false;
+        int vk = 0;
+        // a release can get lost, to an overlay or the lock screen; then the key must not stay pressed for ever
+        bool really() const { return on && (!vk || GetAsyncKeyState(vk) & 0x8000); }
+    };
+    std::map<std::string, Pressed> down_;
     Console* con_ = nullptr;
     HWND game_ = nullptr;
 };

@@ -2585,9 +2585,11 @@ void Renderer::endFrame() {
     g.sent++;
     g.sentAt = nowNs();
     g.cpuEst += (nsToMs(g.sentAt - g.beganAt) - g.cpuEst) * 0.08;
-    if (g.swap)
-        g.swap->Present(set.vsync ? 1 : 0, !set.vsync && g.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
-    else
+    if (g.swap) {
+        if (const HRESULT p = g.swap->Present(set.vsync ? 1 : 0, !set.vsync && g.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+            p == DXGI_ERROR_DEVICE_REMOVED || p == DXGI_ERROR_DEVICE_RESET)
+            lost = true;
+    } else
         c->Flush();
 }
 

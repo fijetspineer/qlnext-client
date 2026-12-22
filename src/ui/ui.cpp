@@ -110,8 +110,9 @@ bool Ui::slider(Rect q, float& v, float lo, float top, float step, int i, const 
             editing = &typing_;
             typingId_ = i;
         }
-    } else if (typing && pressed) { editing = nullptr; typingId_ = 0; }
-    if (typing && key == "ENTER") {
+    }
+    if (typing && (key == "ENTER" || (pressed && !hot(val)))) {   // clicking elsewhere keeps the number, too
+        for (char& c : typing_) if (c == ',') c = '.';
         if (!typing_.empty()) { v = std::clamp(float(atof(typing_.c_str())), lo, top); ch = true; }
         editing = nullptr;
         typingId_ = 0;

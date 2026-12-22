@@ -7,9 +7,13 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 - jumps, shots and weapon switches show up right away instead of after your ping
 - runs at thousands of fps, and fps doesn't change how you move
 - own sensitivity, fov, zoom and crosshair for every weapon
-- saves your LG fights: accuracy, damage, who won, where your shots went
+- saves your LG fights: accuracy of both sides, damage, who won, how you aimed and dodged
+- keeps a match as a demo afterwards, even if you weren't recording
+- during a fight you can hear only your opponent
 - white, dark or plain walls, enemy colours, custom crosshairs and hit sounds
 - 25 ready-made looks without beams, and one click back to your own
+- a health bar that shows what you won and lost over the last second
+- announcer, votes, countdowns and medals like in Quake Live, with your own settings for them
 - outlines on players and map corners, maps that fade into the distance, every player model
 - takes over your Quake Live config and binds
 

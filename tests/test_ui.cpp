@@ -49,6 +49,46 @@ static void testConfigs(const std::string& dir, Console& con) {
     check(!loadConfig(dir + "/missing.cfg", con, c), "a missing file is refused");
 }
 
+static void testVitals() {
+    Vital v;
+    double t = 1000;
+    auto run = [&](int value, double ms) { for (double e = t + ms; t < e; t += 4) v.step(value, t); };
+    run(200, 100);
+    check(v.then == 200 && v.hit == 0, "a new life starts without red or green");
+    run(194, 50);
+    const float small = v.hit;
+    for (int i = 1; i < 10; i++) run(194 - i * 6, 50);
+    check(v.now == 140 && v.then == 200, "what a beam took is red");
+    run(140, 2000);
+    check(v.then == 140 && v.hit == 0, "for a second");
+    run(60, 4);
+    check(v.hit > small * 3, "a rocket shows more than one beam hit");
+    run(60, 2000);
+    run(110, 100);
+    check(v.then == 60, "a pickup shows what it gave");
+    run(110, 2000);
+    v.step(109, t, true);
+    check(v.then == 109 && v.hit == 0, "health above 100 wearing off is not a hit");
+    run(100, 50);
+    run(130, 50);
+    check(v.then == 109 && v.now == 130, "with both, only the difference counts");
+    {   // the view stays put over hundreds of lives, wherever the server's angle has wandered to
+        float own = 0, worst = 0;
+        int delta = 0;
+        for (int life = 0; life < 600; life++) {
+            delta = i16(-angleToShort(own));
+            for (int k = 0; k < 40; k++) {
+                const float was = std::remainder(own + shortToAngle(delta), 360.0f);
+                own = limitPitch(own - 0.3f, shortToAngle(delta));
+                worst = std::max(worst, std::fabs(std::remainder(own + shortToAngle(delta), 360.0f) - was));
+            }
+        }
+        check(worst < 0.4f, "the view never jumps, however often you die");
+        check(std::fabs(std::remainder(limitPitch(200, 0), 360.0f) + 87.88f) < 0.01f && std::fabs(limitPitch(95, 0) - 87.88f) < 0.01f, "and stops at the top and bottom");
+    }
+    check(survives(50, 200) == 150 && survives(100, 50) == 150 && usefulArmor(10, 100) == 20, "armour counts as far as it helps");
+}
+
 // The settings file while the program runs: every change ends up in it, whatever else happens to the file.
 static void testStore(const std::string& dir) {
     const std::string p = dir + "/store.cfg";
@@ -416,6 +456,7 @@ int main(int argc, char** argv) {
     ClientGame game(r, au, con, fs, lib);
     testConfigs(dir, con);
     testStore(dir);
+    testVitals();
     testFights(dir);
 
     // Sample data that looks like the real thing.
@@ -603,6 +644,18 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    if (part.starts_with("hud")) {   // health and armour at four moments of the sample fight; hud0 to hud3
+        const int k = atoi(part.c_str() + 3);
+        con.set("ui_hud", k & 1 ? "2" : "1");
+        con.set("cg_hudVitals", k & 2 ? "2" : "0");
+        menu.open(Menu::Settings);
+        menu.tab = Menu::Hud;
+        for (double at : {1700.0, 2900.0, 5300.0, 7000.0}) {
+            do frame(); while (std::fmod(nsToMs(nowNs()) - at + 16000, 8000.0) > 30);
+            check(r.capture(out + strf("%d_%.0f.png", k, at)), "picture");
+        }
+        return fails ? 1 : 0;
+    }
     if (part == "presets") {   // every preset on its page
         menu.open(Menu::Settings);
         menu.tab = Menu::Presets;
@@ -668,6 +721,10 @@ int main(int argc, char** argv) {
             menu.tab = i;
             shot(std::string("set_") + tn[i]);
         }
+        click(110, 92 + 65);
+        ui.mouse = {-50, -50};
+        shot("set_modified");
+        click(110, 92 + 65);
         {   // presets take over a look and give the old one back
             menu.open(Menu::Settings);
             menu.tab = Menu::Presets;

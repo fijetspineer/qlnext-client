@@ -5,7 +5,7 @@
 
 // Every sound belongs to a group with its own volume.
 enum SoundGroup { SND_OTHER, SND_WEAPONS, SND_ENEMY_WEAPONS, SND_STEPS, SND_VOICES, SND_ITEMS, SND_AMBIENT,
-    SND_FEEDBACK, SND_GROUPS };
+    SND_FEEDBACK, SND_ANNOUNCER, SND_GROUPS };
 struct Pcm {
     int channels = 0, rate = 0;
     bool exact = false;
@@ -27,7 +27,10 @@ public:
     void shutdown();   // silent: loads sounds but opens no device
     int load(const std::string& name);   // -1 when missing; decoded once, resampled to the device rate
     void preload(const std::vector<std::string>& names);
-    // positional; a new sound replaces the same entity+channel
+    void preloadLater(const std::vector<std::string>& names);   // by another thread, for during a match
+    void playLater(const std::string& name, float volume, int group);   // at the listener, as soon as it is loaded
+    void move(int entity, Vec3 pos);   // what an entity is already playing goes with it
+    // positional; sounds of one entity overlap
     void play(int sound, Vec3 pos, int entity, int channel, float volume = 1, int group = SND_OTHER);
     int loadExtra(const std::string& key, const Pcm& p);   // a sound that is not part of the game
     // heard at the listener, never attenuated
@@ -36,7 +39,7 @@ public:
     void loop(int sound, Vec3 pos, int entity, float volume = 1, int group = SND_OTHER);
     void frame(Vec3 listener, const Axis& axis, int self);   // commits listener and loops
     void stopAll();
-    float volume = 0.5f, groups[SND_GROUPS] = {1, 1, 1, 1, 1, 1, 1, 1};
+    float volume = 0.5f, groups[SND_GROUPS] = {1, 1, 1, 1, 1, 1, 1, 1, 1};
     bool headphones = false;   // place sounds around the head instead of between two speakers
     void startOffline(int rate);   // no device; render() then gives the sound, for tests
     void render(float* stereo, int frames);

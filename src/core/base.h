@@ -93,6 +93,12 @@ inline Vec3 lerpAngles(Vec3 a, Vec3 b, float t) {
     return {lerpAngle(a.x, b.x, t), lerpAngle(a.y, b.y, t), lerpAngle(a.z, b.z, t)};
 }
 
+// Keeps the view within what the server allows, a little inside, so it never has to correct it. `own` is our angle, the
+// server adds `delta`. Both wander further with every respawn and wrap around, so only their sum says where you look.
+inline float limitPitch(float own, float delta) {
+    const float look = std::remainder(own + delta, 360.0f);
+    return own + std::clamp(look, -87.88f, 87.88f) - look;
+}
 inline int angleToShort(float a) { return int(a * 65536.0f / 360.0f) & 65535; }
 constexpr float shortToAngle(int s) { return float(s) * (360.0f / 65536.0f); }
 

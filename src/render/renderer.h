@@ -150,6 +150,7 @@ public:
     void unclip();
     bool imageReady(int material) const;   // false while its texture is still loading
     void endFrame();   // resolve, 2D, present
+    bool lost = false;   // the graphics driver was restarted: only a new start helps
     bool capture(const std::string& png);
 private:
     struct Impl;

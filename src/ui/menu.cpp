@@ -27,7 +27,7 @@ void Menu::open(Page p) {
 }
 
 bool Menu::escape() {
-    if (ask_.go) { ask_ = {}; return true; }
+    if (ask_.go) { ask_ = {}; ui.editing = nullptr; return true; }
     if (ui.editing) { ui.editing = nullptr; return true; }
     if (!colorVar_.empty()) { colorVar_.clear(); return true; }
     if (practice_) { practice_ = false; return true; }
@@ -92,6 +92,12 @@ void Menu::topBar() {
     ui.box({0, 0, ui.W, 64}, a(bg, 255));
     ui.rule(0, 64, ui.W);
     ui.text(Font::Display, 34, kLeft, 12, "qlnext", hi);
+    if (ui.key == "TAB" && !ui.editing && !ask_.go && capture_.empty()) {
+        int to = (page + 1) % PageCount;
+        if (to == Match && !sh.isLive) to++;
+        ui.key.clear();
+        open(Page(to));
+    }
     float x = 190;
     static const char* names[PageCount] = {"Play", "Match", "Stats", "Demos", "Settings"};
     for (int i = 0; i < PageCount; i++) {
@@ -148,10 +154,12 @@ void Menu::question() {
     ui.box(d, panel);
     const float x = std::max(ui.W / 2 - 340, kLeft);
     ui.text(Font::Title, 30, x, d.y + 28, ask_.title, hi);
-    ui.text(Font::Body, 19, x, d.y + 70, ask_.text, dim);
+    if (ask_.field) ui.field({x, d.y + 68, 356, 38}, *ask_.field, ask_.title);
+    else ui.text(Font::Body, 19, x, d.y + 70, ask_.text, dim);
     const bool yes = ui.button({x, d.y + 116, 200, 44}, ask_.yes, Ui::Primary) || ui.key == "ENTER",
         no = ui.button({x + 216, d.y + 116, 140, 44}, "Cancel");
     ui.key.clear();
+    if (no || yes) ui.editing = nullptr;
     if (no)
         ask_ = {};
     else if (yes) {
@@ -260,6 +268,7 @@ void Menu::playPage(Rect q) {
         }
         return x->address < y->address;
     });
+    if (enter && !search_.empty() && !v.empty()) { sh.connect(v[0]->address); return; }
     const float cp = q.x + 12, cn = q.x + 76, cm = q.x + lw - 330, cl = q.x + lw - 20;
     float y = q.y + 54;
     auto head = [&](int id, float x, const char* l, int align) {
@@ -396,8 +405,16 @@ void Menu::serverDetails(Rect q, const ServerInfo* s) {
         if (ui.button({q.x, bottom + 8, q.w, 50}, waits ? "Stop waiting" : "Join when a slot is free",
             waits ? Ui::Secondary : Ui::Primary))
             sh.waitFor(waits ? "" : s->address);
-    } else if (ui.button({q.x, bottom + 8, q.w, 50}, s->password ? "Join with password" : "Join server", Ui::Primary))
-        sh.connect(s->address);
+    } else if (ui.button({q.x, bottom + 8, q.w, 50}, s->password ? "Join with password" : "Join server", Ui::Primary)) {
+        if (s->password) {
+            password_.clear();
+            const std::string to = s->address;
+            ask_ = {"Password", "", "Join", [this, to] { sh.con->set("password", password_); sh.connect(to); }, &password_};
+            ui.editing = &password_;
+            ui.pressed = false;
+        } else
+            sh.connect(s->address);
+    }
     float x = q.x;
     const float ly = bottom + 74;
     if (ui.link(x, ly, favs_.count(s->address) ? "Remove favourite" : "Add to favourites")) favourite(s->address);

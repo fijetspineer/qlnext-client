@@ -669,7 +669,9 @@ void Pmove::weapon() {
 }
 
 int Pmove::stepSound() const {
-    return ground.surfaceFlags & SURF_NOSTEPS ? 0 : ground.surfaceFlags & SURF_METALSTEPS ? EV_STEP_METAL : EV_STEP;
+    const auto f = ground.surfaceFlags;
+    return f & SURF_NOSTEPS ? 0 : f & SURF_METALSTEPS ? EV_STEP_METAL : f & SURF_SNOWSTEPS ? EV_STEP_SNOW
+        : f & SURF_WOODSTEPS ? EV_STEP_WOOD : EV_STEP;
 }
 
 void Pmove::footsteps() {

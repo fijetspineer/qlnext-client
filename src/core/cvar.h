@@ -46,7 +46,10 @@ public:
     std::string helpFor(const std::string& name) const;
     void bind(const std::string& key, const std::string& cmd) { binds[upper(key)] = cmd; revision++; }
     void unbindCommand(const std::string& cmd) {
-        std::erase_if(binds, [&](auto& b) { return iequals(b.second, cmd); });
+        std::erase_if(binds, [&](auto& b) {   // "weapon 6; ..." belongs to weapon 6, like on the Keys page
+            const std::string first = b.second.substr(0, b.second.find(';'));
+            return iequals(first.substr(0, first.find_last_not_of(' ') + 1), cmd);
+        });
         revision++;
     }
     void setBinds(std::map<std::string, std::string> b) { binds = std::move(b); revision++; }
@@ -64,7 +67,7 @@ public:
 
     static std::string upper(std::string s) {
         for (char& c : s) if (c >= 'a' && c <= 'z') c -= 32;
-        return s;
+        return s == "SEMICOLON" ? ";" : s;
     }
 
     static Args split(const std::string& line);

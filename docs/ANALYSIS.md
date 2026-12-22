@@ -149,3 +149,11 @@ Both settings live on the server and are not sent to clients, so a server that c
 * Joined and played on an unmodified local retail server with `sv_pure 1`.
 * `a51` servers identify as `Q3 1.32e`: a Quake 3 engine speaking protocol 91. They round velocity every step,
   which is detected and matched; positions there differ by about a third of a unit.
+
+## Read from the original's cgame for 0.14
+
+* **Announcer and match messages** (`announcer.cpp`): `CG_CheckLocalSounds` 0x100435b0, countdown 0x1000eb30, events 0x10019eb0. Lines wait 1.5 s for each other.
+* **Zoom sensitivity**, 0x1004d88a: at 0 the factor is `fovY / 75` with the 4:3 height, above 0 `value * fovY / fovY(cg_fov)` with the height of the real screen.
+* **Colours**, 0x10075fe0: 26 of them, 25 is white and 26 grey.
+* **Sound**, 0x4d9ef0 in the exe: gain `1 - distance * 0.0008`, left and right `0.5 * (1 -+ dot)`. Voices of one player overlap and move with them.
+* **Keys** are named by their place on the keyboard, not by the letter on them.

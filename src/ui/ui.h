@@ -159,6 +159,7 @@ public:
     bool slider(Rect q, float& v, float lo, float hi, float step, int i, const char* fmt);
     bool field(Rect q, std::string& v, std::string_view hint);   // true when Enter is pressed
     float scroll(Rect view, float content, int i);   // smooth offset to subtract from y; draws the bar
+    void scrollTo(int i, float y) { scrollTo_[i] = y; }
     void reveal(int i, float top, float bottom, float viewH);   // scrolls a row into view
     bool colorPicker(Rect q, u32& rgba, int i);
     void tooltip(std::string t) { tip = std::move(t); }

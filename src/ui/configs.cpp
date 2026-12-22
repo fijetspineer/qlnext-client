@@ -71,9 +71,23 @@ std::vector<ConfigFile> findConfigs(const std::string& ql, const std::string& ho
 std::string importConfig(ConfigFile c, int parts, Console& con) {
     int n = 0;
     const bool ours = c.version > 0;
-    auto wanted = [&](const std::string& k) { return (settingPart(k) & parts) && (ours || fromQuakeLive(k)); };
+    const std::set<std::string> theirs = ours ? std::set<std::string>{} : [&] {   // what the translation adds is wanted too
+        std::set<std::string> before, added;
+        for (auto& [k, v] : c.data.vars) if (!onlyHere(k)) before.insert(k);
+        const bool foreign = translateConfig(c);
+        for (auto& [k, v] : c.data.vars) if (!before.count(k) || !foreign) added.insert(k);
+        // a look of its own: what only this client has goes back to normal first
+        if (foreign && c.data.vars.size() > 60)
+            for (auto& [k, name] : con.names())
+                if (onlyHere(k) && (settingPart(k) & parts & (PART_VIDEO | PART_GAME)) && (k.starts_with("r_") || k.starts_with("cg_enemy")
+                    || k.starts_with("cg_team") || k.starts_with("cg_beam") || k.starts_with("cg_ch") || k.starts_with("cg_crosshair")
+                    || k.starts_with("cg_gun")))
+                    con.set(k, con.find(k)->def);
+        return added;
+    }();
+    auto wanted = [&](const std::string& k) { return (settingPart(k) & parts) && (ours || fromQuakeLive(k) || theirs.count(k)); };
     if (ours) {
-        if (c.version < kConfigVersion)   // these left out what was at its default
+        if (c.version < 7)   // these left out what was at its default
             for (auto& [k, name] : con.names()) if (wanted(k)) c.data.vars.try_emplace(k, con.find(k)->def);
         upgradeConfig(c, float(GetSystemMetrics(SM_CYSCREEN)) / float(std::max(GetSystemMetrics(SM_CXSCREEN), 1)));
     }
@@ -85,8 +99,6 @@ std::string importConfig(ConfigFile c, int parts, Console& con) {
         n++;
     }
     if (!ours && parts & PART_VIDEO) {
-        if (auto v = c.get("r_enablebloom"); !v.empty())
-            con.set("r_bloom", c.get("r_enablepostprocess", "1") == "0" ? "0" : v);
         if (c.get("r_fastsky") == "1") {
             con.set("r_sky", "1");
             if (auto v = c.get("r_fastskycolor"); !v.empty()) con.set("r_skyColor", v);

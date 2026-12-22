@@ -6,6 +6,7 @@
 #include "core/settings.h"
 #include "sampler.h"
 #include <filesystem>
+#include <utility>
 
 struct Feed : MessageSink {
     ClientGame* g;
@@ -31,7 +32,9 @@ int main(int argc, char** argv) {
     Audio au;
     std::string prefix = argv[2];
     std::vector<std::pair<std::string, std::string>> over;
-    std::vector<std::string> times;
+    bool listen = false;
+    double heard = 0;
+    std::vector<std::string> times, cmds;
     {
         std::string s = argv[3];
         size_t i = 0;
@@ -75,6 +78,10 @@ int main(int argc, char** argv) {
             r.set.lightCap = float(atof(v.c_str()));
         else if (k == "lightpost")
             r.set.lightPost = float(atof(v.c_str()));
+        else if (k == "sound")   // how loud everybody else was, without your own weapon and hits
+            listen = true;
+        else if (k == "cmd")   // a server command half a second before the first picture; @+n is the time then plus n ms
+            cmds.push_back(v);
         else if (k == "msaa")
             r.set.msaa = atoi(v.c_str());
         else if (k == "bloom")
@@ -88,6 +95,10 @@ int main(int argc, char** argv) {
     if (!r.init(nullptr, W, H, &fs, &lib)) return 1;
     Audio quiet;
     quiet.init(&fs, true);
+    if (listen) {
+        quiet.startOffline(48000);
+        for (auto n : {"s_weapons", "cg_hitVolume", "s_ambient", "s_items", "cg_hitBeep", "cg_announcer"}) over.push_back({n, "0"});
+    }
     (void)au;
     DemoReader d;
     if (!d.open(argv[1])) { puts("FAIL cannot read demo"); return 1; }
@@ -120,11 +131,21 @@ int main(int argc, char** argv) {
     std::vector<float> pass[7];
     std::vector<float> gpu;
     i64 loops = 0;
+    const double cmdAt = d.first + atof(times.front().c_str()) * 1000 - 500;
     for (auto& ts : times) {
         double target = d.first + atof(ts.c_str()) * 1000;
         if (t == 0) t = d.first;
         while (t < target) {
             t += !bench && target - t > 2200 ? 100 : 8;
+            if (t >= cmdAt)
+                for (auto& c : std::exchange(cmds, {})) {
+                    if (const size_t p = c.find("@+"); p != c.npos) {
+                        size_t e = p + 2;
+                        while (e < c.size() && isdigit(u8(c[e]))) e++;
+                        c = c.substr(0, p) + std::to_string(int(t) + atoi(c.c_str() + p + 2)) + c.substr(e);
+                    }
+                    g.serverCommand(c);
+                }
             while (g.newestTime() < t + 50 && d.next(f)) {}
             r.waitForFrame();
             wait.push_back(r.stats.presentMs);
@@ -139,8 +160,16 @@ int main(int argc, char** argv) {
                     "%4.1fs  %s", (seen - d.first) / 1000.0, stripColors(x.opponent).c_str(), x.hits, x.shots,
                     double(x.accuracy()), x.dealt, x.taken, x.streak, double(x.mirror), double(x.anti),
                     double(x.seconds), x.won > 0 ? "won" : x.won < 0 ? "lost" : "-");
+                logf("ok           theirs %d/%.0f %.0f%%, %d turns, every %d ms, evenness %.2f, answering %.2f", x.theirHits, double(x.theirShots),
+                    double(x.theirAccuracy()), x.turns, x.strafe, double(x.evenness), double(x.follow));
+                for (auto& s : dodgeAdvice(x)) logf("ok           %s", s.c_str());
             }
             r.endFrame();
+            if (listen) {
+                std::vector<float> s(384 * 2);
+                quiet.render(s.data(), 384);
+                for (float v : s) heard += double(v) * double(v);
+            }
             smp.on = false;
             cpu.push_back(nsToMs(nowNs() - a));
             game.push_back(r.stats.gameMs);
@@ -156,6 +185,7 @@ int main(int argc, char** argv) {
             logf("%s %s at %ss", r.capture(n) ? "ok  " : "FAIL", n.c_str(), ts.c_str());
         }
     }
+    if (listen) logf("ok   others: %.1f", heard);
     if (!profile.empty()) smp.stop(profile);
     if (cpu.size() > 100) {
         auto med = [](std::vector<double> v) {

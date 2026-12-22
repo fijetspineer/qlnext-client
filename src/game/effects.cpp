@@ -250,6 +250,7 @@ void ClientGame::mixer() {
         {SND_VOICES, "s_voices"},
         {SND_ITEMS, "s_items"},
         {SND_AMBIENT, "s_ambient"},
+        {SND_ANNOUNCER, "s_announcerVolume"},
         {SND_OTHER, "s_other"}
     };
     for (auto& [k, n] : g) audio_.groups[k] = std::clamp(con_.find(n)->f, 0.0f, 2.0f);
@@ -279,7 +280,7 @@ void ClientGame::playHit(int dmg) {
     const int mode = con_.find("cg_hitBeep")->i;
     if (mode <= 0) return;
     const int k = dmg >= 100 ? 3 : dmg >= 75 ? 2 : dmg >= 50 ? 1 : 0;
-    const std::string original = mode == 1 ? "sound/feedback/hit.wav"
+    const std::string original = mode == 1 ? "sound/feedback/hit1"
         : strf("sound/feedback/hit%d", mode == 3 ? 3 - k : k);
     float pitch = std::clamp(con_.find("cg_hitTune")->f, 0.25f, 4.0f);
     if (const int p = con_.find("cg_hitPitch")->i; p == 1)
@@ -291,8 +292,10 @@ void ClientGame::playHit(int dmg) {
 }
 
 void ClientGame::playKill() {
-    if (con_.find("cg_killBeep")->i > 0)
-        audio_.playLocal(feedbackSound("cg_killSound", "sound/feedback/hit3"),
+    static const char* s[] = {"feedback/impact1", "feedback/impact2", "feedback/impact3", "feedback/impact4", "feedback/impact5",
+        "feedback/impact6", "world/bell_01", "misc/chaching"};
+    if (const int k = con_.find("cg_killBeep")->i; k > 0)
+        audio_.playLocal(feedbackSound("cg_killSound", (std::string("sound/") + s[k > 8 ? 0 : k - 1]).c_str()),
             std::clamp(con_.find("cg_killVolume")->f, 0.0f, 3.0f), SND_FEEDBACK,
             std::clamp(con_.find("cg_killTune")->f, 0.25f, 4.0f));
 }

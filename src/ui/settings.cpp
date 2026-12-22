@@ -6,8 +6,8 @@
 namespace stdfs = std::filesystem;
 using namespace theme;
 
-static const char* kTabs[Menu::TabCount] = {"Presets", "Player", "Mouse and view", "Video", "Map", "Enemies and team", "Weapons",
-    "Crosshair", "HUD", "Sound", "Network", "Keys", "Configs"};
+static const char* kTabs[Menu::TabCount] = {"Visual Presets", "Player Profile", "Mouse & Camera", "Video", "World", "Players", "Weapons",
+    "Crosshair", "HUD", "Audio", "Network", "Key Bindings", "Configs"};
 static constexpr float kRowsX = 268, kRowsW = 690, kPaneX = 998, kHelpH = 116;
 static constexpr int kTuned[] = {WP_LIGHTNING, WP_ROCKET, WP_RAILGUN, WP_PLASMA, WP_SHOTGUN, WP_GRENADE, WP_MACHINEGUN,
     WP_HMG, WP_GAUNTLET};
@@ -32,286 +32,314 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
     };
     static const Opt materials = {{"Texture", "0"}, {"Flat", "1"}, {"Bright", "2"}, {"Matte", "4"}, {"Comic", "5"},
         {"Rim", "6"}, {"Metal", "3"}};
-    static const Opt inHand = {{"Original", "0"}, {"Like the body", "1"}, {"Black", "2"}};
+    static const Opt inHand = {{"Original", "0"}, {"Match Body", "1"}, {"Black", "2"}};
     static const std::vector<std::vector<S>> v = {
         {},
         {},
         {
+            H("Mouse"),
             N("Sensitivity", "Same scale as Quake Live. Click the number to type it.", "sensitivity", 0.05f, 15, 0.05f,
                 "%.2f"),
-            N("Your mouse's DPI", "Only used to work out how far you move your hand for a full turn.", "ui_dpi", 200,
+            N("Mouse DPI", "Only used to work out how far you move your hand for a full turn.", "ui_dpi", 200,
                 6400, 50, "%.0f"),
-            N("Acceleration", "0 is off.", "cl_mouseAccel", 0, 1, 0.01f, "%.2f"),
+            N("Mouse Acceleration", "0 is off.", "cl_mouseAccel", 0, 1, 0.01f, "%.2f"),
+            C("Vertical Look", "", "m_pitch", {{"Normal", "0.022"}, {"Inverted", "-0.022"}}),
+            T("Auto Bunny Hop", "", "cg_autoHop"),
             H("Zoom"),
-            C("Zoom key", "Hold it, or press once to zoom in and again to zoom out.", "cg_zoomToggle",
+            C("Zoom Mode", "Hold it, or press once to zoom in and again to zoom out.", "cg_zoomToggle",
                 {{"Hold", "0"}, {"Toggle", "1"}}),
-            N("Zoomed view", "Smaller is closer.", "cg_zoomfov", 10, 90, 1, "%.0f"),
-            C("Sensitivity while zoomed", "Scaled keeps the feel the same.", "cg_zoomSensitivity",
-                {{"Unchanged", "0"}, {"Scaled", "1"}}),
-            T("Glide into the zoom", "Off changes the view in one step.", "cg_zoomScaling"),
-            H("View"),
-            N("Field of view", "Wider makes targets look slower and smaller. Weapons can have their own.", "cg_fov", 60,
+            N("Zoom FOV", "Smaller is closer.", "cg_zoomfov", 10, 90, 1, "%.0f"),
+            C("Zoom Sensitivity", "Scaled follows the zoom. Classic is what Quake Live does at 0.", "cg_zoomSensitivity",
+                {{"Classic", "0"}, {"Scaled", "1"}, {"Unchanged", "-1"}}),
+            T("Zoom Animation", "Off changes the view in one step.", "cg_zoomScaling"),
+            H("Camera"),
+            N("Field of View", "Wider makes targets look slower and smaller. Weapons can have their own.", "cg_fov", 60,
                 130, 1, "%.0f"),
-            C("Picture shape", "Stretching a narrower picture over the screen makes everyone look wider.", "r_aspect",
+            C("Aspect Ratio", "Stretching a narrower picture over the screen makes everyone look wider.", "r_aspect",
                 {{"Normal", "0"}, {"4:3", "1"}, {"5:4", "2"}, {"16:10", "3"}}),
-            N("View bob", "How much the view moves with your steps. Quake Live has 0.25.", "cg_bob", 0, 1, 0.05f, "%.2f"),
-            N("View kick when hit", "0 keeps your aim perfectly still.", "cg_kickScale", 0, 1, 0.05f, "%.2f")
+            N("View Bobbing", "How much the view moves with your steps. Quake Live has 0.25.", "cg_bob", 0, 1, 0.05f, "%.2f"),
+            N("Damage Kick", "0 keeps your aim perfectly still.", "cg_kickScale", 0, 1, 0.05f, "%.2f")
         },
-        { C("Screen", "Alt+Enter or F11 switches at any time. Fullscreen has no extra delay.", "r_fullscreen",
-            {{"Window", "0"}, {"Fullscreen", "1"}}),
-            C("Frame cap", "Without a cap the picture is always the newest possible. A cap runs cooler.", "com_maxfps", {
+        { H("Display"), C("Display Mode", "Alt+Enter or F11 switches at any time. Fullscreen has no extra delay.", "r_fullscreen",
+            {{"Windowed", "0"}, {"Fullscreen", "1"}}),
+            C("FPS Limit", "Without a cap the picture is always the newest possible. A cap runs cooler.", "com_maxfps", {
             {"2x refresh", "0"},
             {"500", "500"},
             {"1000", "1000"},
-            {"None", "-1"}
-        }), T("Vertical sync", "Removes tearing but adds delay.", "r_vsync"),
-            C("Edge smoothing", "The first thing to lower on a slow graphics card.", "r_msaa",
+            {"Unlimited", "-1"}
+        }), T("VSync", "Removes tearing but adds delay.", "r_vsync"),
+            C("Anti-Aliasing (MSAA)", "The first thing to lower on a slow graphics card.", "r_msaa",
             {{"Off", "1"}, {"2x", "2"}, {"4x", "4"}, {"8x", "8"}}),
-            N("Render scale", "Below 1 is faster, above 1 is smoother.", "r_renderScale", 0.5f, 2, 0.1f, "%.1f"),
-            H("Picture"), N("Brightness", "", "r_brightness", 0.5f, 2, 0.05f, "%.2f"),
-            N("Lift dark areas", "Brightens dark corners and leaves the rest alone.", "r_shadowLift", 0, 1, 0.05f,
+            N("Render Scale", "Below 1 is faster, above 1 is smoother.", "r_renderScale", 0.5f, 2, 0.1f, "%.1f"),
+            H("Image"), N("Brightness", "", "r_brightness", 0.5f, 2, 0.05f, "%.2f"),
+            N("Shadow Boost", "Brightens dark corners and leaves the rest alone.", "r_shadowLift", 0, 1, 0.05f,
             "%.2f"),
             N("Contrast", "", "r_contrast", 0.5f, 2, 0.05f, "%.2f"),
-            N("Colour", "0 is black and white.", "r_saturation", 0, 2.5f, 0.05f, "%.2f"),
-            N("Sharpness", "", "r_sharpen", 0, 1.5f, 0.05f, "%.2f"),
+            N("Saturation", "0 is black and white.", "r_saturation", 0, 2.5f, 0.05f, "%.2f"),
+            N("Sharpening", "", "r_sharpen", 0, 1.5f, 0.05f, "%.2f"),
             T("Bloom", "Glow around bright things.", "r_bloom"),
-            N("Bloom strength", "", "r_bloomStrength", 0, 1.5f, 0.05f, "%.2f", "r_bloom") },
+            N("Bloom Intensity", "", "r_bloomStrength", 0, 1.5f, 0.05f, "%.2f", "r_bloom") },
         {
-            {S::Style, "Style",
+            {S::Style, "Map Style",
                 "Sets everything below at once. Your enemy colours, crosshair and sounds stay as they are.", "ui_look"},
             H("Surfaces"),
-            C("Textures", "Plain replaces every texture by its average colour.", "r_picmip",
-                {{"Full", "0"}, {"Soft", "4"}, {"Plain", "10"}}),
-            C("Texture detail", "Sharpened adds detail and relief to the original art.", "r_textureQuality",
+            C("Texture Quality", "Flat replaces every texture by its average colour.", "r_picmip",
+                {{"Full", "0"}, {"Low", "4"}, {"Flat", "10"}}),
+            C("Texture Filtering", "Sharpened adds detail and relief to the original art.", "r_textureQuality",
                 {{"Original", "0"}, {"Filtered", "1"}, {"Sharpened", "2"}}),
-            T("White walls", "Every surface plain white, with its lighting kept.", "r_fullbright"),
-            N("Wall colour strength", "0 leaves walls alone, 1 replaces them. In between it tints them.", "r_wallTint",
+            T("Fullbright Walls", "Every surface plain white, with its lighting kept.", "r_fullbright"),
+            N("Wall Tint", "0 leaves walls alone, 1 replaces them. In between it tints them.", "r_wallTint",
                 0, 1, 0.05f, "%.2f"),
-            K("Wall colour", "", "r_wallColor", "r_wallTint"),
-            N("Floor colour strength", "", "r_floorTint", 0, 1, 0.05f, "%.2f"),
-            K("Floor colour", "", "r_floorColor", "r_floorTint"),
-            N("Ceiling colour strength", "", "r_ceilingTint", 0, 1, 0.05f, "%.2f"),
-            K("Ceiling colour", "", "r_ceilingColor", "r_ceilingTint"),
-            N("Map brightness", "Players stay as bright as they are.", "r_worldBrightness", 0.1f, 2.5f, 0.05f, "%.2f"),
-            N("Map colour", "Players keep their colours. 0 is grey.", "r_worldSaturation", 0, 2, 0.05f, "%.2f"),
-            H("Light"),
-            C("Lighting", "Smooth light has no hard shadows.", "r_vertexLight", {{"Shadows", "0"}, {"Smooth", "1"}}),
-            N("World light", "How strong the map's lamps are.", "r_mapOverBrightBits", 0, 4, 1, "%.0f"),
-            N("Brightness limit", "Lower values tame glaring walls.", "r_mapOverBrightCap", 60, 255, 5, "%.0f"),
-            N("Shade by direction", "Every wall direction gets its own brightness, so corners stay clear on plain walls.",
+            K("Wall Colour", "", "r_wallColor", "r_wallTint"),
+            N("Floor Tint", "", "r_floorTint", 0, 1, 0.05f, "%.2f"),
+            K("Floor Colour", "", "r_floorColor", "r_floorTint"),
+            N("Ceiling Tint", "", "r_ceilingTint", 0, 1, 0.05f, "%.2f"),
+            K("Ceiling Colour", "", "r_ceilingColor", "r_ceilingTint"),
+            N("World Brightness", "Players stay as bright as they are.", "r_worldBrightness", 0.1f, 2.5f, 0.05f, "%.2f"),
+            N("World Saturation", "Players keep their colours. 0 is grey.", "r_worldSaturation", 0, 2, 0.05f, "%.2f"),
+            H("Lighting"),
+            C("Lighting Mode", "Smooth light has no hard shadows.", "r_vertexLight", {{"Shadows", "0"}, {"Smooth", "1"}}),
+            N("Lightmap Intensity", "How strong the map's lamps are.", "r_mapOverBrightBits", 0, 4, 1, "%.0f"),
+            N("Lightmap Cap", "Lower values tame glaring walls.", "r_mapOverBrightCap", 60, 255, 5, "%.0f"),
+            N("Directional Shading", "Every wall direction gets its own brightness, so corners stay clear on plain walls.",
                 "r_corners", 0, 1, 0.05f, "%.2f"),
-            H("Lines on corners"),
-            N("Corner lines", "Draws the map's corners like a technical drawing.", "r_edges", 0, 1, 0.05f, "%.2f"),
-            K("Line colour", "", "r_edgeColor", "r_edges"),
-            N("Line width", "In pixels, the same near and far.", "r_edgeWidth", 0.5f, 5, 0.25f, "%.2f", "r_edges"),
-            H("Distance"),
-            N("Fade into the distance", "Only the map fades. Players far away stand out more.", "r_fade", 0, 1, 0.05f,
+            H("Edge Lines"),
+            N("Edge Opacity", "Draws the map's corners like a technical drawing.", "r_edges", 0, 1, 0.05f, "%.2f"),
+            K("Edge Colour", "", "r_edgeColor", "r_edges"),
+            N("Edge Width", "In pixels, the same near and far.", "r_edgeWidth", 0.5f, 5, 0.25f, "%.2f", "r_edges"),
+            H("Distance Fog"),
+            N("Fog Density", "Only the map fades. Players far away stand out more.", "r_fade", 0, 1, 0.05f,
                 "%.2f"),
-            K("Fade colour", "Looks best close to the colour of the sky.", "r_fadeColor", "r_fade"),
-            N("Fade distance", "Lightning reaches 768 units.", "r_fadeDistance", 300, 6000, 100, "%.0f", "r_fade"),
-            H("Pattern and sky"),
-            C("Pattern", "On plain surfaces it makes your own speed easier to feel.", "r_grid", {
+            K("Fog Colour", "Looks best close to the colour of the sky.", "r_fadeColor", "r_fade"),
+            N("Fog Distance", "Lightning reaches 768 units.", "r_fadeDistance", 300, 6000, 100, "%.0f", "r_fade"),
+            H("Surface Grid and Sky"),
+            C("Grid", "On plain surfaces it makes your own speed easier to feel.", "r_grid", {
                 {"Off", "0"},
                 {"Everywhere", "1"},
                 {"Floors", "2"},
                 {"Walls", "3"}
             }),
-            C("Pattern shape", "", "r_gridStyle",
+            C("Grid Type", "", "r_gridStyle",
                 {{"Lines", "0"}, {"Crosses", "1"}, {"Dots", "2"}, {"Squares", "3"}}, "r_grid"),
-            K("Pattern colour", "", "r_gridColor", "r_grid"),
-            N("Pattern strength", "", "r_gridStrength", 0, 1, 0.05f, "%.2f", "r_grid"),
-            N("Line thickness", "", "r_gridWidth", 0.5f, 6, 0.25f, "%.2f", "r_grid&!r_gridStyle=3"),
-            N("Pattern size", "In game units. A player is 30 wide.", "r_gridSize", 16, 256, 8, "%.0f", "r_grid"),
-            C("Sky", "", "r_sky", {{"The map's", "0"}, {"One colour", "1"}}),
-            K("Sky colour", "", "r_skyColor", "r_sky"),
+            K("Grid Colour", "", "r_gridColor", "r_grid"),
+            N("Grid Opacity", "", "r_gridStrength", 0, 1, 0.05f, "%.2f", "r_grid"),
+            N("Grid Line Width", "", "r_gridWidth", 0.5f, 6, 0.25f, "%.2f", "r_grid&!r_gridStyle=3"),
+            N("Grid Size", "In game units. A player is 30 wide.", "r_gridSize", 16, 256, 8, "%.0f", "r_grid"),
+            C("Skybox", "", "r_sky", {{"Map Default", "0"}, {"Solid Colour", "1"}}),
+            K("Sky Colour", "", "r_skyColor", "r_sky"),
             H("Items"),
-            T("Flat item icons", "Icons instead of models.", "cg_simpleItems"),
-            T("Bright items", "Items ignore the light of the map, so none hides in a dark corner.", "cg_brightItems"),
-            T("Item timers", "Counts down where an item was picked up, on servers that allow it.", "cg_itemTimers")
+            T("Simple Items", "Icons instead of models.", "cg_simpleItems"),
+            T("Fullbright Items", "Items ignore the light of the map, so none hides in a dark corner.", "cg_brightItems"),
+            T("Item Timers", "Counts down where an item was picked up, on servers that allow it.", "cg_itemTimers")
         },
         {
-            C("Material",
+            H("Enemies"),
+            C("Player Material",
                 "Bright adds a light edge, Matte is soft and shaded, Comic has three clean tones, Rim is dark with a "
                 "bright edge.", "cg_enemyStyle", materials),
-            N("Texture detail", "How much of the model's own texture shows through.", "cg_enemyDetail", 0, 1, 0.05f,
+            N("Skin Detail", "How much of the model's own texture shows through.", "cg_enemyDetail", 0, 1, 0.05f,
                 "%.2f", "cg_enemyStyle"),
-            {S::Model, "Model",
+            {S::Model, "Force Model",
                 "One model for everyone keeps size and movement familiar. The hitbox is the same for all of them.",
                 "cg_forceEnemyModel"},
-            C("Skin", "Bright skins take the colours below.", "cg_forceEnemySkin",
-                {{"Their own", ""}, {"Bright", "bright"}}),
-            K("Head", "", "cg_enemyHeadColor"),
-            K("Body", "", "cg_enemyUpperColor"),
-            K("Legs", "", "cg_enemyLowerColor"),
-            N("Outline", "A sharp line around the part of the enemy you can see. In pixels.", "cg_enemyOutline", 0, 6,
+            C("Force Skin", "Bright skins take the colours below.", "cg_forceEnemySkin",
+                {{"Default", ""}, {"Bright", "bright"}}),
+            K("Head Colour", "", "cg_enemyHeadColor"),
+            K("Body Colour", "", "cg_enemyUpperColor"),
+            K("Legs Colour", "", "cg_enemyLowerColor"),
+            N("Outline Width", "A sharp line around the part of the enemy you can see. In pixels.", "cg_enemyOutline", 0, 6,
                 0.5f, "%.1f"),
-            K("Outline colour", "", "cg_enemyOutlineColor", "cg_enemyOutline"),
-            N("Glow", "A soft halo made from the part of the enemy you can really see. It never shows through walls.",
+            K("Outline Colour", "", "cg_enemyOutlineColor", "cg_enemyOutline"),
+            N("Glow Intensity", "A soft halo made from the part of the enemy you can really see. It never shows through walls.",
                 "cg_enemyGlow", 0, 2, 0.05f, "%.2f"),
-            N("Glow size", "", "cg_enemyGlowSize", 0.3f, 3, 0.1f, "%.1f", "cg_enemyGlow"),
-            K("Glow colour", "Automatic uses the body colour. Black gives a shadow on white walls.", "cg_enemyGlowColor",
+            N("Glow Size", "", "cg_enemyGlowSize", 0.3f, 3, 0.1f, "%.1f", "cg_enemyGlow"),
+            K("Glow Colour", "Automatic uses the body colour. Black gives a shadow on white walls.", "cg_enemyGlowColor",
                 "cg_enemyGlow", true),
-            C("Weapon in their hands", "", "cg_enemyGun", inHand),
-            N("Blink when hit", "The enemy lights up for a moment on each of your hits.", "cg_enemyHitFlash", 0, 1,
+            C("Weapon Visibility", "", "cg_enemyGun", inHand),
+            N("Hit Flash", "The enemy lights up for a moment on each of your hits.", "cg_enemyHitFlash", 0, 1,
                 0.05f, "%.2f"),
-            T("Light around firing players", "Guns light up the walls and floor while they fire.", "cg_weaponLight"),
-            T("Name under the crosshair", "", "cg_enemyCrosshairNames"),
-            T("Show hitboxes",
+            T("Muzzle Light", "Guns light up the walls and floor while they fire.", "cg_weaponLight"),
+            T("Crosshair Names", "", "cg_enemyCrosshairNames"),
+            T("Hitbox Overlay",
                 "Everything inside the line is a hit. Shown in demos, while watching and on your own server. It "
                 "stays hidden " "in matches against others, because they do not have it and it could get you banned.",
                 "cg_showHitbox"),
-            K("Hitbox colour", "", "cg_hitboxColor", "cg_showHitbox"),
-            H("Your team"),
-            T("Health and armour of your team", "A short list at the left edge in team games.", "cg_drawTeamOverlay"),
-            T("Names above teammates", "", "cg_teammateNames"),
-            C("Material", "", "cg_teamStyle", materials),
-            {S::Model, "Model", "Give your team another one than the enemies and you never mix them up.",
+            K("Hitbox Colour", "", "cg_hitboxColor", "cg_showHitbox"),
+            H("Teammates"),
+            T("Team Overlay", "A short list at the left edge in team games.", "cg_drawTeamOverlay"),
+            T("Teammate Names", "", "cg_teammateNames"),
+            C("Player Material", "", "cg_teamStyle", materials),
+            {S::Model, "Force Model", "Give your team another one than the enemies and you never mix them up.",
                 "cg_forceTeamModel"},
-            C("Skin", "Bright skins take the colours below.", "cg_forceTeamSkin",
-                {{"Their own", ""}, {"Bright", "bright"}}),
-            K("Head", "", "cg_teamHeadColor"),
-            K("Body", "", "cg_teamUpperColor"),
-            K("Legs", "", "cg_teamLowerColor"),
-            N("Outline", "", "cg_teamOutline", 0, 6, 0.5f, "%.1f"),
-            K("Outline colour", "", "cg_teamOutlineColor", "cg_teamOutline"),
-            N("Glow", "", "cg_teamGlow", 0, 2, 0.05f, "%.2f"),
-            K("Glow colour", "Automatic uses the body colour.", "cg_teamGlowColor", "cg_teamGlow", true),
-            C("Weapon in their hands", "", "cg_teamGun", inHand),
-            H("The dead"),
-            T("Show bodies", "", "cg_deadBodies"),
-            T("Darken bodies", "So they do not look like targets.", "cg_deadBodyDarken", "cg_deadBodies"),
+            C("Force Skin", "Bright skins take the colours below.", "cg_forceTeamSkin",
+                {{"Default", ""}, {"Bright", "bright"}}),
+            K("Head Colour", "", "cg_teamHeadColor"),
+            K("Body Colour", "", "cg_teamUpperColor"),
+            K("Legs Colour", "", "cg_teamLowerColor"),
+            N("Outline Width", "", "cg_teamOutline", 0, 6, 0.5f, "%.1f"),
+            K("Outline Colour", "", "cg_teamOutlineColor", "cg_teamOutline"),
+            N("Glow Intensity", "", "cg_teamGlow", 0, 2, 0.05f, "%.2f"),
+            K("Glow Colour", "Automatic uses the body colour.", "cg_teamGlowColor", "cg_teamGlow", true),
+            C("Weapon Visibility", "", "cg_teamGun", inHand),
+            H("Corpses"),
+            T("Corpse Visibility", "", "cg_deadBodies"),
+            T("Corpse Darkening", "So they do not look like targets.", "cg_deadBodyDarken", "cg_deadBodies"),
             T("Gibs", "", "cg_gibs"),
-            T("Blood", "", "cg_impactSparks")
+            T("Blood Effects", "", "cg_impactSparks")
         },
         {},
-        { C("Crosshair", "Your own is drawn from the parts below. The game has 29 pictures.", "cg_crosshairType",
-            {{"Your own", "1"}, {"The game's", "0"}}),
-            N("Picture number", "", "cg_drawCrosshair", 0, 29, 1, "%.0f", "!cg_crosshairType"),
-            N("Size", "The same as in Quake Live.", "cg_crosshairSize", 4, 100, 1, "%.0f", "!cg_crosshairType"),
-            N("Line length", "", "cg_chLength", 0, 60, 1, "%.0f", "cg_crosshairType"),
-            N("Gap", "A wider gap hides less of the target.", "cg_chGap", 0, 40, 1, "%.0f", "cg_crosshairType"),
+        { H("Shape"), C("Crosshair Type", "Your own is drawn from the parts below. The game has 29 pictures.", "cg_crosshairType",
+            {{"Custom", "1"}, {"Classic", "0"}}),
+            N("Crosshair Style", "", "cg_drawCrosshair", 0, 29, 1, "%.0f", "!cg_crosshairType"),
+            N("Crosshair Size", "The same as in Quake Live.", "cg_crosshairSize", 4, 100, 1, "%.0f", "!cg_crosshairType"),
+            N("Line Length", "", "cg_chLength", 0, 60, 1, "%.0f", "cg_crosshairType"),
+            N("Centre Gap", "A wider gap hides less of the target.", "cg_chGap", 0, 40, 1, "%.0f", "cg_crosshairType"),
             N("Thickness", "", "cg_chThickness", 1, 12, 1, "%.0f", "cg_crosshairType"),
-            N("Dot", "", "cg_chDot", 0, 16, 1, "%.0f", "cg_crosshairType"),
-            N("Circle", "About 20 matches an enemy's width at normal lightning distance.", "cg_chCircle", 0, 80, 1,
-            "%.0f", "cg_crosshairType"), T("Upper line", "Off gives a T.", "cg_chTop", "cg_crosshairType"),
-            N("Square", "Turn it by 45 for a diamond.", "cg_chSquare", 0, 60, 1, "%.0f", "cg_crosshairType"),
-            N("Open sides", "Leaves only the corners of the square.", "cg_chSquareOpen", 0, 0.9f, 0.05f, "%.2f",
+            N("Centre Dot", "", "cg_chDot", 0, 16, 1, "%.0f", "cg_crosshairType"),
+            N("Circle Radius", "About 20 matches an enemy's width at normal lightning distance.", "cg_chCircle", 0, 80, 1,
+            "%.0f", "cg_crosshairType"), T("Top Line", "Off gives a T.", "cg_chTop", "cg_crosshairType"),
+            N("Square Size", "Turn it by 45 for a diamond.", "cg_chSquare", 0, 60, 1, "%.0f", "cg_crosshairType"),
+            N("Square Cutout", "Leaves only the corners of the square.", "cg_chSquareOpen", 0, 0.9f, 0.05f, "%.2f",
             "cg_chSquare&cg_crosshairType"),
             N("Rotation", "", "cg_chRotate", 0, 90, 5, "%.0f", "cg_crosshairType"),
-            K("Colour", "Cyan and green stand out on most maps.", "cg_crosshairRGB"),
-            K("Dot colour", "Automatic is the same as the rest.", "cg_chDotRGB", "cg_chDot&cg_crosshairType", true),
-            N("Opacity", "", "cg_crosshairOpacity", 0.1f, 1, 0.05f, "%.2f"),
-            N("Outline", "Keeps the crosshair visible on any wall.", "cg_chOutline", 0, 4, 0.5f, "%.1f",
+            K("Crosshair Colour", "Cyan and green stand out on most maps.", "cg_crosshairRGB"),
+            K("Dot Colour", "Automatic is the same as the rest.", "cg_chDotRGB", "cg_chDot&cg_crosshairType", true),
+            N("Crosshair Opacity", "", "cg_crosshairOpacity", 0.1f, 1, 0.05f, "%.2f"),
+            N("Outline Width", "Keeps the crosshair visible on any wall.", "cg_chOutline", 0, 4, 0.5f, "%.1f",
             "cg_crosshairType"),
-            K("Outline colour", "", "cg_chOutlineRGB", "cg_chOutline&cg_crosshairType"), H("When you hit"),
-            C("Colour change",
-            "Each hit jumps between the two colours with every hit. Streak moves from the first to the second while you "
+            K("Outline Colour", "", "cg_chOutlineRGB", "cg_chOutline&cg_crosshairType"), H("Hit Feedback"),
+            C("Hit Colour Mode",
+            "Alternating jumps between the two colours with every hit. Streak moves from the first to the second while you "
             "stay on target. Damage uses the second for big hits.", "cg_crosshairHitStyle", {
             {"Off", "0"},
-            {"One colour", "1"},
-            {"Each hit", "4"},
+            {"Solid", "1"},
+            {"Alternating", "4"},
             {"Streak", "3"},
             {"Damage", "2"}
-        }), K("Hit colour", "Pick something far from your normal colour, so you notice it without looking.",
+        }), K("Hit Colour", "Pick something far from your normal colour, so you notice it without looking.",
             "cg_crosshairHitRGB", "cg_crosshairHitStyle"),
-            K("Second colour", "", "cg_crosshairHitRGB2", "cg_crosshairHitStyle&!cg_crosshairHitStyle=1"),
-            C("What changes", "", "cg_crosshairHitPart", {
+            K("Secondary Hit Colour", "", "cg_crosshairHitRGB2", "cg_crosshairHitStyle&!cg_crosshairHitStyle=1"),
+            C("Hit Colour Target", "", "cg_crosshairHitPart", {
             {"Everything", "0"},
             {"Dot", "1"},
             {"Lines", "2"},
             {"Outline", "3"}
         }, "cg_crosshairHitStyle&cg_crosshairType"),
-            N("How long",
+            N("Hit Duration",
             "Lightning hits every 50 ms. From about 120 ms the colour stays steady while you are on target.",
             "cg_crosshairHitTime", 40, 800, 10, "%.0f ms", "cg_crosshairHitStyle"),
-            T("Fade back", "Off switches straight back.", "cg_crosshairHitFade", "cg_crosshairHitStyle"),
-            K("Kill colour", "Shown for half a second after a kill.", "cg_crosshairKillRGB", "", true),
-            N("Grow when you hit", "", "cg_crosshairPulse", 0, 1, 0.05f, "%.2f"),
-            C("Hit marker", "Four short lines around the crosshair.", "cg_hitMarker",
+            T("Hit Fade-Out", "Off switches straight back.", "cg_crosshairHitFade", "cg_crosshairHitStyle"),
+            K("Kill Colour", "Shown for half a second after a kill.", "cg_crosshairKillRGB", "", true),
+            N("Hit Pulse", "", "cg_crosshairPulse", 0, 1, 0.05f, "%.2f"),
+            C("Hit Marker", "Four short lines around the crosshair.", "cg_hitMarker",
             {{"Off", "0"}, {"Hits and kills", "1"}, {"Kills", "2"}}),
-            K("Hit marker colour", "", "cg_hitMarkerColor", "cg_hitMarker"),
-            N("Hit marker size", "", "cg_hitMarkerSize", 0.5f, 2.5f, 0.1f, "%.1f", "cg_hitMarker") },
+            K("Hit Marker Colour", "", "cg_hitMarkerColor", "cg_hitMarker"),
+            N("Hit Marker Size", "", "cg_hitMarkerSize", 0.5f, 2.5f, 0.1f, "%.1f", "cg_hitMarker") },
         {
-            C("Layout", "Lightning shows only what matters while tracking. Automatic picks it on LG servers.", "ui_hud",
+            H("General"),
+            C("HUD Layout", "Lightning shows only what matters while tracking. Automatic picks it on LG servers.", "ui_hud",
                 {{"Automatic", "0"}, {"Lightning", "1"}, {"Classic", "2"}}),
-            C("Health and armour", "Rings sit around the crosshair, so you never look down.", "cg_hudVitals", {
+            C("Health Display", "A full bar is always 200. Red is what you lost in the last second, green what you won. Rings sit around the crosshair.", "cg_hudVitals", {
                 {"Bars", "0"},
                 {"Numbers", "1"},
                 {"Rings", "2"},
                 {"Hidden", "3"}
             }),
-            N("Size", "", "cg_hudScale", 0.6f, 1.6f, 0.05f, "%.2f"),
-            N("Background", "How dark the panels are.", "cg_hudOpacity", 0, 1, 0.05f, "%.2f"),
-            K("Text colour", "", "cg_hudColor", "", true),
-            K("Your numbers", "Your damage, accuracy and score.", "cg_hudAccent", "", true),
-            N("Move the bottom row up", "", "cg_hudRise", 0, 300, 10, "%.0f"),
-            H("Lightning gun"),
-            T("Accuracy panel", "Accuracy, damage and the last 40 shots of the current fight.", "cg_lgPanel"),
-            T("Result after a fight", "", "cg_lgRecap"),
-            T("Streak counter", "Hits in a row, next to the crosshair.", "cg_streakCounter"),
-            H("Hits"),
-            T("Damage numbers", "", "cg_damagePlum"),
-            C("Count", "One total adds up a whole beam.", "cg_damagePlumMode", {{"Every hit", "0"}, {"One total", "1"}},
+            K("Health Colour", "Still turns yellow and red when it gets low. Automatic is white, with blue above 100.", "cg_hudHealthColor", "", true),
+            K("Armour Colour", "Lightning servers have no armour, so health takes the whole width there.", "cg_hudArmorColor", "", true),
+            N("HUD Scale", "", "cg_hudScale", 0.6f, 1.6f, 0.05f, "%.2f"),
+            N("Panel Opacity", "How dark the panels are.", "cg_hudOpacity", 0, 1, 0.05f, "%.2f"),
+            K("Text Colour", "", "cg_hudColor", "", true),
+            K("Accent Colour", "Your damage, accuracy and score.", "cg_hudAccent", "", true),
+            N("Vertical Offset", "", "cg_hudRise", 0, 300, 10, "%.0f"),
+            H("Lightning Gun"),
+            T("Accuracy Panel", "Accuracy, damage and the last 40 shots of the current fight.", "cg_lgPanel", "!ui_hud=2"),
+            T("Fight Summary", "", "cg_lgRecap"),
+            T("Hit Streak Counter", "Hits in a row, next to the crosshair.", "cg_streakCounter"),
+            H("Damage"),
+            T("Damage Numbers", "", "cg_damagePlum"),
+            C("Damage Number Mode", "One total adds up a whole beam.", "cg_damagePlumMode", {{"Per Hit", "0"}, {"Cumulative", "1"}},
                 "cg_damagePlum"),
-            N("Number size", "", "cg_damagePlumSize", 0.5f, 2.5f, 0.1f, "%.1f", "cg_damagePlum"),
-            K("Number colour", "Automatic colours them by damage.", "cg_damagePlumColor", "cg_damagePlum", true),
-            T("Where damage comes from", "A short arc around the crosshair points to the attacker.",
+            N("Damage Number Size", "", "cg_damagePlumSize", 0.5f, 2.5f, 0.1f, "%.1f", "cg_damagePlum"),
+            K("Damage Number Colour", "Automatic colours them by damage.", "cg_damagePlumColor", "cg_damagePlum", true),
+            T("Damage Direction Indicator", "A short arc around the crosshair points to the attacker.",
                 "cg_damageDirection"),
-            H("Parts"),
-            T("Clock and score", "", "cg_hudTop"),
-            T("Kill feed", "", "cg_hudKillFeed"),
-            T("Frag message", "", "cg_drawFragMessages"),
-            T("Chat", "Typing still works when it is off.", "cg_hudChat"),
-            C("Weapon bar", "", "cg_weaponBar", {{"Off", "0"}, {"Bottom", "1"}, {"Left", "2"}, {"Right", "3"}}),
-            C("Speed", "", "cg_speedometer", {{"Off", "0"}, {"Number", "1"}, {"Graph", "2"}}),
-            C("Connection", "", "cg_lagometer", {{"Off", "0"}, {"Text", "1"}, {"Graph", "2"}}),
-            T("Frame rate", "", "cg_drawFPS"),
-            T("Time of day", "", "cg_drawClock"),
-            T("Pressed keys", "Useful for looking at your strafes again.", "cg_drawInputCmds"),
-            N("Key size", "", "cg_drawInputCmdsSize", 10, 60, 1, "%.0f", "cg_drawInputCmds"),
-            N("Keys, left to right", "", "cg_drawInputCmdsX", 0, 640, 5, "%.0f", "cg_drawInputCmds"),
-            N("Keys, top to bottom", "", "cg_drawInputCmdsY", 20, 480, 5, "%.0f", "cg_drawInputCmds")
+            H("Elements"),
+            T("Scoreboard Bar", "", "cg_hudTop"),
+            T("Kill Feed", "", "cg_hudKillFeed"),
+            T("Item Pickup Notifications", "Not shown on lightning servers.", "cg_drawItemPickups"),
+            T("Medal Display", "", "cg_drawRewards"),
+            T("Warmup Messages", "What the match is waiting for, and the key to get ready.", "cg_drawPregameMessages"),
+            T("Frag Messages", "", "cg_drawFragMessages"),
+            T("Chat Messages", "Typing still works when it is off.", "cg_hudChat"),
+            C("Weapon Bar", "", "cg_weaponBar", {{"Off", "0"}, {"Bottom", "1"}, {"Left", "2"}, {"Right", "3"}}, "!ui_hud=1"),
+            C("Speedometer", "", "cg_speedometer", {{"Off", "0"}, {"Number", "1"}, {"Graph", "2"}}),
+            C("Network Graph", "", "cg_lagometer", {{"Off", "0"}, {"Text", "1"}, {"Graph", "2"}}),
+            T("FPS Counter", "", "cg_drawFPS"),
+            T("Local Time", "", "cg_drawClock"),
+            C("Key Overlay", "Useful for looking at your strafes again.", "cg_drawInputCmds",
+                {{"Off", "0"}, {"On", "1"}, {"Spectating", "2"}}),
+            C("Match Timer", "Time left needs a match with a time limit.", "cg_levelTimerDirection", {{"Countdown", "1"}, {"Elapsed", "0"}}),
+            N("Key Overlay Size", "", "cg_drawInputCmdsSize", 10, 60, 1, "%.0f", "cg_drawInputCmds"),
+            N("Key Overlay X", "", "cg_drawInputCmdsX", 0, 640, 5, "%.0f", "cg_drawInputCmds"),
+            N("Key Overlay Y", "", "cg_drawInputCmdsY", 20, 480, 5, "%.0f", "cg_drawInputCmds")
         },
         {
-            N("Volume", "", "s_volume", 0, 1, 0.02f, "%.2f"),
-            C("Heard through",
+            H("Output"),
+            N("Master Volume", "", "s_volume", 0, 1, 0.02f, "%.2f"),
+            C("Audio Output",
                 "Headphones adds the tiny delays and dullness your ears use to tell left from right, front " "from back and above from below.", "s_headphones", {{"Speakers", "0"}, {"Headphones", "1"}}),
-            H("Your hits"),
-            C("Hit sound", "The game's own change with damage. A sound picked on the right replaces them.",
+            H("Hit Sounds"),
+            C("Hit Sound", "The game's own change with damage. A sound picked on the right replaces them.",
                 "cg_hitBeep", {
                 {"Off", "0"},
-                {"Single", "1"},
-                {"By damage", "2"},
+                {"Single Tone", "1"},
+                {"By Damage", "2"},
                 {"Reversed", "3"}
             }),
-            C("Timing",
+            C("Hit Sound Timing",
                 "Instant sounds when your beam touches an enemy on your screen. Confirmed waits for the server, "
                 "about " "one ping.", "cg_hitTiming", {{"Instant", "1"}, {"Confirmed", "0"}}, "cg_hitBeep"),
-            N("Hit volume", "", "cg_hitVolume", 0, 3, 0.05f, "%.2f", "cg_hitBeep"),
-            N("Hit pitch", "", "cg_hitTune", 0.4f, 2.5f, 0.05f, "%.2f", "cg_hitBeep"),
-            C("Pitch follows", "With the streak it climbs on every hit in a row, so you hear how well you track.",
+            N("Hit Sound Volume", "", "cg_hitVolume", 0, 3, 0.05f, "%.2f", "cg_hitBeep"),
+            N("Hit Sound Pitch", "", "cg_hitTune", 0.4f, 2.5f, 0.05f, "%.2f", "cg_hitBeep"),
+            C("Dynamic Pitch", "With the streak it climbs on every hit in a row, so you hear how well you track.",
                 "cg_hitPitch", {{"Nothing", "0"}, {"Damage", "1"}, {"Streak", "2"}}, "cg_hitBeep"),
-            T("Kill sound", "", "cg_killBeep"),
-            N("Kill volume", "", "cg_killVolume", 0, 3, 0.05f, "%.2f", "cg_killBeep"),
-            N("Kill pitch", "", "cg_killTune", 0.4f, 2.5f, 0.05f, "%.2f", "cg_killBeep"),
-            H("Everything else"),
-            N("Enemy weapons", "", "s_enemyWeapons", 0, 2, 0.05f, "%.2f"),
-            N("Your weapons", "", "s_weapons", 0, 2, 0.05f, "%.2f"),
-            N("Lightning gun hum", "", "s_beamHum", 0, 1, 0.05f, "%.2f"),
-            N("Footsteps", "", "s_steps", 0, 2, 0.05f, "%.2f"),
-            N("Voices", "Pain, jumps and taunts.", "s_voices", 0, 2, 0.05f, "%.2f"),
-            N("Items", "", "s_items", 0, 2, 0.05f, "%.2f"),
-            N("Map noise", "Wind, machines and hums of the map. 0 removes them.", "s_ambient", 0, 1, 0.05f, "%.2f"),
-            N("Other", "Teleporters, jump pads and messages.", "s_other", 0, 2, 0.05f, "%.2f")
+            C("Kill Sound", "The game's own eight. A sound picked on the right replaces them.", "cg_killBeep",
+                {{"Off", "0"}, {"1", "1"}, {"2", "2"}, {"3", "3"}, {"4", "4"}, {"5", "5"}, {"6", "6"}, {"7", "7"}, {"8", "8"}}),
+            N("Kill Sound Volume", "", "cg_killVolume", 0, 3, 0.05f, "%.2f", "cg_killBeep"),
+            N("Kill Sound Pitch", "", "cg_killTune", 0.4f, 2.5f, 0.05f, "%.2f", "cg_killBeep"),
+            H("Announcer"),
+            C("Announcer Voice", "Countdown, time left, votes and the end of a match.", "cg_announcer",
+                {{"Off", "0"}, {"Standard", "1"}, {"Evil", "2"}, {"Female", "3"}}),
+            N("Announcer Volume", "", "s_announcerVolume", 0, 2, 0.05f, "%.2f", "cg_announcer"),
+            T("Lead Change Calls", "", "cg_announcerLeadsVO", "cg_announcer"),
+            T("Tie Calls", "", "cg_announcerTiesVO", "cg_announcer"),
+            T("Medal Calls", "Impressive, Excellent and so on.", "cg_announcerRewardsVO", "cg_announcer"),
+            T("Last Standing Call", "", "cg_announcerLastStandingVO", "cg_announcer"),
+            T("End Buzzer", "", "cg_buzzerSound"),
+            H("Volume Mixer"),
+            C("Audio Isolation", "From the first hit until one of you dies, nobody else makes a sound. Whoever hurts you is heard all "
+                "the same.", "cg_isolate", {{"Off", "0"}, {"LG Servers", "1"}, {"All FFA", "2"}}),
+            T("Low Ammo Warning", "", "cg_lowAmmoWarningSound"),
+            T("Chat Beep", "A beep for every message.", "cg_chatbeep"),
+            T("Team Chat Beep", "", "cg_teamChatBeep"),
+            N("Enemy Weapon Volume", "", "s_enemyWeapons", 0, 2, 0.05f, "%.2f"),
+            N("Weapon Volume", "", "s_weapons", 0, 2, 0.05f, "%.2f"),
+            N("LG Hum Volume", "", "s_beamHum", 0, 1, 0.05f, "%.2f"),
+            N("Footstep Volume", "", "s_steps", 0, 2, 0.05f, "%.2f"),
+            N("Player Voice Volume", "Pain, jumps and taunts.", "s_voices", 0, 2, 0.05f, "%.2f"),
+            N("Item Volume", "", "s_items", 0, 2, 0.05f, "%.2f"),
+            N("Ambient Volume", "Wind, machines and hums of the map. 0 removes them.", "s_ambient", 0, 1, 0.05f, "%.2f"),
+            N("Effects Volume", "Teleporters, jump pads and messages.", "s_other", 0, 2, 0.05f, "%.2f")
         },
-        { C("Show enemies earlier",
+        { H("Prediction"), C("Enemy Prediction",
             "The server judges your shots by what you saw, but only looks back 75 ms. Automatic moves "
             "enemies forward by " "what your ping needs.", "cl_viewAhead", {
             {"Automatic", "-1"},
             {"Off", "0"},
             {"10 ms", "10"},
             {"20 ms", "20"}
-        }), C("Show rockets and plasma earlier",
+        }), C("Projectile Prediction",
             "Draws enemy projectiles where they will be when your dodge reaches the server, so dodging looks "
             "the way it " "works.", "cg_projectileNudge", {
             {"Automatic", "-1"},
@@ -319,12 +347,12 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             {"40 ms", "40"},
             {"80 ms", "80"}
         }),
-            T("Your shots at once",
+            T("Weapon Prediction",
             "Your rail beams, rockets, plasma and grenades appear when you fire, not one ping later.",
-            "cg_predictWeapons"), C("Commands per second", "How often your movement is sent, whatever your frame rate.",
-            "cl_cmdrate", {{"125", "125"}, {"250", "250"}}), H("Bad connections"),
-            N("Loss protection", "Repeats recent commands. Raise it if packets get lost.", "cl_packetdup", 0, 5, 1,
-            "%.0f"), N("Extra smoothing", "Delays enemies to hide an unsteady connection. Keep it at 0 if you can.",
+            "cg_predictWeapons"), C("Command Rate", "How often your movement is sent, whatever your frame rate.",
+            "cl_cmdrate", {{"125", "125"}, {"250", "250"}}), H("Connection Quality"),
+            N("Packet Duplication", "Repeats recent commands. Raise it if packets get lost.", "cl_packetdup", 0, 5, 1,
+            "%.0f"), N("Extra Interpolation", "Delays enemies to hide an unsteady connection. Keep it at 0 if you can.",
             "cl_extraDelay", 0, 60, 1, "%.0f ms") },
         {},
         {}
@@ -335,8 +363,8 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
     if (!g.empty()) return g;
     const std::string k = std::string("w_") + kWeaponKeys[weapon_] + "_";
     g = { N("Sensitivity", "In percent of your normal one. It changes the moment you pick the weapon.", k + "sens", 25,
-        200, 1, "%.0f%%"), N("Field of view", "", k + "fov", 59, 130, 1, "59=Same|%.0f"),
-        N("Zoomed view", "", k + "zoom", 9, 90, 1, "9=Same|%.0f"),
+        200, 1, "%.0f%%"), N("Field of View", "", k + "fov", 59, 130, 1, "59=Same|%.0f"),
+        N("Zoom FOV", "", k + "zoom", 9, 90, 1, "9=Same|%.0f"),
         C("Crosshair", "Design one under Crosshair, then Use it to give it to this weapon.", k + "crosshair", {
         {"Same", ""},
         {"Dot", crosshairCode(kCrosshairs[0].second)},
@@ -347,41 +375,42 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
     auto add = [&](std::initializer_list<S> l) { g.insert(g.end(), l); };
     if (weapon_ == WP_LIGHTNING)
         add({
-            H("Your beam"),
-            C("Beam", "The game's uses the original picture and any beam pack you installed.", "cg_beam",
-                {{"The game's", "0"}, {"Plain line", "1"}, {"Hidden", "7"}}),
-            C("Which one", "Number 3 is the one the no-beam pack replaces.", "cg_lightningStyle",
+            H("Lightning Beam"),
+            C("Beam Style", "The game's uses the original picture and any beam pack you installed.", "cg_beam",
+                {{"Classic", "0"}, {"Line", "1"}, {"Hidden", "7"}}),
+            C("Beam Texture", "Number 3 is the one the no-beam pack replaces.", "cg_lightningStyle",
                 {{"1", "1"}, {"2", "2"}, {"3", "3"}, {"4", "4"}, {"5", "5"}}, "!cg_beam"),
-            K("Colour", "", "cg_beamColor", "!cg_beam=7"),
-            N("Width", "", "cg_beamWidth", 1, 30, 0.5f, "%.1f", "!cg_beam=7"),
-            N("Opacity", "A faint beam hides less of your target.", "cg_beamOpacity", 0.05f, 1, 0.05f, "%.2f",
+            K("Beam Colour", "", "cg_beamColor", "!cg_beam=7"),
+            N("Beam Width", "", "cg_beamWidth", 1, 30, 0.5f, "%.1f", "!cg_beam=7"),
+            N("Beam Opacity", "A faint beam hides less of your target.", "cg_beamOpacity", 0.05f, 1, 0.05f, "%.2f",
                 "!cg_beam=7"),
-            C("Starts from", "", "cg_beamStart", {{"Gun", "0"}, {"Centre", "1"}, {"Left", "2"}}, "!cg_beam=7"),
-            T("Other colour while hitting", "You see that you are on target without looking elsewhere.", "cg_beamHit",
+            C("Beam Origin", "", "cg_beamStart", {{"Gun", "0"}, {"Centre", "1"}, {"Left", "2"}}, "!cg_beam=7"),
+            T("Hit Beam Colour", "You see that you are on target without looking elsewhere.", "cg_beamHit",
                 "!cg_beam=7"),
-            K("Colour while hitting", "", "cg_beamHitColor", "cg_beamHit&!cg_beam=7"),
-            T("Light where it hits", "Off keeps the target fully visible.", "cg_lightningImpact"),
-            H("Other players' beams"),
-            C("Beam", "", "cg_enemyBeam", {{"Like mine", "-1"}, {"The game's", "0"}, {"Plain line", "1"}}),
-            K("Colour", "", "cg_enemyBeamColor"),
-            N("Width", "", "cg_enemyBeamWidth", 1, 30, 0.5f, "%.1f")
+            K("Hit Colour", "", "cg_beamHitColor", "cg_beamHit&!cg_beam=7"),
+            T("Impact Effect", "Off keeps the target fully visible.", "cg_lightningImpact"),
+            H("Enemy Beams"),
+            C("Beam Style", "", "cg_enemyBeam", {{"Same as Mine", "-1"}, {"Classic", "0"}, {"Line", "1"}}),
+            K("Beam Colour", "", "cg_enemyBeamColor", "!cg_enemyBeam=-1"),
+            N("Beam Width", "", "cg_enemyBeamWidth", 1, 30, 0.5f, "%.1f", "!cg_enemyBeam=-1")
         });
     if (weapon_ == WP_RAILGUN)
-        add({ H("Rail beam"), C("Beam", "Its colour is under Player.", "cg_railStyle",
-            {{"The game's", "0"}, {"Plain line", "1"}}), N("Width", "", "cg_railWidth", 1, 30, 1, "%.0f"),
-            N("Stays for", "", "cg_railTrailTime", 50, 3000, 50, "%.0f ms") });
-    if (weapon_ == WP_ROCKET) add({H("Rocket"), N("Smoke", "", "cg_smokeRadius_RL", 0, 64, 4, "%.0f")});
-    if (weapon_ == WP_GRENADE) add({H("Grenade"), N("Smoke", "", "cg_smokeRadius_GL", 0, 64, 4, "%.0f")});
-    add({ H("In your hand, every weapon"), T("Show the weapon", "", "cg_drawGun"),
-        N("Size", "", "cg_gunSize", 0.4f, 1.6f, 0.05f, "%.2f", "cg_drawGun"),
-        N("Sway", "", "cg_gunBob", 0, 2, 0.1f, "%.1f", "cg_drawGun"),
-        N("Forward", "", "cg_gunX", -10, 10, 0.5f, "%.1f", "cg_drawGun"),
-        N("Sideways", "", "cg_gunY", -10, 10, 0.5f, "%.1f", "cg_drawGun"),
-        N("Up", "", "cg_gunZ", -10, 10, 0.5f, "%.1f", "cg_drawGun"),
-        T("Change weapon when empty", "", "cg_switchOnEmpty"),
-        H("Shots in the air, every weapon"),
-        K("Rockets, grenades, plasma", "One colour for all of them, or the originals.", "cg_projectileColor", "", true),
-        N("Explosion size", "Smaller ones hide less. Damage and range stay the same.", "cg_explosionSize", 0.2f, 1.5f,
+        add({ H("Rail Trail"), C("Trail Style", "Its colour is under Player.", "cg_railStyle",
+            {{"Classic", "0"}, {"Line", "1"}}), N("Trail Width", "", "cg_railWidth", 1, 30, 1, "%.0f"),
+            N("Trail Duration", "", "cg_railTrailTime", 50, 3000, 50, "%.0f ms") });
+    if (weapon_ == WP_ROCKET) add({H("Rocket Launcher"), N("Smoke Trail Size", "", "cg_smokeRadius_RL", 0, 64, 4, "%.0f")});
+    if (weapon_ == WP_GRENADE) add({H("Grenade Launcher"), N("Smoke Trail Size", "", "cg_smokeRadius_GL", 0, 64, 4, "%.0f")});
+    add({ H("Viewmodel"), T("Show Viewmodel", "", "cg_drawGun"),
+        T("Muzzle Flash", "", "cg_muzzleFlash", "cg_drawGun"),
+        N("Viewmodel Scale", "", "cg_gunSize", 0.4f, 1.6f, 0.05f, "%.2f", "cg_drawGun"),
+        N("Weapon Bobbing", "", "cg_gunBob", 0, 2, 0.1f, "%.1f", "cg_drawGun"),
+        N("Offset X (Forward)", "", "cg_gunX", -10, 10, 0.5f, "%.1f", "cg_drawGun"),
+        N("Offset Y (Sideways)", "", "cg_gunY", -10, 10, 0.5f, "%.1f", "cg_drawGun"),
+        N("Offset Z (Up)", "", "cg_gunZ", -10, 10, 0.5f, "%.1f", "cg_drawGun"),
+        T("Auto Switch When Empty", "", "cg_switchOnEmpty"),
+        H("Projectiles"),
+        K("Projectile Colour", "One colour for all of them, or the originals.", "cg_projectileColor", "", true),
+        N("Explosion Scale", "Smaller ones hide less. Damage and range stay the same.", "cg_explosionSize", 0.2f, 1.5f,
         0.1f, "%.1f") });
     return g;
 }
@@ -415,7 +444,7 @@ bool Menu::changed(const Setting& s) const {
 static float offAt(const char* fmt) { return isdigit(u8(fmt[0])) ? float(atof(fmt)) : -1e9f; }
 
 static std::string modelName(const std::string& m) {
-    if (m.empty()) return "Their own";
+    if (m.empty()) return "Player Default";
     if (m == "tankjr") return "Tank Jr";
     std::string r = m;
     r[0] = char(toupper(u8(r[0])));
@@ -487,7 +516,10 @@ float Menu::settingRow(Rect q, const Setting& s) {
     if (ui.moved && ui.hot(b)) focus_ = &s;
     const bool on = focus_ == &s;
     if (on) ui.box(b, {25, 26, 28, 255});
-    ui.textFit(Font::Strong, 18, q.x + 12, q.y + 10, 250, s.label, on ? hi : dim);
+    auto from = foundIn_.find(&s);
+    ui.textFit(Font::Strong, 18, q.x + 12, q.y + (from == foundIn_.end() ? 10 : 2), 250, s.label, on ? hi : dim);
+    if (changed(s)) ui.box({q.x, q.y + 6, 3, 28}, accent);
+    if (from != foundIn_.end()) ui.textFit(Font::Body, 14, q.x + 12, q.y + 22, 250, from->second, mute);
     Cvar* c = sh.con->find(s.var);
     if (!c) return h;
     const int i = (ui.id(s.var) & 0x3fffff) * 64 + (1 << 28);
@@ -564,7 +596,7 @@ float Menu::settingRow(Rect q, const Setting& s) {
                 : s.var == "cg_crosshairHitRGB" ? reactionFromSettings(*sh.con).hit : s.var == "cg_enemyGlowColor"
                 ? toColor(var("cg_enemyUpperColor")) : s.var == "cg_teamGlowColor" ? toColor(var("cg_teamUpperColor"))
                 : s.var == "cg_chDotRGB" ? crosshairFromSettings(*sh.con).color : s.var == "cg_hudColor" ? hi
-                : s.var == "cg_hudAccent" ? accent : Color{0, 0, 0, 0};
+                : s.var == "cg_hudAccent" ? accent : s.var == "cg_hudHealthColor" ? hi : s.var == "cg_hudArmorColor" ? good : Color{0, 0, 0, 0};
             v = k.a ? u32(k.r) << 24 | u32(k.g) << 16 | u32(k.b) << 8 | 255 : 0;
         }
         const bool seen = v != 0 || !none;
@@ -657,7 +689,7 @@ void Menu::helpText(Rect q) {
 }
 
 Rect Menu::window() const {
-    if (page != Settings || !find_.empty() || (tab != Presets && (tab < Video || tab > Hud))) return {};
+    if (page != Settings || !find_.empty() || onlyChanged_ || (tab != Presets && (tab < Video || tab > Hud))) return {};
     return {kPaneX - 20, 65, ui.W - kPaneX + 20, ui.H - 65 - kHelpH};
 }
 
@@ -668,16 +700,47 @@ ClientGame::Preview Menu::preview() const {
 
 void Menu::settingsPage(Rect q) {
     // sections, with a search over all of them on top
-    ui.field({q.x, q.y, 190, 36}, find_, "Find a setting");
+    ui.field({q.x, q.y, 190, 36}, find_, "Search settings");
     float y = q.y + 50;
-    int to = -1;
+    int to = -1, jump = -1;
+    {
+        const Rect b{q.x, y, 190, 30};
+        if (onlyChanged_ || ui.hot(b)) ui.box(b, onlyChanged_ ? hi : panel);
+        ui.box({q.x + 12, y + 8, 3, 14}, accent);
+        ui.text(Font::Strong, 17, q.x + 24, y + 5, "Modified Settings", onlyChanged_ ? ink : ui.hot(b) ? hi : dim);
+        if (ui.clicked(b)) { onlyChanged_ = !onlyChanged_; find_.clear(); ui.editing = nullptr; focus_ = nullptr; }
+        y += 38;
+    }
+    if (!find_.empty()) onlyChanged_ = false;
     for (int i = 0; i < TabCount; i++) {
         const Rect b{q.x, y, 190, 36};
-        const bool on = tab == i && find_.empty();
+        const bool on = tab == i && find_.empty() && !onlyChanged_;
         if (on || ui.hot(b)) ui.box(b, on ? hi : panel);
         ui.text(Font::Strong, 19, q.x + 12, y + 7, kTabs[i], on ? ink : ui.hot(b) ? hi : dim);
         if (ui.clicked(b)) to = i;
         y += 36;
+        if (!on) continue;
+        int k = 0;
+        for (auto& s : tabSettings(i)) {   // the sections of this page, to jump to
+            if (s.type == Setting::Header && shown(s)) {
+                const Rect h{q.x + 14, y, 176, 25};
+                ui.textFit(Font::Body, 16, h.x + 12, y + 3, 158, s.label, ui.hot(h) ? hi : mute);
+                ui.box({h.x, y, 1, 25}, ui.hot(h) ? hi : hair);
+                if (ui.clicked(h)) jump = k;
+                y += 25;
+            }
+            k++;
+        }
+        y += 4;
+    }
+    if (jump >= 0) {
+        float at = 0;
+        int k = 0;
+        for (auto& s : tabSettings(tab)) {
+            if (k++ == jump) break;
+            if (shown(s)) at += rowHeight(s);
+        }
+        ui.scrollTo(530 + tab * 10, at);
     }
     if (!ui.editing && !ask_.go && capture_.empty()) {
         if (ui.key == "PGDN") to = (tab + 1) % TabCount;
@@ -686,6 +749,7 @@ void Menu::settingsPage(Rect q) {
     }
     if (to >= 0) {
         tab = to;
+        onlyChanged_ = false;
         find_.clear();
         ui.editing = nullptr;
         colorVar_.clear();
@@ -694,9 +758,11 @@ void Menu::settingsPage(Rect q) {
         focus_ = nullptr;
         ui.key.clear();
     }
-    if (find_.empty() && tab == Presets)
+    if (onlyChanged_)
+        hints({{"\u2191 \u2193", "setting"}, {"Backspace", "reset"}, {"PgUp PgDn", "section"}});
+    else if (find_.empty() && tab == Presets)
         hints({{"\u2191 \u2193 \u2190 \u2192", "try another one"}, {"Home", "your own look"}, {"PgUp PgDn", "section"}});
-    else if (find_.empty() && (tab == Keys || tab == Configs || tab == Player))
+    else if (find_.empty() && !onlyChanged_ && (tab == Keys || tab == Configs || tab == Player))
         hints({{"PgUp PgDn", "section"}, {"/", "find"}});
     else
         hints({
@@ -708,7 +774,7 @@ void Menu::settingsPage(Rect q) {
         });
     const Rect left{kRowsX, q.y, kRowsW, q.h}, pane{kPaneX, q.y, ui.W - 48 - kPaneX, ui.H - kHelpH - q.y - 16},
         help{kPaneX - 20, ui.H - kHelpH, ui.W - kPaneX + 20, kHelpH};
-    if (find_.empty()) {
+    if (find_.empty() && !onlyChanged_) {
         if (tab == Keys) { keysTab({kRowsX, q.y, ui.W - 48 - kRowsX, q.h}); return; }
         if (tab == Configs) { configsTab(left, {kPaneX, q.y, ui.W - 48 - kPaneX, q.h}); return; }
         if (tab == Presets) {
@@ -719,7 +785,8 @@ void Menu::settingsPage(Rect q) {
         if (tab == Player) { playerTab(left, {kPaneX, q.y, ui.W - 48 - kPaneX, q.h}); return; }
     }
     std::vector<const Setting*> l;
-    if (find_.empty()) {
+    foundIn_.clear();
+    if (find_.empty() && !onlyChanged_) {
         for (auto& s : tabSettings(tab)) if (shown(s)) l.push_back(&s);
         if (window().w > 0) ui.box({kPaneX - 20, 65, 1, ui.H - 65}, hair);
         float top = 0;
@@ -736,13 +803,29 @@ void Menu::settingsPage(Rect q) {
         }
     } else {
         const std::string f = lower(find_);
+        std::set<std::string> seen;
+        auto look = [&](int t, const std::string& place) {
+            std::string group;
+            for (auto& s : tabSettings(t)) {
+                if (s.type == Setting::Header) { group = s.label; continue; }
+                if (onlyChanged_ && !changed(s)) continue;
+                if (!shown(s) || lower(s.label + " " + s.help + " " + s.var + " " + place + " " + group).find(f) == std::string::npos
+                    || !seen.insert(s.var).second)
+                    continue;
+                l.push_back(&s);
+                foundIn_[&s] = place + (group.empty() ? "" : ", " + group);
+            }
+        };
         for (int t = 0; t < TabCount; t++)
-            for (auto& s : tabSettings(t))
-                if (s.type != Setting::Header && lower(s.label + " " + s.help + " " + s.var + " " + kTabs[t]).find(f)
-                    != std::string::npos)
-                    l.push_back(&s);
+            if (t != Weapons) look(t, kTabs[t]);
+            else
+                for (const int keep = weapon_; int k : kTuned) {   // every weapon, not only the one picked last
+                    weapon_ = k;
+                    look(t, std::string("Weapons, ") + Console::upper(kWeaponKeys[k]));
+                    weapon_ = keep;
+                }
         if (l.empty()) {
-            ui.text(Font::Body, 19, left.x + 12, left.y + 6, "No setting is called that.", mute);
+            ui.text(Font::Body, 19, left.x + 12, left.y + 6, onlyChanged_ ? "Everything is at its default." : "No setting is called that.", mute);
             focus_ = nullptr;
         } else
             rows(left, l, 690);
@@ -855,9 +938,9 @@ void Menu::mousePane(Rect q) {
     const float sn = std::max(sh.con->find("sensitivity")->f, 0.001f),
         yaw = std::max(std::fabs(sh.con->find("m_yaw")->f), 0.0001f), dpi = std::max(sh.con->find("ui_dpi")->f, 50.0f);
     ui.text(Font::Number, 58, q.x, q.y - 10, strf("%.1f cm", double(360 / (yaw * sn * dpi) * 2.54f)), accent);
-    ui.text(Font::Body, 18, q.x, q.y + 58, "of mouse movement for a full turn", dim);
+    ui.text(Font::Body, 18, q.x, q.y + 58, "per 360° turn", dim);
     float y = q.y + 126;
-    ui.text(Font::Title, 21, q.x, y, "Coming from another game?", hi);
+    ui.text(Font::Title, 21, q.x, y, "Sensitivity Converter", hi);
     y += 38;
     if (const int c = ui.choice(q.x, y, {"CS2, Apex", "Valorant", "Overwatch"}, senseGame_, q.w); c >= 0)
         senseGame_ = c;
@@ -934,10 +1017,10 @@ void Menu::networkPane(Rect q) {
     const float hz = float(std::max(d.hz, 30)), mouse = d.mouseRate > 0 ? 500.0f / float(d.mouseRate) : 0,
         draw = d.draw + d.frame / 2, scan = 500 / hz + (d.path == 0 ? 1000 / hz : 0) + (d.vsync ? 500 / hz : 0);
     ui.text(Font::Number, 46, q.x, q.y - 8, strf("%.1f ms", double(mouse + draw + scan)), accent);
-    ui.text(Font::Body, 18, q.x, q.y + 46, "from your hand to the screen", dim);
+    ui.text(Font::Body, 18, q.x, q.y + 46, "input latency, mouse to screen", dim);
     if (d.match) {
         ui.text(Font::Number, 46, q.x + q.w * 0.5f, q.y - 8, strf("%.0f ms", double(d.key + d.ping / 2)), accent);
-        ui.text(Font::Body, 18, q.x + q.w * 0.5f, q.y + 46, "from a key to the server", dim);
+        ui.text(Font::Body, 18, q.x + q.w * 0.5f, q.y + 46, "command latency, key to server", dim);
     }
     float y = q.y + 96;
     auto part = [&](const char* name, std::string value, const std::string& text, bool trouble) {
@@ -946,19 +1029,19 @@ void Menu::networkPane(Rect q) {
         ui.text(Font::Number, 21, q.x + q.w, y + 9, value, trouble ? warn : hi, 2);
         y = std::max(ui.paragraph(Font::Body, 16, q.x, y + 34, q.w - 90, text, trouble ? warn : mute) + 6, y + 60);
     };
-    part("Mouse", d.mouseRate ? strf("%.2f ms", double(mouse)) : "-",
+    part("Mouse Polling", d.mouseRate ? strf("%.2f ms", double(mouse)) : "-",
         !d.mouseRate ? "Move the mouse to measure it."
         : strf("%d reports a second%s", d.mouseRate,
         d.mouseRate < 700 ? ". Set it to 1000 or more in the mouse's own software." : "."),
         d.mouseRate && d.mouseRate < 700);
-    part("Frame", strf("%.1f ms", double(draw)),
+    part("Render Latency", strf("%.1f ms", double(draw)),
         strf("%.0f frames a second, the picture is done %.2f ms after the mouse is read.",
         d.frame > 0 ? 1000 / double(d.frame) : 0, double(d.draw)), d.gpu > 3);
-    part("Screen", strf("%.1f ms", double(scan)),
+    part("Display Latency", strf("%.1f ms", double(scan)),
         strf("%d Hz. ", d.hz) + (d.vsync ? "Vertical sync makes frames wait." : d.path == 0
         ? "The picture takes a detour through the Windows desktop. Use fullscreen and close overlays."
         : "The picture goes straight to the screen."), d.vsync || d.path == 0);
-    part("Sound", d.sound > 0 ? strf("%.1f ms", double(d.sound)) : "-",
+    part("Audio Latency", d.sound > 0 ? strf("%.1f ms", double(d.sound)) : "-",
         d.block > 4 ? strf("Your sound driver only takes blocks of %.0f ms. Windows' own driver often allows 3.",
         double(d.block)) : "Mixed at the last moment.", d.block > 4);
     if (!d.match) {
@@ -968,7 +1051,7 @@ void Menu::networkPane(Rect q) {
     }
     part("Ping", strf("%.0f ms", double(d.ping)),
         "Only a nearer server, or a cable instead of Wi-Fi, makes it shorter.", d.ping > 90);
-    part("Enemies on your screen", strf("%.0f ms", double(std::max(d.ping / 2 + d.view, 0.0f))),
+    part("Interpolation Delay", strf("%.0f ms", double(std::max(d.ping / 2 + d.view, 0.0f))),
         d.rewind > 78
         ? strf("How old their position is. The server looks back 75 ms and you need %.0f: aim slightly ahead.",
         double(d.rewind)) : "How old their position is. Your shots are judged by what you see.", d.rewind > 78);
@@ -982,26 +1065,29 @@ void Menu::giveKey(const std::string& k) {
     if (k == "ESCAPE") return;
     if (k == "BACKSPACE" || k == "DEL")
         sh.con->unbindCommand(cmd);
-    else
+    else {
+        const std::string was = sh.con->binding(k);
+        if (!was.empty() && !iequals(was, cmd)) ui.toast(k + " was \"" + was + "\" before", warn);
         sh.con->bind(k, cmd);
+    }
     sh.rebind();
 }
 
 void Menu::keysTab(Rect q) {
     static const std::vector<std::pair<const char*, std::vector<std::pair<const char*, const char*>>>> g = {
         {"Movement", {
-            {"Forward", "+forward"},
-            {"Back", "+back"},
-            {"Left", "+moveleft"},
-            {"Right", "+moveright"},
+            {"Move Forward", "+forward"},
+            {"Move Back", "+back"},
+            {"Strafe Left", "+moveleft"},
+            {"Strafe Right", "+moveright"},
             {"Jump", "+moveup"},
             {"Crouch", "+movedown"},
             {"Walk", "+speed"},
-            {"Use item", "+button2"},
+            {"Use Item", "+button2"},
             {"Taunt", "+button3"}
         }},
         {"Weapons", {
-            {"Fire", "+attack"},
+            {"Attack", "+attack"},
             {"Zoom", "+zoom"},
             {"Lightning Gun", "weapon 6"},
             {"Rocket Launcher", "weapon 5"},
@@ -1012,28 +1098,31 @@ void Menu::keysTab(Rect q) {
             {"Machine Gun", "weapon 2"},
             {"Heavy Machine Gun", "weapon 14"},
             {"Gauntlet", "weapon 1"},
-            {"Last weapon", "weaplast"},
-            {"Next weapon", "weapnext"},
-            {"Previous weapon", "weapprev"},
-            {"Lightning while held", "+weapon 6"},
-            {"Rocket while held", "+weapon 5"},
-            {"Rail while held", "+weapon 7"},
-            {"Best close weapon", "weapon 6 8 3 5"},
-            {"Best far weapon", "weapon 7 14 6 2"}
+            {"Last Weapon", "weaplast"},
+            {"Next Weapon", "weapnext"},
+            {"Previous Weapon", "weapprev"},
+            {"Hold Lightning Gun", "+weapon 6"},
+            {"Hold Rocket Launcher", "+weapon 5"},
+            {"Hold Railgun", "+weapon 7"},
+            {"Best Close-Range Weapon", "weapon 6 8 3 5"},
+            {"Best Long-Range Weapon", "weapon 7 14 6 2"}
         }},
-        {"Match and tools", {
+        {"Match & Tools", {
             {"Scoreboard", "+scores"},
             {"Chat", "messagemode"},
-            {"Team chat", "messagemode2"},
-            {"Older messages", "+chat"},
-            {"Ready", "readyup"},
-            {"Vote yes", "vote yes"},
-            {"Vote no", "vote no"},
-            {"Drop weapon", "dropweapon"},
+            {"Team Chat", "messagemode2"},
+            {"Chat History", "+chat"},
+            {"Accuracy Stats", "+acc"},
+            {"Ready Up", "readyup"},
+            {"Vote Yes", "vote yes"},
+            {"Vote No", "vote no"},
+            {"Drop Weapon", "dropweapon"},
             {"Screenshot", "screenshot"},
+            {"Save Match Demo", "savedemo"},
             {"Console", "toggleconsole"},
-            {"Fullscreen", "togglefullscreen"},
-            {"Hitboxes in practice", "toggle cg_showHitbox"}
+            {"Toggle Fullscreen", "togglefullscreen"},
+            {"Toggle Hitbox Overlay", "toggle cg_showHitbox"},
+            {"Toggle Audio Isolation", "toggle cg_isolate"}
         }}
     };
     ui.text(Font::Body, 18, q.x, q.y,
@@ -1112,8 +1201,8 @@ void Menu::playerTab(Rect q, Rect p) {
         }
         y += 52;
     };
-    wheel("Rail colour", "color1");
-    wheel("Second colour", "color2");
+    wheel("Rail Colour", "color1");
+    wheel("Secondary Colour", "color2");
     ui.paragraph(Font::Body, 17, q.x + 12, y + 8, 560,
         "Name, model and colours are what others see. How you see them is under Enemies and team.", mute);
     // model

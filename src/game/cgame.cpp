@@ -111,17 +111,6 @@ static Color mixc(Color a, Color b, float t) {
 
 static Color unpackColor(u32 v) { return {u8(v >> 24), u8(v >> 16), u8(v >> 8), u8(v)}; }
 
-static Color palette(int i) {   // the game's 26-step weapon colour wheel
-    i = std::clamp(i, 1, 26);
-    float h = float(i - 1) / 25.0f;
-    if (i == 26) return {255, 255, 255, 255};
-    auto c = [&](float o) {
-        float x = std::fmod(h + o, 1.0f) * 6;
-        return u8(255 * std::clamp(std::fabs(x - 3) - 1, 0.0f, 1.0f));
-    };
-    return {c(0), c(2 / 3.0f), c(1 / 3.0f), 255};
-}
-
 void registerGameVars(Console& con) {
     registerLookVars(con);
     for (auto [n, v, h] : std::initializer_list<std::array<const char*, 3>>{
@@ -131,7 +120,7 @@ void registerGameVars(Console& con) {
         {"cg_drawGun", "1", "show the held weapon"},
         {"cg_drawCrosshair", "2", "crosshair style 1-29, 0 hides it"},
         {"cg_crosshairSize", "32", ""},
-        {"cg_crosshairColor", "26", "1-26 colour wheel, 26 is white"},
+        {"cg_crosshairColor", "25", "1-26, 25 is white"},
         {"cg_crosshairHitStyle", "2", "0 off, 1 one colour, 2 by damage, 3 by streak"},
         {"cg_crosshairHitTime", "200", "ms"},
         {"cg_crosshairHitColor", "1", ""},
@@ -139,7 +128,7 @@ void registerGameVars(Console& con) {
         {"cg_simpleItemsRadius", "15", ""},
         {"cg_simpleItemsHeightOffset", "8", ""},
         {"cg_simpleItemsBob", "0", ""},
-        {"cg_itemFx", "7", "1 rotate, 2 bob, 4 scale in"},
+        {"cg_itemFx", "7", "1 bob, 2 rotate, 4 scale in"},
         {"cg_forceEnemyModel", "", ""},
         {"cg_forceEnemySkin", "", ""},
         {"cg_forceTeamModel", "", ""},
@@ -162,11 +151,25 @@ void registerGameVars(Console& con) {
         {"cg_drawFPS", "1", ""},
         {"cg_lagometer", "1", "network graph"},
         {"cg_hitBeep", "2", "0 off, 1 single, 2 pitch by damage"},
-        {"cg_killBeep", "0", ""},
+        {"cg_killBeep", "7", "0 off, 1-8 which sound"},
+        {"cg_announcer", "1", "0 off, 1 standard, 2 evil, 3 female"},
+        {"s_announcerVolume", "1", ""},
+        {"cg_announcerLeadsVO", "1", "lead taken and lost"},
+        {"cg_announcerTiesVO", "1", "tied for the lead"},
+        {"cg_announcerRewardsVO", "1", "says the medals"},
+        {"cg_announcerLastStandingVO", "1", ""},
+        {"cg_buzzerSound", "1", "at the end of a match"},
+        {"cg_drawRewards", "1", "medals"},
+        {"cg_drawPregameMessages", "1", "what the warmup is waiting for"},
+        {"cg_lowAmmoWarningSound", "1", ""},
+        {"cg_lowAmmoWarningPercentile", "0.20", ""},
+        {"cg_chatbeep", "0", ""},
+        {"cg_teamChatBeep", "0", ""},
         {"cg_drawItemPickups", "3", ""},
         {"cg_weaponBar", "1", "0 off, 1 bottom, 2 left, 3 right"},
         {"cg_teammateNames", "1", ""},
         {"cg_enemyCrosshairNames", "1", ""},
+        {"cg_isolate", "1", "hear only your opponent during a fight: 0 off, 1 on lightning servers, 2 in every free for all"},
         {"cg_hudScale", "1", "HUD size"},
         {"cg_kickScale", "0.25", "view kick on damage"},
         {"cg_bob", "0.25", "how much the view moves with your steps"},
@@ -212,6 +215,8 @@ void registerGameVars(Console& con) {
         {"cg_showHitbox", "0", "true hitbox in demos, while spectating and on your own server"},
         {"cg_hitboxColor", "0xff3c3cff", ""},
         {"cg_gunBob", "1", "weapon sway"},
+        {"cg_muzzleFlash", "1", "the flash at your own weapon"},
+        {"cg_levelTimerDirection", "1", "1 time left, 0 time played"},
         {"cg_gunSize", "1", ""},
         {"cg_beam", "0", "0 game texture, 1 plain line, 7 hidden"},
         {"cg_beamColor", "0xffffffff", ""},
@@ -259,6 +264,8 @@ void registerGameVars(Console& con) {
         {"cg_hudOpacity", "0.84", ""},
         {"cg_hudVitals", "0", "0 bars, 1 numbers only, 2 rings around the crosshair, 3 hidden"},
         {"cg_hudRise", "0", "move health and armour up"},
+        {"cg_hudHealthColor", "", "health bar, empty for white with blue above 100"},
+        {"cg_hudArmorColor", "", "armour bar, empty for green"},
         {"cg_hudTop", "1", "clock and score"},
         {"cg_hudKillFeed", "1", ""},
         {"cg_hudChat", "1", "chat and messages"},
@@ -358,7 +365,8 @@ ClientGame::ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const M
         "sound/weapons/change", "sound/player/gibsplt1", "sound/weapons/rocket/rocklx1a",
         "sound/weapons/plasma/plasmx1a", "sound/weapons/lightning/lg_hum", "sound/weapons/rocket/rockfly",
         "sound/weapons/plasma/lasfly", "sound/weapons/machinegun/ric1", "sound/weapons/machinegun/ric2",
-        "sound/weapons/machinegun/ric3", "sound/weapons/grenade/hgrenb1a", "sound/weapons/grenade/hgrenb2a"
+        "sound/weapons/machinegun/ric3", "sound/weapons/melee/fsthum", "sound/weapons/railgun/rg_hum",
+        "sound/weapons/bfg/bfg_hum", "sound/weapons/grenade/hgrenb1a", "sound/weapons/grenade/hgrenb2a"
     };
     for (auto p : {
         "sound/weapons/rocket/rocklf1a", "sound/weapons/railgun/railgf1a", "sound/weapons/grenade/grenlf1a",
@@ -372,7 +380,7 @@ ClientGame::ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const M
         s.push_back(strf("sound/weapons/machinegun/machgf%db", i));
         s.push_back(strf("sound/weapons/hmg/machgf%db", i));
         s.push_back(strf("sound/weapons/vulcan/vulcanf%db", i));
-        for (auto k : {"step", "clank", "boot", "splash", "energy", "flesh", "mech"})
+        for (auto k : {"step", "clank", "boot", "splash", "energy", "flesh", "mech", "snow", "wood"})
             s.push_back(strf("sound/player/footsteps/%s%d", k, i));
     }
     audio_.preload(s);
@@ -412,11 +420,14 @@ void ClientGame::setGamestate(const Gamestate& gs) {
     haveState_ = false;
     audio_.stopAll();
     fights.reset();
-    ghostHp_ = ghostAr_ = 0;
+    health_.reset();
+    armor_.reset();
+    armorSeen_ = false;
     hurtAt_ = hitTime_ = centerTime_ = pickupTime_ = killAt_ = streakAt_ = hurtDirAt_ = crossTime_ = -1e9;
     shotsSeen_ = damageSeen_ = 0;
     previewing_ = false;
     guesses_.clear();
+    rival_ = {};
     aim.reset();
     trust_ = 0.9f;
     guessing_ = true;
@@ -424,6 +435,10 @@ void ClientGame::setGamestate(const Gamestate& gs) {
     pendingShot_ = guessStreak_ = 0;
     shots_.clear();
     rails_.clear();
+    nextShot_ = 0;   // times of the last server mean nothing on this one
+    errOffset_ = {};
+    errTime_ = stepTime_ = duckAt_ = landAt_ = kickAt_ = zoomAt_ = crackleAt_[0] = crackleAt_[1] = lastFireSound_ = -1e9;
+    stepAmount_ = liveStep_ = 0;
     mapName = lower(infoValue(gs_.cs[CS_SERVERINFO], "mapname"));
     if (mapName != old || !mapLoaded_) loadMap();
     parsePmove();
@@ -436,7 +451,15 @@ void ClientGame::setGamestate(const Gamestate& gs) {
     audio_.preload(s);
     for (int i = 1; i < 256; i++)
         if (!gs_.cs[size_t(CS_MODELS + i)].empty()) r_.registerModel(gs_.cs[size_t(CS_MODELS + i)]);
-    for (int i = 0; i < 64; i++) if (clients_[size_t(i)].valid) modelFor(i, false);
+    std::vector<std::string> voices;
+    for (int i = 0; i < 64; i++)
+        if (clients_[size_t(i)].valid) {
+            modelFor(i, false);
+            for (auto& n : voiceOf(i)) voices.push_back(n);
+        }
+    audio_.preload(voices);
+    loadVoices();
+    resetMatch(true);
     std::string sv = infoValue(gs_.cs[0], "sv_hostname");
     print("^3" + sv);
 }
@@ -508,21 +531,37 @@ void ClientGame::serverCommand(const std::string& cmd) {
             const int n = i - CS_PLAYERS, team = clients_[size_t(n)].team;
             const bool was = clients_[size_t(n)].valid;
             parseClient(n);
+            if (clients_[size_t(n)].valid) {   // now, not when they come around the corner
+                modelFor(n, false);
+                audio_.preloadLater(voiceOf(n));
+            }
             // from the queue into the game
             attention |= was && haveState_ && n == snaps_.back().ps.clientNum && team == TEAM_SPEC
                 && clients_[size_t(n)].team != TEAM_SPEC;
-        } else if (i == CS_PMOVE || i == 0 || i == 683 || i == 684)
+        } else if (i == CS_PMOVE || i == 0 || i == 683 || i == 684) {
             parsePmove();
+            readMatch();
+        } else if (i == CS_WARMUP || i == CS_ROUND || i == 9 || i == 14 || i == 669 || i == 670)
+            matchChanged(i, old);
         else if (i > CS_SOUNDS && i < CS_SOUNDS + 255 && !a[2].empty() && a[2][0] != '*')
-            audio_.load(a[2]);
+            audio_.preloadLater({a[2]});
         else if (i > CS_MODELS && i < CS_MODELS + 256)
             r_.registerModel(a[2]);
-    } else if (a[0] == "print" && a.size() > 1)
+    } else if (a[0] == "print" && a.size() > 1) {
         print(a[1]);
-    else if (a[0] == "cp" && a.size() > 1) {
+        const std::string s = lower(a[1]);
+        if (s.starts_with("vote passed") || s.starts_with("team vote passed")) say("vote_passed");
+        if (s.starts_with("vote failed") || s.starts_with("team vote failed")) say("vote_failed");
+    } else if (a[0] == "pcp" && a.size() > 1) {
+        print(a[1]);
         center_ = a[1];
         centerTime_ = now_;
-    } else if ((a[0] == "chat" || a[0] == "tchat") && a.size() > 1) {
+    } else if (a[0] == "clearChat")
+        std::erase_if(lines_, [](auto& l) { return l.chat; });
+    if (a[0] == "cp" && a.size() > 1) {
+        center_ = a[1];
+        centerTime_ = now_;
+    } else if ((a[0] == "chat" || a[0] == "tchat" || a[0] == "bchat") && a.size() > 1) {
         std::string s = a[1];
         size_t sp = s.find(' ');
         if (sp != s.npos && sp <= 2 && std::all_of(s.begin(), s.begin() + long(sp), [](char c) {
@@ -536,14 +575,23 @@ void ClientGame::serverCommand(const std::string& cmd) {
             const size_t say = t.find(": ");
             attention |= me.size() > 2 && say != t.npos && t.find(me, say) != t.npos;
         }
-        audio_.playLocal(sound("sound/player/talk"), 0.5f);
+        if (a[0] == "bchat" || con_.find(a[0] == "tchat" ? std::string("cg_teamChatBeep") : std::string("cg_chatbeep"))->i)
+            audio_.playLocal(sound("sound/player/talk"), 0.5f);
     } else if (a[0] == "playSound" && a.size() > 1)
-        audio_.playLocal(sound(a[1]));
+        audio_.playLater(a[1], 1, SND_OTHER);
+    else if (a[0] == "acc") {   // one share of hits per weapon
+        for (size_t i = 0; i < 15; i++) acc_[i] = i + 1 < a.size() ? atoi(a[i + 1].c_str()) : 0;
+        accAt_ = now_;
+    }
     else if (a[0] == "map_restart") {
         fx_.clear();
         beams_.clear();
         for (auto& e : ents_) e.valid = false;
         center_.clear();
+        resetMatch(false);
+        match_.known = false;
+        const int gt = match_.gametype;
+        if (!match_.warm && gt != 4 && gt != 9 && gt != 11 && gt != 12) fight();
     } else if (a[0].starts_with("scores") || a[0] == "smscores")
         parseScores(a);
 }
@@ -703,6 +751,7 @@ void ClientGame::transition(const Snapshot& s) {
     psEventSeq_ = p.eventSequence;
     psExternal_ = p.externalEvent;
     trackFight(s, same);
+    matchStep(p, s.serverTime);
     if (same && p.persistant[PERS_HITS] > lastHits_) {
         int dmg = (p.persistant[PERS_ATTACKEE_ARMOR] >> 8) & 255;
         if (!hitsAtArrival(p)) { soundStreak_ = fights.streak; hitFeedback(dmg, s.serverTime, -1); }
@@ -724,10 +773,20 @@ void ClientGame::processEntityEvents(CEnt& c, double t) {
     fireEvent(ev & 255, c.cur, c.origin, t);
 }
 
+std::vector<std::string> ClientGame::voiceOf(int client) {
+    std::vector<std::string> r;
+    for (auto n : {"jump1", "pain25_1", "pain50_1", "pain75_1", "pain100_1", "death1", "death2", "death3", "fall1", "gasp", "drown", "taunt"})
+        r.push_back(playerSound(client, n));
+    return r;
+}
+
 std::string ClientGame::playerSound(int client, const char* n) {
     std::string m = "sarge";
     if (client >= 0 && client < 64 && clients_[size_t(client)].valid) {
         m = clients_[size_t(client)].model;
+        // whoever looks like Keel sounds like Keel
+        if (cur_ && client != cur_->ps.clientNum)
+            if (const std::string f = lower(con_.find(isEnemy(client) ? "cg_forceEnemyModel" : "cg_forceTeamModel")->value); !f.empty()) m = f;
         m = m.substr(0, m.find('/'));
     }
     std::string s = "sound/player/" + m + "/" + n;
@@ -741,7 +800,7 @@ void ClientGame::puff(int mat, Vec3 p, Vec3 v, float ms, float r0, float r1, Col
         fx_.push_back({mat, p, v, now_, now_ + double(ms), r0, r1, grav, frnd() * 360, 0, a, b, false});
 }
 
-void ClientGame::explode(int w, Vec3 p, Vec3 n, double t) {
+void ClientGame::explode(int w, Vec3 p, Vec3 n, double t, bool quiet) {
     struct E {
         int mat;
         float r, ms, light;
@@ -784,7 +843,7 @@ void ClientGame::explode(int w, Vec3 p, Vec3 n, double t) {
         true
     });
     if (e.light > 0) fx_.push_back({-1, p + n * 8, e.c, t, t + 350, e.light, e.light * 0.6f, 0, 0, 0, {}, {}, true});
-    audio_.play(sound(e.s), p, -1, CHAN_AUTO, w == WP_MACHINEGUN || w == WP_HMG || w == WP_CHAINGUN ? 0.6f : 1.0f);
+    if (!quiet) audio_.play(sound(e.s), p, -1, CHAN_AUTO, w == WP_MACHINEGUN || w == WP_HMG || w == WP_CHAINGUN ? 0.6f : 1.0f);
 }
 
 // Lightning on a wall: a soft crackle and nothing to see. It comes 20 times a second, so it is thinned out to stay one
@@ -796,6 +855,13 @@ void ClientGame::beamOnWall(Vec3 p, double t) {
     const Vec3 d = p - eye;
     const bool mine = haveState_ && pred_.weapon == WP_LIGHTNING && (pred_.eFlags & i32(EF_FIRING)) && dot(d, f) > 0
         && length(cross(d, f)) < 60;
+    if (!mine && alone()) {   // the server does not say whose beam it was
+        const CEnt& r = ents_[size_t(rival_.who)];
+        Vec3 to;
+        angleVectors(r.angles, &to, nullptr, nullptr);
+        const Vec3 at = p - (r.origin + Vec3{0, 0, 26});
+        if (dot(at, to) <= 0 || length(cross(at, to)) > 60) return;
+    }
     double& last = crackleAt_[mine];
     if (t - last >= 0 && t - last < 110) return;
     last = t;
@@ -826,7 +892,7 @@ Color ClientGame::weaponColor(int c) {
     }
     if (!self && !en && con_.find("cg_forceTeamWeaponColor")->i)
         return unpackColor(parseColor(con_.find("cg_teamUpperColor")->value, 0x80ff80ff));
-    return palette(clients_[size_t(c)].c1);
+    return crosshairWheel(clients_[size_t(c)].c1);
 }
 
 bool ClientGame::isEnemy(int c) const {
@@ -839,6 +905,7 @@ bool ClientGame::isEnemy(int c) const {
 void ClientGame::obituary(const EntityState& e, double t) {
     int target = e.otherEntityNum, att = e.otherEntityNum2;
     if (target < 0 || target > 63) return;
+    if (target == rival_.who || (cur_ && target == cur_->ps.clientNum)) rival_ = {};   // it is over: everybody is back
     bool world = att < 0 || att > 63 || att == target;
     if (cur_) fights.death(target, world ? -1 : att, cur_->ps.clientNum);
     static const int modWeapon[] = {
@@ -864,7 +931,11 @@ void ClientGame::obituary(const EntityState& e, double t) {
 
 void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
     const int cl = es.eType > ET_EVENTS ? es.clientNum : es.number;
+    // the server names the player only for some of the events that stand alone
+    const bool quiet = (es.eType == ET_PLAYER || ev <= 36 || ev == 39 || ev == 40 || ev == 50 || (ev >= 53 && ev <= 57)
+        || ev == 63 || (ev >= 74 && ev <= 82)) && muted(cl);
     auto S = [&](const std::string& n, int ch = CHAN_AUTO, float v = 1, int g = SND_OTHER) {
+        if (quiet) return;
         audio_.play(sound(n), pos, cl, ch, v, ch == CHAN_VOICE ? int(SND_VOICES) : g);
     };
     const bool me = cur_ && cl == cur_->ps.clientNum && es.eType == ET_PLAYER;
@@ -873,7 +944,7 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
     };
     if (me && ev >= EV_LAND && ev <= EV_FALL_FAR) { landChange_ = float(EV_LAND - 1 - ev) * 8; landAt_ = t; }
     switch (ev) {
-    case 1: step("step"); break;
+    case 1: step(cl >= 0 && cl < 64 && clients_[size_t(cl)].valid ? modelFor(cl, me).steps.c_str() : "step"); break;
     case 2: step("clank"); break;
     case 3:
     case 4:
@@ -906,8 +977,11 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
             s = "sound/items/m_health";
         else if (i == 29)
             s = "sound/items/damage3";
-        if (ev == 16)
+        if (ev == 16) {
+            static const char* named[] = {"", "quad_damage", "battlesuit", "haste", "invisibility", "regeneration"};
             audio_.playLocal(sound(s), 1, SND_ITEMS);
+            if (kItems[i].type == 5 && kItems[i].tag > 0 && kItems[i].tag < 6) say(named[kItems[i].tag]);
+        }
         else
             S(s, CHAN_AUTO, 1, SND_ITEMS);
         if (me) {
@@ -939,6 +1013,31 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
             me ? SND_WEAPONS : SND_ENEMY_WEAPONS);
         break;
     }
+    case 21: if (me) S("sound/items/use_nothing"); break;   // 21 to 35: things carried and used
+    case 23: S("sound/items/use_medkit", CHAN_ITEM, 1, SND_ITEMS); break;
+    case 26: S("sound/items/invul_activate", CHAN_ITEM, 1, SND_ITEMS); break;
+    case 38: S("sound/items/respawn1", CHAN_AUTO, 1, SND_ITEMS); break;
+    case 44: teamEvent(es.eventParm); break;
+    case 59: S("sound/items/damage3", CHAN_ITEM, 1, SND_ITEMS); break;
+    case 60: S("sound/items/protect3", CHAN_ITEM, 1, SND_ITEMS); break;
+    case 61: S("sound/items/regen", CHAN_ITEM, 1, SND_ITEMS); break;
+    case 62: S("sound/misc/ar1_pkup", CHAN_ITEM, 1, SND_ITEMS); break;
+    case 65: S("sound/weapons/proxmine/wstbimpd", CHAN_AUTO, 1, SND_ENEMY_WEAPONS); break;
+    case 66: S("sound/weapons/proxmine/wstbactv", CHAN_AUTO, 1, SND_ENEMY_WEAPONS); break;
+    case 67: S("sound/items/kam_explode", CHAN_AUTO, 1, SND_ENEMY_WEAPONS); break;
+    case 81: step("snow"); break;
+    case 82: step("wood"); break;
+    case 84:
+        audio_.playLocal(sound("sound/world/klaxon2"), 1, SND_FEEDBACK);
+        center_ = strf("Overtime! %d seconds added", match_.overtime);
+        centerTime_ = t;
+        say("overtime");
+        break;
+    case 85: gameOver(); break;
+    case 88: S("sound/misc/tim_pump", CHAN_BODY); break;
+    case 97: if (cur_ && es.clientNum == cur_->ps.clientNum) awardEvent(es.generic1, es.modelindex2); break;
+    case 98: say("infected"); break;
+    case 99: say("new_high_score"); break;
     case 37:
         S("sound/items/respawn1", CHAN_AUTO, 1, SND_ITEMS);
         if (es.number < 1024) ents_[size_t(es.number)].spawn = t;
@@ -984,6 +1083,7 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
         // hit the world; the server leaves the weapon out when it was the lightning gun
     case 48:
     case 49:
+    case 86:
         if (es.weapon == WP_NONE || es.weapon == WP_LIGHTNING)
             beamOnWall(pos, t);
         else
@@ -999,11 +1099,12 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
             break;
         }
         railTrail(es.clientNum, es.origin2, es.pos.trBase, t);
-        if (es.eventParm != 255) explode(WP_RAILGUN, es.pos.trBase, byteDir(es.eventParm), t);
-        audio_.play(sound("sound/weapons/railgun/railgf1a"), es.origin2, es.clientNum, CHAN_WEAPON, 1,
+        if (es.eventParm != 255) explode(WP_RAILGUN, es.pos.trBase, byteDir(es.eventParm), t, quiet);
+        if (!quiet) audio_.play(sound("sound/weapons/railgun/railgf1a"), es.origin2, es.clientNum, CHAN_WEAPON, 1,
             own ? SND_WEAPONS : SND_ENEMY_WEAPONS);
         break;
     }
+    case 89:
     case 51: {   // the server sends a seed; pellets are spread around the aim direction and traced against the map
         Vec3 o = es.pos.trBase, f = normalize(es.origin2), rt = normalize(cross(f, {0, 0, 1})), up = cross(rt, f);
         u32 seed = u32(es.eventParm);
@@ -1049,8 +1150,8 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
     case 56: S(playerSound(cl, strf("death%d", ev - 53).c_str()), CHAN_VOICE); break;
     case 57: S(playerSound(cl, "drown"), CHAN_VOICE); break;
     case 58: obituary(es, t); break;
-    case 62:
-        S("sound/player/gibsplt1", CHAN_AUTO, 1, SND_VOICES);
+    case 63:
+        S(strf("sound/misc/electrogib_0%d", 1 + random(4)), CHAN_BODY, 1, SND_VOICES);
         if (!con_.find("cg_gibs")->i) break;
         for (int i = 0; i < 14; i++)
             puff(matBlood_, pos + Vec3{0, 0, 10}, Vec3{frnd() - 0.5f, frnd() - 0.5f, frnd()} * 380, 700, 10, 4,
@@ -1212,7 +1313,8 @@ void ClientGame::predict(double t) {
     if (!tr.startsolid) pred_.origin = tr.endpos;
     float k = std::max(0.0f, 1 - float(t - errTime_) / 100);
     pred_.origin += errOffset_ * k;
-    for (int i = 0; i < 3; i++) pred_.viewangles[i] = input.rawAngles[i] + shortToAngle(i16(base_.delta_angles[i]));
+    for (int i = 0; i < 3; i++)
+        pred_.viewangles[i] = std::remainder(input.rawAngles[i] + shortToAngle(i16(base_.delta_angles[i])), 360.0f);
 }
 
 // Jump pads: the server overwrites the speed of whoever touches one. Doing the same here means the jump starts under
@@ -1354,6 +1456,11 @@ ClientGame::PlayerModel& ClientGame::playerModel(const std::string& model, const
             m.fixedLegs = true;
         else if (l.starts_with("fixedtorso"))
             m.fixedTorso = true;
+        else if (l.starts_with("footsteps")) {
+            char k[32] = {};
+            if (sscanf(l.c_str() + 9, " %31[a-zA-Z]", k) == 1)
+                for (auto x : {"boot", "flesh", "mech", "energy"}) if (iequals(k, x)) m.steps = x;
+        }
     }
     if (n >= 23) {
         int skip = m.anims[ANIM_WALKCR].first - m.anims[ANIM_GESTURE].first;
@@ -1566,6 +1673,11 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
         return k;
     };
     if (dead && !con_.find("cg_deadBodies")->i) return;
+    if (!self && !dead && !previewing_ && !muted(cl) && !(e.eFlags & i32(EF_FIRING) && e.weapon == WP_LIGHTNING)) {   // some weapons hum in the hand
+        const char* hum = e.weapon == WP_LIGHTNING ? "sound/weapons/melee/fsthum" : e.weapon == WP_RAILGUN
+            ? "sound/weapons/railgun/rg_hum" : e.weapon == WP_BFG ? "sound/weapons/bfg/bfg_hum" : nullptr;
+        if (hum) audio_.loop(sound(hum), c.origin, num, 0.7f, SND_ENEMY_WEAPONS);
+    }
     RefEntity legs;
     legs.style = style;
     if (en && !dead)
@@ -1733,7 +1845,7 @@ void ClientGame::lightning(int cl, Vec3 mz, Vec3 dir, double t) {
     const bool mine = previewing_ ? cl == -1 : cl == psClient_;
     Vec3 eye = mz;
     if (mine) eye = view_.origin;
-    if (!previewing_)
+    if (!previewing_ && !muted(cl))
         audio_.loop(sound("sound/weapons/lightning/lg_hum"), mz, cl, con_.find("s_beamHum")->f,
             cl == psClient_ ? SND_WEAPONS : SND_ENEMY_WEAPONS);
     int st = con_.find("cg_beam")->i;
@@ -1755,7 +1867,7 @@ void ClientGame::lightning(int cl, Vec3 mz, Vec3 dir, double t) {
                 body(ents_[size_t(e.number)].origin, e.solid);
     float width = con_.find("cg_beamWidth")->f;
     Color bc = col("cg_beamColor");
-    if (!mine) {
+    if (!mine && con_.find("cg_enemyBeam")->i >= 0) {   // otherwise like your own
         width = con_.find("cg_enemyBeamWidth")->f;
         bc = col("cg_enemyBeamColor");
     }
@@ -1791,11 +1903,11 @@ void ClientGame::addItem(CEnt& c, double t) {
         return;
     }
     float s = fx & 4 ? std::clamp(float((t - c.spawn) / 400), 0.05f, 1.0f) : 1;
-    if (fx & 2) p.z += 4 + std::cos(float((t + 1000) * (0.005 + e.number * 0.00001))) * 4;
+    if (fx & 1) p.z += 4 + std::cos(float((t + 1000) * (0.005 + e.number * 0.00001))) * 4;
     RefEntity r;
     r.model = itemModels_[i][0];
     r.origin = p;
-    float yaw = fx & 1 ? float(std::fmod(t, 2048.0) * 360 / 2048) : 0;
+    float yaw = fx & 2 ? float(std::fmod(t, 2048.0) * 360 / 2048) : 0;
     r.axis = flag ? anglesToAxis(c.angles) : anglesToAxis({0, yaw, 0});
     r.scale = s * (kItems[i].type == 1 ? 1.5f : 1.0f);
     r.flags = con_.find("cg_brightItems")->i ? RF_FULLBRIGHT : RF_MINLIGHT;
@@ -1913,7 +2025,7 @@ void ClientGame::drawMissile(int w, int num, Vec3 p, Vec3 dir, Vec3 angles, doub
         } else
             sprite(matPlasma_, p, 16, {}, 0, 0);
         r_.addLight(p, 120, own ? glow * 0.9f : Vec3{0.25f, 0.4f, 0.9f});
-        if (num) audio_.loop(sound("sound/weapons/plasma/lasfly"), p, num, 0.7f);
+        if (num && !muted(ents_[size_t(num & 1023)].cur.otherEntityNum)) audio_.loop(sound("sound/weapons/plasma/lasfly"), p, num, 0.7f);
         return;
     }
     if (w == WP_BFG) {
@@ -1931,7 +2043,7 @@ void ClientGame::drawMissile(int w, int num, Vec3 p, Vec3 dir, Vec3 angles, doub
         r.axis = anglesToAxis(a);
         r_.addLight(p, 200, own ? glow : Vec3{1.0f, 0.75f, 0.3f});
         sprite(matFlare_, p - dir * 12, 12, own ? k : Color{255, 170, 80, 255});
-        if (num) audio_.loop(sound("sound/weapons/rocket/rockfly"), p, num);
+        if (num && !muted(ents_[size_t(num & 1023)].cur.otherEntityNum)) audio_.loop(sound("sound/weapons/rocket/rockfly"), p, num);
     } else
         r.axis = anglesToAxis(angles);
     if (own) { r.style = 1; r.color = k; }
@@ -2012,7 +2124,7 @@ void ClientGame::viewWeapon(double t) {
     h.model = handModels_[w];
     Vec3 ang = viewAngles_;
     h.origin = view_.origin;
-    if (const float sway = con_.find("cg_drawGun")->i == 2 ? 0 : con_.find("cg_gunBob")->f; sway > 0) {
+    if (const float sway = con_.find("cg_drawGun")->i >= 2 ? 0 : con_.find("cg_gunBob")->f; sway > 0) {
         const float side = bobOdd_ ? -speed_ : speed_, drift = (speed_ + 40) * std::sin(float(t * 0.001)) * 0.01f;
         ang.x += sway * (speed_ * bobSin_ * 0.005f + drift);
         ang.y += sway * (side * bobSin_ * 0.01f + drift);
@@ -2056,8 +2168,8 @@ void ClientGame::viewWeapon(double t) {
             muzzle_ = fl.origin;
             muzzleAt_ = t;
             fl.axis = mul(anglesToAxis({0, 0, frnd() * 20 - 10}), mul(g.axis, gun.axis));
-            r_.addEntity(fl);
-            if (con_.find("cg_weaponLight")->i) r_.addLight(fl.origin, 200, {0.9f, 0.7f, 0.35f});
+            if (con_.find("cg_muzzleFlash")->i) r_.addEntity(fl);
+            if (con_.find("cg_weaponLight")->i && con_.find("cg_muzzleFlash")->i) r_.addLight(fl.origin, 200, {0.9f, 0.7f, 0.35f});
         }
     }
 }
@@ -2081,6 +2193,7 @@ void ClientGame::addEntities(double t) {
         lerpEntity(c, t, f);
         switch (e.eType) {
         case ET_PLAYER:
+            audio_.move(e.number, c.origin);
             if (e.number != pred_.clientNum) addPlayer(c, e.number, t, false);
             break;
         case ET_ITEM: addItem(c, t); break;
@@ -2231,11 +2344,30 @@ bool ClientGame::plumOn() const {
 }
 
 // Feeds the fight statistics with what this update says about the watched player.
+void ClientGame::findRival(const Snapshot& s, int attacker, bool hurt) {
+    const PlayerState& p = s.ps;
+    const int mode = con_.find("cg_isolate")->i, w = p.stats[STAT_WEAPONS];
+    const bool beams = (w & (1 << WP_LIGHTNING)) && !(w & (1 << WP_ROCKET | 1 << WP_RAILGUN | 1 << WP_PLASMA | 1 << WP_SHOTGUN));
+    if (!mode || match_.gametype != 0 || (mode == 1 && !beams) || p.stats[STAT_HEALTH] <= 0) { rival_ = {}; return; }
+    if (fights.active() && fights.opponent() != p.clientNum && fights.opponent() < 64) {
+        rival_.who = fights.opponent();
+        rival_.until = s.serverTime + 6000;
+    }
+    if (rival_.who < 0) return;
+    const Client& c = clients_[size_t(rival_.who)];
+    if (s.serverTime > rival_.until || !c.valid || c.team == TEAM_SPEC) { rival_ = {}; return; }
+    if (hurt && attacker >= 0 && attacker != rival_.who) {
+        rival_.other = attacker;
+        rival_.otherUntil = s.serverTime + 4000;
+    }
+}
+
 void ClientGame::trackFight(const Snapshot& s, bool same) {
     const PlayerState& p = s.ps;
     const int hp = std::max(p.stats[STAT_HEALTH], 0) + std::max(p.stats[STAT_ARMOR], 0);
     if (!same) {
         fights.reset();
+        rival_ = {};
         shotsSeen_ = 0;
         totalHp_ = hp;
         damageTick_ = p.damageEvent;
@@ -2248,6 +2380,7 @@ void ClientGame::trackFight(const Snapshot& s, bool same) {
     k.damage = damageSeen_ ? damageSeen_ : k.hits * 6;
     k.taken = p.damageEvent != damageTick_ ? std::max(totalHp_ - hp, 0) : 0;
     k.attacker = p.persistant[PERS_ATTACKER];
+    const bool hitNow = same && p.damageEvent != damageTick_ && p.damageCount > 0;
     if (k.attacker < 0 || k.attacker > 63 || k.attacker == p.clientNum) k.attacker = -1;
     if (p.damageEvent != damageTick_ && p.damageCount) {   // how a hit throws the view
         const float hp0 = float(p.stats[STAT_HEALTH]),
@@ -2285,6 +2418,11 @@ void ClientGame::trackFight(const Snapshot& s, bool same) {
                 if (float off = length(cross(d, f)); off < best) { best = off; k.target = e.clientNum; }
             if (e.clientNum == fights.opponent()) seen = &e;
         }
+    // damageCount is what one update brought, also when healing in the same update hides it
+    if (hitNow && k.attacker >= 0 && k.attacker == fights.opponent()) k.theirHits = std::max(int(std::lround(float(p.damageCount) / 6)), 1);
+    if (seen && seen->weapon == WP_LIGHTNING && seen->eFlags & i32(EF_FIRING))
+        k.theirShots = float(std::clamp(s.serverTime - fightAt_, 0, 50)) / 50;
+    fightAt_ = s.serverTime;
     if (seen) {
         k.targetSeen = true;
         k.targetPos = seen->pos.trBase;
@@ -2312,6 +2450,7 @@ void ClientGame::trackFight(const Snapshot& s, bool same) {
     if (!fights.nameOf)
         fights.nameOf = [this](int c) { return c >= 0 && c < 64 ? clients_[size_t(c)].name : std::string(); };
     fights.step(k, net.live && !net.ownServer && !(p.pm_flags & PMF_FOLLOW));
+    findRival(s, k.attacker, k.taken > 0);
 }
 
 // ---- the room behind the menu ------------------------------------------------------------------------------------

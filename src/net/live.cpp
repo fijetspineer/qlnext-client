@@ -207,6 +207,7 @@ void LiveClient::onConnectionless(const u8* d, int n) {
     std::string line = s.substr(0, nl), rest = nl == s.npos ? "" : s.substr(nl + 1);
     if (line.starts_with("challengeResponse") && state_ == LinkState::Challenging) {
         challenge_ = atoi(line.c_str() + 17);
+        refused_.clear();
         state_ = LinkState::Connecting;
         lastSend_ = 0;
         msg_ = "Connecting";
@@ -215,7 +216,8 @@ void LiveClient::onConnectionless(const u8* d, int n) {
         msg_ = "Waiting for game state";
         lastSend_ = 0;
     } else if (line == "print") {
-        msg_ = rest;
+        msg_ = refused_ = rest;
+        if (state_ < LinkState::AwaitingGamestate && lower(rest).find("server is full") != rest.npos) { fail(rest); return; }
         logf("server: %s", stripColors(rest).c_str());
     } else if (line.starts_with("disconnect") && state_ >= LinkState::AwaitingGamestate && nowNs() - lastRecv_ > 3000000000LL)
         fail("Server disconnected");
@@ -391,7 +393,8 @@ void LiveClient::demoWrite(int seq, const u8* d, int n, bool gs) {
             CreateDirectoryA(recordDir.c_str(), nullptr);
             demoPath_ = recordDir + strf("\\%s-%04d_%02d_%02d-%02d_%02d_%02d.dm_91", map.c_str(), t.wYear, t.wMonth,
                 t.wDay, t.wHour, t.wMinute, t.wSecond);
-            demo_ = fopen(demoPath_.c_str(), "wb");
+            demo_ = fopen((demoPath_ + ".tmp").c_str(), "wb");
+            keep_ = false;
         }
     }
     if (demo_) {
@@ -407,6 +410,9 @@ void LiveClient::demoClose() {
         fwrite(e, 4, 2, demo_);
         fclose(demo_);
         demo_ = nullptr;
+        const std::string part = demoPath_ + ".tmp";
+        if (recordAll || keep_) MoveFileExA(part.c_str(), demoPath_.c_str(), MOVEFILE_REPLACE_EXISTING);
+        else DeleteFileA(part.c_str());
     }
 }
 
@@ -488,7 +494,15 @@ double LiveClient::serverTime(i64 now) {
         want = double(now) / 1e6 - base_ - delay;
     st_.delay = float(delay);
     st_.jitter = float(jitter_);
-    if (lastTime_ == 0 || std::fabs(want - lastTime_ - double(now - lastTimeAt_) / 1e6) > 150) {
+    const double off = want - lastTime_ - double(now - lastTimeAt_) / 1e6;
+    if (off < -150 && off > -3000 && lastTime_ > 0) {
+        // The server is behind what we thought, after a lag spike. Going back would send no commands until that time is
+        // reached again, and everybody would see you freeze. So time runs at half speed until it fits.
+        lastTime_ += double(now - lastTimeAt_) / 2e6;
+        lastTimeAt_ = now;
+        return lastTime_;
+    }
+    if (lastTime_ == 0 || std::fabs(off) > 150) {
         lastTime_ = want;
         lastTimeAt_ = now;
         return want;
@@ -539,7 +553,14 @@ void LiveClient::addReliable(const std::string& s) {
 
 void LiveClient::command(const std::string& s) {
     std::lock_guard l(m_);
-    if (state_ >= LinkState::AwaitingGamestate) addReliable(s);
+    if (state_ < LinkState::AwaitingGamestate) return;
+    // the server counts too, one off per second, and drops whoever reaches ten
+    const i64 now = nowNs();
+    flood_ = std::max(flood_ - double(now - floodAt_) / 1e9, 0.0);
+    floodAt_ = now;
+    if (flood_ >= 8) { logf("too many commands at once, left out: %s", s.c_str()); return; }
+    flood_ += 1;
+    addReliable(s);
 }
 
 void LiveClient::sendPure() {
@@ -690,7 +711,7 @@ void LiveClient::txLoop() {
         if (s == LinkState::Challenging || s == LinkState::Connecting) {
             std::lock_guard l(m_);
             sendConnect(now);
-            if (now - lastRecv_ > 15000000000LL) fail("No reply from " + address);
+            if (now - lastRecv_ > 15000000000LL) fail(refused_.empty() ? "No reply from " + address : refused_);
             continue;
         }
         if (s < LinkState::AwaitingGamestate) continue;

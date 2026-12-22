@@ -1,6 +1,9 @@
 #include "app/input.h"
 
-std::string Input::keyName(int vk, bool ext) {
+std::string Input::keyName(int vk, bool ext, int scan) {
+    static const char* rows[] = {"1234567890-=", "QWERTYUIOP[]", "ASDFGHJKL;'`", "\\ZXCVBNM,./"};
+    static const int first[] = {0x02, 0x10, 0x1e, 0x2b};
+    if (!ext) for (int i = 0; i < 4; i++) if (scan >= first[i] && scan < first[i] + 12 - (i == 3)) return std::string(1, rows[i][scan - first[i]]);
     if (vk >= 'A' && vk <= 'Z') return std::string(1, char(vk));
     if (vk >= '0' && vk <= '9') return std::string(1, char(vk));
     if (vk >= VK_F1 && vk <= VK_F12) return "F" + std::to_string(vk - VK_F1 + 1);
@@ -77,26 +80,41 @@ void Input::rebind() {
         {"+left", ACT_TURNLEFT},
         {"+right", ACT_TURNRIGHT},
         {"+lookup", ACT_LOOKUP},
-        {"+lookdown", ACT_LOOKDOWN}
+        {"+lookdown", ACT_LOOKDOWN},
+        {"+acc", ACT_ACC}
     };
     std::lock_guard l(m_);
     act_.clear();
     for (auto& [k, c] : con_->binds)
-        for (auto& [n, a] : t) if (lower(c.substr(0, c.find_first_of(" ;"))) == n) act_[k] = a;
+        for (size_t i = 0; i < c.size();) {
+            const size_t e = std::min(c.find(';', i), c.size());
+            const std::string part = c.substr(i, e - i);
+            i = e + 1;
+            const size_t from = part.find_first_not_of(' ');
+            if (from == part.npos) continue;
+            const std::string word = lower(part.substr(from, part.find(' ', from) - from));
+            for (auto& [n, a] : t) if (word == n) act_[k].push_back(a);
+        }
 }
 
 void Input::key(const std::string& n, bool down, int vk) {   // m_ held
     if (n.empty()) return;
     // keyboard auto-repeat never reaches the game
-    bool& d = down_[n];
-    if (d == down) return;
-    d = down;
+    Pressed& d = down_[n];
+    if (d.on == down) return;
+    d = {down, vk};
     auto it = act_.find(n);
     if (it != act_.end()) {
-        if (down) {
-            if (captured_) { tapped_[it->second] = true; held_[it->second] = 1; }
-        } else
-            held_[it->second] = 0;
+        for (const Action a : it->second)
+            if (down) {
+                if (captured_) { tapped_[a] = true; held_[a] = 1; }
+            } else {   // another key for the same thing may still be pressed
+                bool other = false;
+                for (auto& [k, p] : down_)
+                    if (auto o = act_.find(k); p.really() && o != act_.end())
+                        other |= std::find(o->second.begin(), o->second.end(), a) != o->second.end();
+                if (!other) held_[a] = 0;
+            }
         if (onChange && captured_) onChange();
     }
     ev_.push_back({n, down, vk});
@@ -148,8 +166,7 @@ void Input::run() {
                     }
                     ang_.y -= float(m.lLastX) * s * yaw_;
                     ang_.x += float(m.lLastY) * s * pitch_;
-                    float lo = -87.9f - pitchDelta_, hi = 87.9f - pitchDelta_;
-                    ang_.x = std::clamp(ang_.x, lo, hi);
+                    ang_.x = limitPitch(ang_.x, pitchDelta_);
                     if (ang_.y > 360)
                         ang_.y -= 360;
                     else if (ang_.y < -360)
@@ -186,7 +203,7 @@ void Input::run() {
             bool up = k.Flags & RI_KEY_BREAK;
             if (!up && !focus) return;
             std::lock_guard l(m_);
-            key(keyName(k.VKey, k.Flags & RI_KEY_E0), !up, k.VKey);
+            key(keyName(k.VKey, k.Flags & RI_KEY_E0, k.MakeCode), !up, k.VKey);
         }
     };
     MSG msg;

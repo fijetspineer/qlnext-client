@@ -14,8 +14,10 @@ struct PartName { int part; const char *title, *about; };
 extern const std::vector<PartName> kSettingParts;   // in the order of the file and of the menu
 int settingPart(const std::string& name);   // 0 for passwords and anything unknown
 bool fromQuakeLive(const std::string& name);   // false where the old engine means something else by it
+bool onlyHere(const std::string& name);   // settings the original does not have
+const char* wheelColor(int index);   // the original's 26 colours, "rrggbb"
 
-constexpr int kConfigVersion = 7;
+constexpr int kConfigVersion = 8;
 
 struct ConfigFile {
     std::string path, name, owner;
@@ -34,6 +36,7 @@ bool readConfig(const std::string& path, ConfigFile& out);
 std::string configText(const Console::State& s, const std::map<std::string, std::string>& names, bool everything);
 bool writeWhole(const std::string& path, const std::string& text);   // the old file stays until the new one is complete
 bool saveConfig(const Console& con, const std::string& path);
+bool translateConfig(ConfigFile& c);   // Quake Live's values into ours; false when the file was written for this client
 void upgradeConfig(ConfigFile& c, float screenShape);   // files of older versions; screenShape: height / width
 
 // Keeps the settings file up to date while the program runs.

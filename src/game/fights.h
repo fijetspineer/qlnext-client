@@ -13,10 +13,20 @@ struct LgFight {
     bool aimed = false;
     float behind = 0, high = 0;
     int react = 0;
+    // the other side: hits are what reached you, shots a guess from how long they fired
+    int theirHits = 0;
+    float theirShots = 0;
+    // your dodging: turns, their usual distance in ms, how even that is (0 a clock, 1 and more random), and how much of it only
+    // answers your opponent
+    int turns = 0, strafe = 0;
+    float evenness = 0, follow = 0;
     std::string demo;
     int at = 0;   // demo and at: the recording it is in and its start time. won: 1 yes, -1 no, 0 nobody died
+    float theirAccuracy() const { return theirShots > 0 ? 100.0f * float(theirHits) / std::max(theirShots, float(theirHits)) : 0; }
     float accuracy() const { return shots > 0 ? 100.0f * float(hits) / float(shots) : 0; }
 };
+
+std::vector<std::string> dodgeAdvice(const LgFight& f);   // what the dodging of a fight looked like, in plain words
 
 class FightTracker {
 public:
@@ -32,7 +42,8 @@ public:
         int time = 0;
         bool alive = true;
         int shots = 0, hits = 0, damage = 0, taken = 0;
-        int target = -1, attacker = -1;
+        int target = -1, attacker = -1, theirHits = 0;
+        float theirShots = 0;
         Vec3 pos, vel, targetPos, targetVel;
         bool targetSeen = false;
     };
@@ -52,6 +63,9 @@ public:
 private:
     void rewrite();
     void finish(int time, int result, bool record);
+    struct Side { int dir = 0, at = 0; std::vector<int> gaps; } mine_, theirs_;
+    int turnsSeen_ = 0, answers_ = 0;
+    void dodging();
     std::vector<LgFight> log_;
     int opponent_ = -1, start_ = 0, touch_ = 0, result_ = 0, spray_ = 0, sprayAt_ = 0, other_ = -1, otherHits_ = 0,
         mirrorN_ = 0, antiN_ = 0, moveN_ = 0;

@@ -4,6 +4,28 @@
 #include <audioclient.h>
 #include <avrt.h>
 #include <functiondiscoverykeys_devpkey.h>
+#include <condition_variable>
+#include <deque>
+
+// Tells when another device becomes the default.
+struct DeviceWatch : IMMNotificationClient {
+    std::atomic<bool> changed{false};
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** o) override {
+        if (id != __uuidof(IUnknown) && id != __uuidof(IMMNotificationClient)) { *o = nullptr; return E_NOINTERFACE; }
+        *o = this;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow f, ERole r, LPCWSTR) override {
+        if (f == eRender && r == eConsole) changed = true;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+};
 
 bool decodeWav(const Bytes& f, Pcm& o) {
     if (f.size() < 44 || memcmp(&f[0], "RIFF", 4) || memcmp(&f[8], "WAVE", 4)) return false;
@@ -53,6 +75,7 @@ struct Audio::Impl {
         int ent = -1, chan = 0, group = 0;
         float pitch = 1, vol = 1, gl = 0, gr = 0;
         bool local = false, loop = false, alive = false;
+        i64 born = 0;
         u32 seen = 0;
         // headphones: what was played last (for the later ear and the outer ear's echoes) and each ear's filter
         std::array<float, 128> past{};
@@ -80,7 +103,15 @@ struct Audio::Impl {
     IAudioClient* client = nullptr;
     IAudioRenderClient* render = nullptr;
     HANDLE ev = nullptr;
-    std::thread th;
+    IMMDeviceEnumerator* devices = nullptr;
+    DeviceWatch watch;
+    bool rated = false;   // the rate all sounds are kept in is settled
+    std::thread th, loader;
+    struct Order { std::string name; bool play = false; float vol = 1; int group = 0; i64 at = 0; };
+    std::deque<Order> orders;
+    std::mutex om;
+    std::condition_variable oc;
+    bool stopLoader = false;
     std::atomic<bool> run{false};
     int rate = 48000, channels = 2;
     UINT32 bufFrames = 0, period = 0;
@@ -90,12 +121,12 @@ struct Audio::Impl {
     void gains(const Voice& s, float& l, float& r) const {
         float g = s.vol * groups[s.group];
         if (atEar(s)) { l = r = g; return; }
-        // the original's falloff
+        // the original's falloff and direction (0x4d9ef0): silent from 1250 units on, left and right in proportion
         Vec3 d = s.at - ear;
-        float dist = normalizeInPlace(d), a = std::max(0.0f, 1 - std::max(dist - 80, 0.0f) * 0.0008f),
+        float dist = normalizeInPlace(d), a = std::max(0.0f, 1 - dist * 0.0008f),
             pan = dot(d, -ax.l) * std::min(dist / 60, 1.0f);
-        r = g * a * std::sqrt(0.5f * (1 + pan)) * 1.2f;
-        l = g * a * std::sqrt(0.5f * (1 - pan)) * 1.2f;
+        r = g * a * 0.5f * (1 + pan) * 1.5f;
+        l = g * a * 0.5f * (1 - pan) * 1.5f;
     }
 
     bool atEar(const Voice& s) const { return s.local || (s.ent >= 0 && s.ent == self && !s.loop); }
@@ -105,7 +136,7 @@ struct Audio::Impl {
     Place place(const Voice& s) const {
         Place p;
         Vec3 d = s.at - ear;
-        const float dist = normalizeInPlace(d), a = std::max(0.0f, 1 - std::max(dist - 80, 0.0f) * 0.0008f),
+        const float dist = normalizeInPlace(d), a = std::max(0.0f, 1 - dist * 0.0008f),
             near0 = std::min(dist / 60, 1.0f), side = dot(d, -ax.l) * near0, front = dot(d, ax.f) * near0,
             up = dot(d, ax.u) * near0, w = float(rate) * 0.0875f / 343;   // head radius in samples of travel
         p.gain = s.vol * groups[s.group] * a * 0.85f;
@@ -229,24 +260,96 @@ struct Audio::Impl {
         active = act;
     }
 
-    void loop() {
+    void close() {
+        if (client) client->Stop();
+        if (render) { render->Release(); render = nullptr; }
+        if (client) { client->Release(); client = nullptr; }
+        if (dev) { dev->Release(); dev = nullptr; }
+    }
+
+    bool open() {
+        close();
+        if (!devices || FAILED(devices->GetDefaultAudioEndpoint(eRender, eConsole, &dev))) return false;
+        IPropertyStore* ps = nullptr;
+        if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &ps))) {
+            PROPVARIANT pv;
+            PropVariantInit(&pv);
+            if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) {
+                char n[128];
+                WideCharToMultiByte(CP_UTF8, 0, pv.pwszVal, -1, n, 128, nullptr, nullptr);
+                name = n;
+            }
+            PropVariantClear(&pv);
+            ps->Release();
+        }
+        if (FAILED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client)))) return false;
+        WAVEFORMATEX* wf = nullptr;
+        if (FAILED(client->GetMixFormat(&wf)) || wf->wBitsPerSample != 32) { if (wf) CoTaskMemFree(wf); return false; }
+        // every sound is kept in the first device's rate; Windows converts for a later one that differs
+        const bool same = !rated || int(wf->nSamplesPerSec) == rate;
+        DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+        if (!same) {
+            flags |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            wf->nSamplesPerSec = DWORD(rate);
+            wf->nAvgBytesPerSec = DWORD(rate) * wf->nBlockAlign;
+        }
+        rate = int(wf->nSamplesPerSec);
+        channels = wf->nChannels;
+        rated = true;
+        bool ok = false;
+        IAudioClient3* c3 = nullptr;
+        if (same && SUCCEEDED(client->QueryInterface(IID_PPV_ARGS(&c3)))) {
+            UINT32 def, fund, mn, mx;
+            if (SUCCEEDED(c3->GetSharedModeEnginePeriod(wf, &def, &fund, &mn, &mx))
+                && SUCCEEDED(c3->InitializeSharedAudioStream(flags, mn, wf, nullptr))) {
+                period = mn;
+                ok = true;
+            }
+            c3->Release();
+        }
+        if (!ok) {
+            ok = SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, wf, nullptr));
+            period = UINT32(rate / 100);
+        }
+        CoTaskMemFree(wf);
+        return ok && SUCCEEDED(client->GetBufferSize(&bufFrames)) && SUCCEEDED(client->SetEventHandle(ev))
+            && SUCCEEDED(client->GetService(IID_PPV_ARGS(&render))) && SUCCEEDED(client->Start());
+    }
+
+    void loop(bool opened) {
         DWORD t = 0;
         HANDLE h = AvSetMmThreadCharacteristicsW(L"Pro Audio", &t);
         // Windows takes sound in blocks (often 10 ms). Filling a block right away would lock in 10-20 ms of old sound,
         // so the mix waits until shortly before the block is due. If that ever turns out too late, it permanently
         // starts earlier.
-        const double block = period * 1000.0 / rate;
-        const bool late = block > 4;
+        int silent = 0;
         while (run) {
-            if (WaitForSingleObject(ev, 200) != WAIT_OBJECT_0) continue;
+            if (!opened || watch.changed.exchange(false)) {   // unplugged, or another one was picked
+                opened = open();
+                if (!opened) { for (int i = 0; i < 10 && run; i++) Sleep(100); continue; }
+                logf("sound goes to %s", name.c_str());
+                std::lock_guard k(m);
+                for (auto& s : v) if (!s.loop) s.alive = false;   // nothing from a while ago
+                silent = 0;
+            }
+            const double block = period * 1000.0 / rate;
+            const bool late = block > 4;
+            if (WaitForSingleObject(ev, 200) != WAIT_OBJECT_0) {
+                UINT32 pad = 0;
+                if (++silent > 5 || FAILED(client->GetCurrentPadding(&pad))) opened = false;
+                continue;
+            }
+            silent = 0;
             for (;;) {
                 const i64 at = nowNs();
                 if (late) sleepUntilNs(at + i64(std::max(block - margin, 0.0) * 1e6));
                 UINT32 pad = 0;
-                if (!run || FAILED(client->GetCurrentPadding(&pad))) break;
+                if (!run) break;
+                if (FAILED(client->GetCurrentPadding(&pad))) { opened = false; break; }
                 const UINT32 want = std::min(bufFrames, late ? period : period * 2), n = want > pad ? want - pad : 0;
                 BYTE* b;
-                if (n && SUCCEEDED(render->GetBuffer(n, &b))) {
+                if (n) {
+                    if (FAILED(render->GetBuffer(n, &b))) { opened = false; break; }
                     mix(reinterpret_cast<float*>(b), n);
                     render->ReleaseBuffer(n, 0);
                 }
@@ -256,6 +359,7 @@ struct Audio::Impl {
                 margin = std::min(margin.load() + 1.5, block - 0.3);
             }
         }
+        close();
         if (h) AvRevertMmThreadCharacteristics(h);
     }
 
@@ -302,53 +406,12 @@ bool Audio::init(const Vfs* fs, bool silent) {
     d->fs = fs;
     if (silent) return true;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    IMMDeviceEnumerator* en = nullptr;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en)))) return false;
-    HRESULT hr = en->GetDefaultAudioEndpoint(eRender, eConsole, &d->dev);
-    en->Release();
-    if (FAILED(hr)) return false;
-    IPropertyStore* ps = nullptr;
-    if (SUCCEEDED(d->dev->OpenPropertyStore(STGM_READ, &ps))) {
-        PROPVARIANT pv;
-        PropVariantInit(&pv);
-        if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) {
-            char n[128];
-            WideCharToMultiByte(CP_UTF8, 0, pv.pwszVal, -1, n, 128, nullptr, nullptr);
-            d->name = n;
-        }
-        PropVariantClear(&pv);
-        ps->Release();
-    }
-    if (FAILED(d->dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&d->client))))
-        return false;
-    WAVEFORMATEX* wf = nullptr;
-    if (FAILED(d->client->GetMixFormat(&wf)) || wf->wBitsPerSample != 32) return false;
-    d->rate = int(wf->nSamplesPerSec);
-    d->channels = wf->nChannels;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&d->devices)))) return false;
+    d->devices->RegisterEndpointNotificationCallback(&d->watch);
     d->ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    bool ok = false;
-    IAudioClient3* c3 = nullptr;
-    if (SUCCEEDED(d->client->QueryInterface(IID_PPV_ARGS(&c3)))) {
-        UINT32 def, fund, mn, mx;
-        if (SUCCEEDED(c3->GetSharedModeEnginePeriod(wf, &def, &fund, &mn, &mx))
-            && SUCCEEDED(c3->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, mn, wf, nullptr))) {
-            d->period = mn;
-            ok = true;
-        }
-        c3->Release();
-    }
-    if (!ok) {
-        ok = SUCCEEDED(d->client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, wf,
-            nullptr));
-        d->period = UINT32(d->rate / 100);
-    }
-    CoTaskMemFree(wf);
-    if (!ok || FAILED(d->client->GetBufferSize(&d->bufFrames)) || FAILED(d->client->SetEventHandle(d->ev))
-        || FAILED(d->client->GetService(IID_PPV_ARGS(&d->render))))
-        return false;
+    const bool ok = d->open();   // without a device the thread keeps looking for one
     d->run = true;
-    d->th = std::thread([this] { CoInitializeEx(nullptr, COINIT_MULTITHREADED); d->loop(); });
-    d->client->Start();
+    d->th = std::thread([this, ok] { CoInitializeEx(nullptr, COINIT_MULTITHREADED); d->loop(ok); });
     return true;
 }
 
@@ -362,15 +425,65 @@ void Audio::startOffline(int rate) {
 void Audio::render(float* o, int n) { d->mix(o, UINT32(n)); }
 
 void Audio::shutdown() {
+    if (d->loader.joinable()) {
+        { std::lock_guard k(d->om); d->stopLoader = true; }
+        d->oc.notify_all();
+        d->loader.join();
+    }
     if (d->run) {
         d->run = false;
         SetEvent(d->ev);
         d->th.join();
-        d->client->Stop();
     }
-    if (d->render) { d->render->Release(); d->render = nullptr; }
-    if (d->client) { d->client->Release(); d->client = nullptr; }
-    if (d->dev) { d->dev->Release(); d->dev = nullptr; }
+    if (d->devices) {
+        d->devices->UnregisterEndpointNotificationCallback(&d->watch);
+        d->devices->Release();
+        d->devices = nullptr;
+    }
+}
+
+void Audio::preloadLater(const std::vector<std::string>& names) {
+    if (!d->fs) return;
+    {
+        std::lock_guard k(d->om);
+        for (auto& n : names) if (!n.empty()) d->orders.push_back({n});
+        if (!d->loader.joinable())
+            d->loader = std::thread([this] {
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                for (;;) {
+                    Impl::Order o;
+                    {
+                        std::unique_lock k(d->om);
+                        d->oc.wait(k, [&] { return d->stopLoader || !d->orders.empty(); });
+                        if (d->stopLoader) return;
+                        o = std::move(d->orders.front());
+                        d->orders.pop_front();
+                    }
+                    const int id = load(o.name);
+                    if (o.play && nowNs() - o.at < 1000000000LL) playLocal(id, o.vol, o.group);
+                }
+            });
+    }
+    d->oc.notify_one();
+}
+
+void Audio::playLater(const std::string& n, float vol, int group) {
+    {
+        std::unique_lock k(d->m);
+        if (auto it = d->index.find(n); it != d->index.end()) {
+            const int id = it->second;
+            k.unlock();
+            playLocal(id, vol, group);
+            return;
+        }
+    }
+    { std::lock_guard k(d->om); d->orders.push_front({n, true, vol, group, nowNs()}); }
+    preloadLater({});
+}
+
+void Audio::move(int ent, Vec3 pos) {
+    std::lock_guard k(d->m);
+    for (auto& v : d->v) if (v.alive && v.ent == ent && !v.loop && !v.local) v.at = pos;
 }
 
 int Audio::load(const std::string& n) {
@@ -415,16 +528,17 @@ int Audio::loadExtra(const std::string& key, const Pcm& p) {
 void Audio::play(int s, Vec3 pos, int ent, int ch, float vol, int group) {
     if (s < 0 || !(d->run || d->offline) || groups[group] <= 0) return;
     std::lock_guard k(d->m);
-    Impl::Voice* best = nullptr;
-    if (ch != CHAN_AUTO)
-        for (auto& v : d->v) if (v.alive && !v.loop && !v.local && v.ent == ent && v.chan == ch) best = &v;
-    if (!best) for (auto& v : d->v) if (!v.alive) { best = &v; break; }
-    // steal the quietest
-    if (!best) {
-        float q = 1e9f;
-        for (auto& v : d->v) if (!v.loop && v.gl + v.gr < q) { q = v.gl + v.gr; best = &v; }
-        if (!best) return;
+    const i64 now = nowNs();
+    Impl::Voice *best = nullptr, *oldest = nullptr, *quiet = nullptr;
+    for (auto& v : d->v) {
+        if (!v.alive) { if (!best) best = &v; continue; }
+        if (v.loop || v.local) continue;
+        if (ent >= 0 && v.ent == ent && v.sound == s && now - v.born < 1000000) return;   // the same thing twice
+        if (ent >= 0 && v.ent == ent && (!oldest || v.born < oldest->born)) oldest = &v;
+        if (!quiet || v.gl + v.gr < quiet->gl + quiet->gr) quiet = &v;
     }
+    if (!best) best = oldest ? oldest : quiet;
+    if (!best) return;
     *best = {};
     best->sound = s;
     best->at = pos;
@@ -433,6 +547,7 @@ void Audio::play(int s, Vec3 pos, int ent, int ch, float vol, int group) {
     best->vol = vol;
     best->group = group;
     best->alive = true;
+    best->born = now;
     d->gains(*best, best->gl, best->gr);
 }
 

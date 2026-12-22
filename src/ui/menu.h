@@ -84,7 +84,7 @@ private:
         std::string need;   // "a&!b&c=3": only shown while every part holds
         bool clearable = false;
     };
-    struct Ask { std::string title, text, yes; std::function<void()> go; };
+    struct Ask { std::string title, text, yes; std::function<void()> go; std::string* field = nullptr; };
     struct Hint { std::string key, what; };
 
     void topBar();
@@ -127,7 +127,15 @@ private:
     int levelshot(const std::string& map);
     bool listKeys(int& index, int count, int scrollId, float rowH, float viewH);
     std::string var(const std::string& n) const { Cvar* c = sh.con->find(n); return c ? c->value : ""; }
-    void set(const std::string& n, const std::string& v) { sh.con->set(n, v); sh.apply(); }
+    void set(const std::string& n, const std::string& v) {
+        sh.con->set(n, v);
+        // the original texture takes no colour, a bright skin does
+        for (std::string who : {"Enemy", "Team"})
+            for (auto part : {"HeadColor", "UpperColor", "LowerColor"})
+                if (n == "cg_" + lower(who) + part && var("cg_" + lower(who) + "Style") == "0" && var("cg_force" + who + "Skin").empty())
+                    sh.con->set("cg_force" + who + "Skin", "bright");
+        sh.apply();
+    }
     void favourite(const std::string& address);
 
     Ui& ui;
@@ -163,9 +171,12 @@ private:
     i64 demosAt_ = 0;
     std::string demoSel_;
     // settings
+    std::map<const Setting*, std::string> foundIn_;   // the page of each search result
+    std::string password_;
     std::string find_, openShown_, colorVar_, hex_, hexVar_, focusVar_, capture_, crossCode_, name_, senseText_, saveName_,
         configSel_;
     const Setting* focus_ = nullptr;
+    bool onlyChanged_ = false;   // the page with everything that is not at its default
     int weapon_ = WP_LIGHTNING, senseGame_ = 0, parts_ = PART_ALL & ~PART_PLAYER, oursParts_ = PART_ALL & ~PART_PLAYER;
     bool killSound_ = false, zoomCross_ = false, configsRead_ = false, canUndo_ = false;
     i64 captureAt_ = 0, soundsAt_ = 0;

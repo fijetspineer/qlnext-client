@@ -1,5 +1,6 @@
 #include "game/crosshair.h"
 #include "game/looks.h"
+#include "core/settings.h"
 
 static Color blend(Color a, Color b, float t) {
     t = std::clamp(t, 0.0f, 1.0f);
@@ -8,10 +9,8 @@ static Color blend(Color a, Color b, float t) {
 }
 
 Color crosshairWheel(int i) {
-    if (i < 1 || i >= 26) return {255, 255, 255, 255};
-    const float h = float(i - 1) / 25 * 6;
-    auto k = [&](float o) { return u8(255 * std::clamp(std::fabs(std::fmod(h + o, 6.0f) - 3) - 1, 0.0f, 1.0f)); };
-    return {k(0), k(4), k(2), 255};
+    const u32 k = u32(strtoul(wheelColor(i), nullptr, 16));
+    return {u8(k >> 16), u8(k >> 8), u8(k), 255};
 }
 
 Crosshair crosshairFromSettings(Console& c) {
@@ -65,21 +64,10 @@ void crosshairToSettings(Console& c, const Crosshair& x) {
 }
 
 CrosshairReaction reactionFromSettings(Console& c) {
-    // Quake Live's eight hit colours, for configs that only have the number
-    static const Color old[8] = {
-        {255, 255, 255, 255},
-        {255, 40, 40, 255},
-        {60, 255, 60, 255},
-        {255, 235, 60, 255},
-        {70, 110, 255, 255},
-        {60, 235, 255, 255},
-        {255, 80, 255, 255},
-        {255, 255, 255, 255}
-    };
     CrosshairReaction r;
     r.mode = CrosshairReaction::Mode(std::clamp(c.find("cg_crosshairHitStyle")->i, 0, 4));
     r.part = CrosshairReaction::Part(std::clamp(c.find("cg_crosshairHitPart")->i, 0, 3));
-    r.hit = toColor(c.find("cg_crosshairHitRGB")->value, old[std::clamp(c.find("cg_crosshairHitColor")->i, 0, 7)]);
+    r.hit = toColor(c.find("cg_crosshairHitRGB")->value, crosshairWheel(c.find("cg_crosshairHitColor")->i));
     r.strong = toColor(c.find("cg_crosshairHitRGB2")->value, {255, 235, 60, 255});
     r.killColor = !c.find("cg_crosshairKillRGB")->value.empty();
     r.kill = toColor(c.find("cg_crosshairKillRGB")->value, r.hit);

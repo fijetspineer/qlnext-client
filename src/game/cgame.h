@@ -5,6 +5,7 @@
 #include "audio/audio.h"
 #include "core/cvar.h"
 #include "game/fights.h"
+#include "game/vitals.h"
 #include "game/looks.h"
 #include "game/crosshair.h"
 #include "game/aim.h"
@@ -68,6 +69,7 @@ public:
     bool ready() const { return mapLoaded_ && !snaps_.empty(); }
     double newestTime() const { return snaps_.empty() ? 0 : snaps_.back().serverTime; }
     double oldestTime() const { return snaps_.empty() ? 0 : snaps_.front().serverTime; }
+    int doneCommand() const { return snaps_.empty() ? 0 : snaps_.back().ps.commandTime; }   // the server has used it
     const PlayerState* playerState() const { return haveState_ ? &pred_ : nullptr; }   // stays valid between frames
     bool showScores = false, showChat = false;
     int weaponSelect = 0;
@@ -100,6 +102,7 @@ public:
     void renderBackdrop(double ms, Preview p, float sx, float sy, double gameTime = -1);
     // instant hits: agreed with the server, not confirmed, not foreseen
     struct { int right = 0, wrong = 0, missed = 0; double lead = 0; } guessStats;
+    bool showAcc = false;
     bool hidden = false;   // keep playing, but let the preview draw this frame
     bool attention = false;   // a match is starting, it is your turn, or somebody said your name
     void loadBackdrop(const std::string& map);
@@ -171,6 +174,7 @@ private:
         int legs = -1, torso = -1, head = -1, skinL = -1, skinU = -1, skinH = -1;
         std::array<Anim, 34> anims;
         bool fixedLegs = false, fixedTorso = false;
+        std::string steps = "step";   // what its feet sound like
     };
     struct Client {
         bool valid = false;
@@ -234,7 +238,7 @@ private:
         Lerp& up);
     PlayerModel& playerModel(const std::string& model, const std::string& head, const std::string& skin);
     void addFx(double t);
-    void explode(int weapon, Vec3 p, Vec3 n, double t);
+    void explode(int weapon, Vec3 p, Vec3 n, double t, bool quiet = false);
     void railTrail(int client, Vec3 from, Vec3 to, double t);
     // Shots the player has fired that the server has not shown yet.
     struct Shot {
@@ -274,6 +278,18 @@ private:
     double muzzleAt_ = -1;
     void hitArrival(const Snapshot& s);
     bool hitsAtArrival(const PlayerState& p) const;
+    // During a fight nobody else is heard, except who hurts you.
+    struct Rival {
+        int who = -1, other = -1;
+        double until = 0, otherUntil = 0;
+    } rival_;
+    int fightAt_ = 0;
+    void findRival(const Snapshot& s, int attacker, bool hurt);
+    bool alone() const { return rival_.who >= 0 && now_ < rival_.until; }
+    bool muted(int client) const {
+        return alone() && !previewing_ && client >= 0 && client < 64 && client != rival_.who && client != pred_.clientNum
+            && !(client == rival_.other && now_ < rival_.otherUntil);
+    }
     struct Guess { double at; bool played; };
     std::deque<Guess> guesses_;
     float trust_ = 0.9f;
@@ -287,6 +303,13 @@ private:
     int feedbackSound(const char* var, const char* original);
     Color col(const char* var, Color d = {}) const { return toColor(con_.find(var)->value, d); }
     int sound(const std::string& n) { return audio_.load(n); }
+    std::vector<std::string> voiceOf(int client);   // everything a player can say
+    int acc_[16] = {};
+    double accAt_ = -1e9;
+    void hudAccuracy(double t);
+    struct LagPoint { int ping; float loss; };
+    std::deque<LagPoint> lag_;
+    double lagAt_ = 0;
     std::string playerSound(int client, const char* n);
     int random(int n) { rng_ = rng_ * 1664525u + 1013904223u; return int((rng_ >> 16) % u32(std::max(n, 1))); }
     float frnd() { return float(random(65536)) / 65536; }
@@ -301,6 +324,36 @@ private:
     void hudNames(double t);
     void hudTeam(double t);
     void hudItems(double t);
+    // announcer.cpp
+    struct Match {
+        bool known = false, over = false;
+        PlayerState last{};
+        int lastTime = 0, gametype = 0, timelimit = 0, fraglimit = 0, overtime = 0, roundlimit = 0;
+        int warmup = 0, roundWarm = 0, round = 0, warm = 0, pause = 0, resume = 0;   // warm: when it starts, -1 waits for players
+        int second = -1, timeSaid = 0, fragsSaid = 0, low = 0, lowOf = 0, wearing = -1;
+        double fightAt = -1e9, sayAt = 0;
+        std::deque<std::string> queue;
+        struct Medal { int icon, count; double at; };
+        std::deque<Medal> medals;
+        int warmConfig() const;
+    } match_;
+    std::string voice(const std::string& line) const, keyFor(const char* cmd) const;
+    void say(const std::string& line);
+    void sayNow(const std::string& line);
+    void loadVoices();
+    void resetMatch(bool whole);
+    void readMatch();
+    void matchChanged(int configstring, const std::string& was);
+    void matchStep(const PlayerState& p, int time);
+    void matchFrame(double t);
+    int matchClock(double t) const;   // stands still while the match is paused
+    void fight();
+    void countdown(int seconds);
+    void reward(const char* medal, const std::string& line, int count);
+    void awardEvent(int kind, int count);
+    void teamEvent(int kind);
+    void gameOver();
+    void hudNotices(double t);
     bool project(Vec3 p, float& x, float& y, float& depth) const;
     void parseScores(const Console::Args& a);
     Cvar* cv(const char* n, const char* def, const char* help = "") { return con_.cvar(n, def, help); }
@@ -391,7 +444,10 @@ private:
     bool lgHud_ = false;
     float rise_ = 0;
     int boltStyle_ = 0, shotsSeen_ = 0, damageSeen_ = 0, totalHp_ = 0, damageTick_ = 0;
-    float ghostHp_ = 0, ghostAr_ = 0, hurt_ = 0;
+    Vital health_, armor_, pvHealth_, pvArmor_;   // pv: in the settings
+    int vitalsOf_ = -1;   // whose they are
+    bool armorSeen_ = false;   // on this map
+    float hurt_ = 0;
     double hurtAt_ = -1e9;   // interface state
     bool previewing_ = false;
     CEnt pv_;
