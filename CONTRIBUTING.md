@@ -5,5 +5,3 @@
 
 **Want to change something?** Build with `.\build.ps1 -Install` and run `.\build.ps1 -Test`. Movement and hits have to stay
 exactly like the server's.
-
-No cheats, nothing that pretends to be the original client, and no game files please.
