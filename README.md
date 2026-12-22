@@ -9,12 +9,16 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 - own sensitivity, fov, zoom and crosshair for every weapon
 - saves your LG fights: accuracy, damage, who won, where your shots went
 - white, dark or plain walls, enemy colours, custom crosshairs and hit sounds
+- 25 ready-made looks without beams, and one click back to your own
+- outlines on players and map corners, maps that fade into the distance, every player model
 - takes over your Quake Live config and binds
 
 | | |
 |---|---|
 | ![Dark walls](docs/images/close.jpg) | ![Settings for one weapon](docs/images/weapons.jpg) |
 | ![Enemy colours](docs/images/enemies.jpg) | ![Crosshair settings](docs/images/crosshair.jpg) |
+
+![Some of the looks](docs/images/looks.jpg)
 
 ## Install
 

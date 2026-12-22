@@ -27,7 +27,9 @@ int main(int argc, char** argv) {
         {"PsBright", "ps_5_0"},
         {"PsBlur", "ps_5_0"},
         {"PsHaloMask", "ps_5_0"},
-        {"PsHalo", "ps_5_0"}
+        {"PsHalo", "ps_5_0"},
+    {"VsEdge", "vs_5_0"},
+    {"PsEdge", "ps_5_0"}
     };
     for (auto& [name, target] : entries) {
         ID3DBlob *code = nullptr, *err = nullptr;

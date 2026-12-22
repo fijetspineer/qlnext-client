@@ -116,6 +116,7 @@ std::string importConfig(const ConfigFile& c, int parts, Console& con) {
         con.set("r_sky", "1");
         if (auto v = c.get("r_fastskycolor"); !v.empty()) con.set("r_skyColor", v);
     }
+    if (parts & (PART_VIDEO | PART_GAME)) con.set("ui_preset", "");   // an imported look is your own
     if (parts & PART_BINDS && !c.binds.empty()) {
         for (auto& [k, v] : c.binds) { con.bind(k, v); b++; }
         if (con.binding("ESCAPE").empty()) con.bind("ESCAPE", "togglemenu");

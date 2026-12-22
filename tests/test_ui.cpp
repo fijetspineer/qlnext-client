@@ -1,5 +1,5 @@
 // Interface tests without a window or a network: config import, fight statistics, and every menu page rendered
-// offscreen and clicked through.   test_ui <workdir> [outPrefix] [WxH] [pages|clicks|styles]
+// offscreen and clicked through.   test_ui <workdir> [outPrefix] [WxH] [pages|clicks|styles|presets]
 // "pages" and "clicks" are the two halves, to run side by side in different folders; without a word both run.
 #include "ui/menu.h"
 #include "game/looks.h"
@@ -344,13 +344,37 @@ int main(int argc, char** argv) {
             shot(std::string("style_") + p.name);
         }
         menu.tab = Menu::Enemies;
-        for (int k = 1; k < 4; k++) {
+        for (int k = 1; k < 7; k++) {
             con.set("cg_enemyStyle", std::to_string(k));
             con.set("cg_enemyGlow", k == 3 ? "1" : "0");
+            con.set("cg_enemyOutline", k > 3 ? "2.5" : "0");
+            con.set("cg_enemyDetail", k == 4 ? "0.6" : "0");
+            con.set("cg_enemyGun", std::to_string(k % 3));
             con.set("cg_showHitbox", k == 2 ? "1" : "0");
             shot(strf("material_%d", k));
         }
+        menu.tab = Menu::Crosshairs;
+        for (size_t k = kCrosshairs.size() - 3; k < kCrosshairs.size(); k++) {
+            crosshairToSettings(con, kCrosshairs[k].second);
+            con.set("cg_crosshairHitStyle", "4");
+            Crosshair back;
+            check(crosshairFromCode(crosshairCode(kCrosshairs[k].second), back)
+                && crosshairCode(back) == crosshairCode(kCrosshairs[k].second), kCrosshairs[k].first);
+            shot(strf("crosshair_%d", int(k)));
+        }
         return 0;
+    }
+    if (part == "presets") {   // every preset on its page
+        menu.open(Menu::Settings);
+        menu.tab = Menu::Presets;
+        frame(2);
+        shot("preset_00");
+        for (size_t i = 0; i < kPresets.size(); i++) {
+            press("RIGHTARROW");
+            check(con.find("ui_preset")->value == kPresets[i].name, kPresets[i].name);
+            shot(strf("preset_%02d", int(i) + 1));
+        }
+        return fails ? 1 : 0;
     }
     testAim();
     game.lastAim = followLate(48);
@@ -397,12 +421,64 @@ int main(int argc, char** argv) {
         shot("demos");
         menu.offerConfig(dir + "/sample.cfg");
         ui.mouse = {-50, -50};
-        static const char* tn[] = {"player", "mouse", "video", "map", "enemies", "weapons", "crosshair", "hud", "sound",
+        static const char* tn[] = {"presets", "player", "mouse", "video", "map", "enemies", "weapons", "crosshair", "hud", "sound",
             "network", "keys", "configs"};
         for (int i = 0; i < Menu::TabCount; i++) {
             menu.open(Menu::Settings);
             menu.tab = i;
             shot(std::string("set_") + tn[i]);
+        }
+        {   // presets take over a look and give the old one back
+            menu.open(Menu::Settings);
+            menu.tab = Menu::Presets;
+            con.set("ui_preset", "");
+            con.set("ui_presetParts", "15");
+            con.set("cg_enemyUpperColor", "0x123456ff");
+            con.set("r_wallTint", "0.35");
+            con.set("cg_beamWidth", "9");
+            con.set("cg_forceEnemyModel", "santa");
+            const std::string sens = con.find("sensitivity")->value, fov = con.find("cg_fov")->value;
+            frame(2);
+            press("RIGHTARROW");
+            press("RIGHTARROW");
+            int wrong = 0;
+            for (auto& [k, v] : presetValues(kPresets[1], PRESET_ALL, con)) wrong += con.find(k)->value != v;
+            check(!wrong && con.find("ui_preset")->value == "Ink", "a preset sets everything it stands for");
+            check(con.find("cg_forceEnemyModel")->value == "santa", "but keeps the enemy model you picked");
+            check(con.find("sensitivity")->value == sens && con.find("cg_fov")->value == fov,
+                "and leaves mouse and view alone");
+            Menu later(ui, sh);   // as after a restart
+            later.open(Menu::Settings);
+            later.tab = Menu::Presets;
+            ui.key = "HOME";
+            ui.begin(8, 1);
+            later.draw();
+            ui.end();
+            check(con.find("cg_enemyUpperColor")->value == "0x123456ff" && con.find("r_wallTint")->value == "0.35"
+                && con.find("cg_beamWidth")->value == "9" && con.find("ui_preset")->value.empty(),
+                "your own look comes back, even after a restart");
+            r.endFrame();
+            con.set("ui_preset", "Wine");   // left over from an older version
+            con.set("cg_enemyUpperColor", "0x8a0038ff");
+            frame(2);
+            press("RIGHTARROW");
+            press("HOME");
+            check(con.find("cg_enemyUpperColor")->value == "0x123456ff" && con.find("ui_preset")->value.empty(),
+                "a preset that is gone does not cost you your own look");
+        }
+        {   // every installed model can be forced
+            menu.open(Menu::Settings);
+            menu.tab = Menu::Enemies;
+            con.set("cg_forceEnemyModel", "sarge/bright");
+            frame(2);
+            press("DOWNARROW");
+            press("LEFTARROW");
+            check(con.find("cg_forceEnemyModel")->value == "santa/bright", "the model before Sarge is Santa");
+            con.set("cg_forceEnemySkin", "bright");
+            con.set("cg_enemyStyle", "2");
+            press("ENTER");
+            shot("models");
+            menu.escape();
         }
         {   // the keyboard alone
             menu.open(Menu::Settings);
@@ -490,7 +566,7 @@ int main(int argc, char** argv) {
     }
     con.set("cg_drawInputCmds", "0");
     menu.open(Menu::Settings);
-    menu.tab = 4;
+    menu.tab = Menu::Enemies;
     frame(30);
     std::sort(cost.begin(), cost.end());
     logf("ok   menu frame CPU p50 %.2f ms, p99 %.2f ms", cost[cost.size() / 2], cost[cost.size() * 99 / 100]);

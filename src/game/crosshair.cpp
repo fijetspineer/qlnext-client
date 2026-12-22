@@ -30,6 +30,10 @@ Crosshair crosshairFromSettings(Console& c) {
     x.circle = F("cg_chCircle");
     x.rotate = F("cg_chRotate");
     x.top = c.find("cg_chTop")->i;
+    x.square = F("cg_chSquare");
+    x.open = std::clamp(F("cg_chSquareOpen"), 0.0f, 0.9f);
+    x.dotColor = toColor(c.find("cg_chDotRGB")->value, {0, 0, 0, 0});
+    x.dark = toColor(c.find("cg_chOutlineRGB")->value, {0, 0, 0, 255});
     return x;
 }
 
@@ -53,6 +57,10 @@ void crosshairToSettings(Console& c, const Crosshair& x) {
         S("cg_chCircle", x.circle);
         S("cg_chRotate", x.rotate);
         S("cg_chTop", x.top);
+        S("cg_chSquare", x.square);
+        S("cg_chSquareOpen", x.open);
+        c.set("cg_chDotRGB", x.dotColor.a ? toHex(x.dotColor) : "");
+        c.set("cg_chOutlineRGB", toHex(x.dark));
     }
 }
 
@@ -69,7 +77,7 @@ CrosshairReaction reactionFromSettings(Console& c) {
         {255, 255, 255, 255}
     };
     CrosshairReaction r;
-    r.mode = CrosshairReaction::Mode(std::clamp(c.find("cg_crosshairHitStyle")->i, 0, 3));
+    r.mode = CrosshairReaction::Mode(std::clamp(c.find("cg_crosshairHitStyle")->i, 0, 4));
     r.part = CrosshairReaction::Part(std::clamp(c.find("cg_crosshairHitPart")->i, 0, 3));
     r.hit = toColor(c.find("cg_crosshairHitRGB")->value, old[std::clamp(c.find("cg_crosshairHitColor")->i, 0, 7)]);
     r.strong = toColor(c.find("cg_crosshairHitRGB2")->value, {255, 235, 60, 255});
@@ -79,6 +87,7 @@ CrosshairReaction reactionFromSettings(Console& c) {
     r.time = std::max(c.find("cg_crosshairHitTime")->f, 20.0f);
     r.grow = c.find("cg_crosshairPulse")->f;
     r.markers = c.find("cg_hitMarker")->i;
+    r.markerSize = std::clamp(c.find("cg_hitMarkerSize")->f, 0.3f, 4.0f);
     r.marker = toColor(c.find("cg_hitMarkerColor")->value);
     return r;
 }
@@ -91,9 +100,14 @@ std::string crosshairCode(const Crosshair& x) {
         if (s.back() == '.') s.pop_back();
         return s;
     };
+    std::string more;   // only what is used, so older codes stay the same
+    if (x.square > 0) more += " Q" + n(x.square);
+    if (x.square > 0 && x.open > 0) more += " K" + n(x.open * 100);
+    if (x.dotColor.a) more += strf(" @%02X%02X%02X", x.dotColor.r, x.dotColor.g, x.dotColor.b);
+    if (x.dark.r | x.dark.g | x.dark.b) more += strf(" !%02X%02X%02X", x.dark.r, x.dark.g, x.dark.b);
     const std::string tail = strf(" A%d #%02X%02X%02X", int(x.opacity * 100 + 0.5f), x.color.r, x.color.g, x.color.b);
     return x.type ? "QX1 L" + n(x.length) + " G" + n(x.gap) + " T" + n(x.thick) + " O" + n(x.outline) + " D" + n(x.dot)
-        + " C" + n(x.circle) + " R" + n(x.rotate) + " U" + (x.top ? "1" : "0") + tail
+        + " C" + n(x.circle) + " R" + n(x.rotate) + " U" + (x.top ? "1" : "0") + more + tail
         : "QX1 I" + std::to_string(x.image) + " S" + n(x.size) + tail;
 }
 
@@ -110,6 +124,12 @@ bool crosshairFromCode(const std::string& s, Crosshair& o) {
             any = true;
             continue;
         }
+        if ((p[0] == '@' || p[0] == '!') && p.size() == 7) {
+            Color& to = p[0] == '@' ? x.dotColor : x.dark;
+            to = toColor("0x" + p.substr(1) + "ff", to);
+            any = true;
+            continue;
+        }
         const float v = float(atof(p.c_str() + 1));
         any = true;
         switch (p[0]) {
@@ -123,6 +143,8 @@ bool crosshairFromCode(const std::string& s, Crosshair& o) {
         case 'C': x.circle = std::clamp(v, 0.0f, 80.0f); break;
         case 'R': x.rotate = std::clamp(v, 0.0f, 90.0f); break;
         case 'U': x.top = v != 0; break;
+        case 'Q': x.square = std::clamp(v, 0.0f, 60.0f); break;
+        case 'K': x.open = std::clamp(v / 100, 0.0f, 0.9f); break;
         case 'A': x.opacity = std::clamp(v / 100, 0.1f, 1.0f); break;
         default: break;
         }
@@ -145,6 +167,13 @@ static Crosshair make(float l, float g, float t, float o, float d, float c, Colo
     return x;
 }
 
+static Crosshair square(float s, float open, float d, float rot, Color k) {
+    Crosshair x = make(0, 0, 2, 1, d, 0, k, true, rot);
+    x.square = s;
+    x.open = open;
+    return x;
+}
+
 const std::vector<std::pair<const char*, Crosshair>> kCrosshairs = {
     {"Dot", make(0, 0, 2, 1, 4, 0, {0, 255, 255, 255})},
     {"Big dot", make(0, 0, 2, 1, 8, 0, {90, 255, 120, 255})},
@@ -157,7 +186,10 @@ const std::vector<std::pair<const char*, Crosshair>> kCrosshairs = {
     {"Beam ring", make(0, 0, 3, 1, 0, 20, {0, 255, 255, 255})},
     {"Ring and cross", make(6, 14, 2, 1, 2, 14, {255, 120, 220, 255})},
     {"X", make(8, 5, 2, 1, 0, 0, {90, 255, 120, 255}, true, 45)},
-    {"Heavy", make(12, 6, 4, 1.5f, 4, 0, {255, 70, 70, 255})}
+    {"Heavy", make(12, 6, 4, 1.5f, 4, 0, {255, 70, 70, 255})},
+    {"Square", square(8, 0, 2, 0, {255, 255, 255, 255})},
+    {"Corners", square(12, 0.6f, 2, 0, {0, 255, 255, 255})},
+    {"Diamond", square(9, 0, 2, 45, {255, 230, 60, 255})}
 };
 
 void drawCrosshairAt(Renderer& r, const Crosshair& x, const CrosshairReaction& re, const CrosshairState& s, float cx,
@@ -172,6 +204,7 @@ void drawCrosshairAt(Renderer& r, const Crosshair& x, const CrosshairReaction& r
         if (re.fade) amount = std::min(amount * 1.35f, 1.0f);
         switch (re.mode) {
         case CrosshairReaction::Damage: hot = blend(re.hit, re.strong, float(s.damage - 5) / 95); break;
+        case CrosshairReaction::Each: hot = s.streak & 1 ? re.hit : re.strong; break;
         case CrosshairReaction::Streak: hot = blend(re.hit, re.strong, float(s.streak - 1) / 14); break;
         default: hot = re.hit;
         }
@@ -199,8 +232,8 @@ void drawCrosshairAt(Renderer& r, const Crosshair& x, const CrosshairReaction& r
         }
     } else {
         const Color lines = shade(x.color, all || P == CrosshairReaction::Lines),
-            dot = shade(x.color, all || P == CrosshairReaction::Dot);
-        Color dark = shade({0, 0, 0, 255}, P == CrosshairReaction::Outline);
+            dot = shade(x.dotColor.a ? x.dotColor : x.color, all || P == CrosshairReaction::Dot);
+        Color dark = shade(x.dark, P == CrosshairReaction::Outline);
         dark.a = u8(float(al) * (P == CrosshairReaction::Outline ? 0.85f + 0.15f * amount : 0.85f));
         const float len = x.length * k * grow, gap = x.gap * k * grow, w = std::max(x.thick * k, 1.0f),
             out = x.outline * k, d = x.dot * k, rad = x.circle * k * grow, rot = deg2rad(x.rotate);
@@ -214,6 +247,35 @@ void drawCrosshairAt(Renderer& r, const Crosshair& x, const CrosshairReaction& r
                         cx + sx * std::max(gap + len, gap + w / 2 + 0.5f),
                         cy + sy * std::max(gap + len, gap + w / 2 + 0.5f), w + e * 2, pass ? lines : dark);
                 }
+            if (float q = x.square * k * grow; q > 0) {
+                const Color c = pass ? lines : dark;
+                const float h = w / 2 + e;
+                if (rot == 0) {   // whole pixels, and no spot painted twice
+                    q = std::round(q);
+                    const float in = x.open > 0 ? q * x.open - e : 0;   // where each half of a side ends
+                    for (float sx : {-1.0f, 1.0f})
+                        for (float sy : {-1.0f, 1.0f}) {
+                            const float x0 = cx + sx * (q + h), x1 = cx + sx * in, y0 = cy + sy * (q - h),
+                                y1 = cy + sy * in;
+                            r.box(std::min(x0, x1), cy + sy * q - h, std::fabs(x1 - x0), h * 2, {c, c, {}, 0, 0, false});
+                            if ((y0 - y1) * sy > 0)
+                                r.box(cx + sx * q - h, std::min(y0, y1), h * 2, std::fabs(y1 - y0),
+                                    {c, c, {}, 0, 0, false});
+                        }
+                } else {
+                    const float sn = std::sin(rot), cs = std::cos(rot), in = x.open > 0 ? q * x.open : 0;
+                    auto side = [&](float ax, float ay, float bx, float by) {
+                        r.line(cx + ax * cs - ay * sn, cy + ax * sn + ay * cs, cx + bx * cs - by * sn,
+                            cy + bx * sn + by * cs, h * 2, c);
+                    };
+                    for (float o : {-1.0f, 1.0f}) {
+                        side(-q, o * q, -in, o * q);
+                        side(q, o * q, in, o * q);
+                        side(o * q, -q, o * q, -in);
+                        side(o * q, q, o * q, in);
+                    }
+                }
+            }
             if (rad > 0) r.ring(cx, cy, rad, w + e * 2, 0, 1, pass ? lines : dark);
             if (d > 0) {
                 const Color q = pass ? dot : dark;
@@ -226,7 +288,7 @@ void drawCrosshairAt(Renderer& r, const Crosshair& x, const CrosshairReaction& r
         const bool kill = sinceKill >= 0 && sinceKill < 420;
         const double q = kill ? sinceKill / 420 : re.markers == 1 && since >= 0 ? since / 170 : 2;
         if (q >= 1) return;
-        const float m = k * (kill ? 1.5f : 1), a0 = 9 * m, a1 = 18 * m;
+        const float m = k * (kill ? 1.5f : 1) * re.markerSize, a0 = 9 * m, a1 = 18 * m;
         Color c = kill && re.killColor ? re.kill : re.marker;
         c.a = u8(255 * (1 - q * q));
         for (int i = 0; i < 4; i++) {

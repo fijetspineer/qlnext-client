@@ -22,11 +22,21 @@ static const LookVar kVars[] = {
     {"r_gridColor", "0x6b7c98ff", ""},
     {"r_gridStrength", "0.45", "0-1"},
     {"r_gridSize", "64", "units between lines; a player is 30 wide"},
+    {"r_gridStyle", "0", "0 lines, 1 crosses, 2 dots, 3 squares"},
+    {"r_gridWidth", "1", "0.5-6"},
+    {"r_edges", "0", "lines on the corners of the map, 0-1"},
+    {"r_edgeColor", "0x000000ff", ""},
+    {"r_edgeWidth", "1.5", "pixels"},
+    {"r_corners", "0", "walls get lighter or darker by direction, 0-1"},
+    {"r_fade", "0", "the map fades into one colour far away, players do not, 0-1"},
+    {"r_fadeColor", "0x8a93a0ff", ""},
+    {"r_fadeDistance", "1500", "units"},
     {"r_sky", "0", "0 original, 1 one colour"},
     {"r_skyColor", "0x23262dff", ""},
     {"r_saturation", "1.05", "whole picture"},
     {"r_contrast", "1", ""},
-    {"r_sharpen", "0", "0-1"}
+    {"r_sharpen", "0", "0-1"},
+    {"r_shadowLift", "0", "brightens only the dark parts, 0-1"}
 };
 
 const std::vector<MapStyle> kMapStyles = {
@@ -42,6 +52,14 @@ const std::vector<MapStyle> kMapStyles = {
 
 void registerLookVars(Console& con) {
     for (auto& v : kVars) con.cvar(v.name, v.def, v.help);
+    con.cvar("ui_preset", "", "the preset in use, empty for your own look");
+    con.cvar("ui_presetParts", "15", "1 map, 2 players, 4 no beams, 8 crosshair colours");
+}
+
+std::vector<std::string> lookVars() {
+    std::vector<std::string> r;
+    for (auto& v : kVars) r.push_back(v.name);
+    return r;
 }
 
 Color toColor(const std::string& h, Color fb) {
@@ -92,7 +110,16 @@ void applyLook(Console& con, RenderSettings& s) {
     l.grid[3] = grid > 0 ? F("r_gridStrength", 0, 1) : 0;
     l.gridWhere = std::clamp(grid - 1, 0, 2);
     l.gridSize = F("r_gridSize", 8, 2048);
-    l.gridWidth = 1;
+    l.gridWidth = F("r_gridWidth", 0.5f, 8);
+    l.gridStyle = std::clamp(V("r_gridStyle")->i, 0, 3);
+    C("r_edgeColor", l.edge);
+    l.edge[3] = F("r_edges", 0, 1);
+    l.edgeWidth = F("r_edgeWidth", 0.5f, 6);
+    l.corners = F("r_corners", 0, 1);
+    C("r_fadeColor", l.fade);
+    l.fade[3] = F("r_fade", 0, 1);
+    l.fadeDistance = F("r_fadeDistance", 200, 8000);
+    s.shadowLift = F("r_shadowLift", 0, 1);
     l.plainSky = V("r_sky")->i ? 1.0f : 0.0f;
     C("r_skyColor", l.sky);
     l.bloom = F("r_bloomStrength", 0, 2);

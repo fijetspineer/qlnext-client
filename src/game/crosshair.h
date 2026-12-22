@@ -10,13 +10,15 @@ struct Crosshair {
     float opacity = 1;   // type 0: one of the game's pictures, 1: drawn from the parts below
     float length = 8, gap = 4, thick = 2, outline = 1, dot = 1, circle = 0, rotate = 0;
     bool top = true;
+    float square = 0, open = 0;   // half its side, and how much of each side is missing
+    Color dotColor{0, 0, 0, 0}, dark{0, 0, 0, 255};   // no alpha: like the rest
 };
 struct CrosshairReaction {
-    enum Mode { None, One, Damage, Streak } mode = One;
+    enum Mode { None, One, Damage, Streak, Each } mode = One;
     enum Part { All, Dot, Lines, Outline } part = All;
     Color hit{255, 60, 60, 255}, strong{255, 255, 60, 255}, kill{255, 60, 60, 255}, marker{255, 255, 255, 255};
     bool killColor = false, fade = true;
-    float time = 200, grow = 0;
+    float time = 200, grow = 0, markerSize = 1;
     int markers = 0;
 };
 // live false: resting

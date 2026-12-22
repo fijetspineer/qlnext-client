@@ -1,3 +1,4 @@
+#include "render/edges.h"
 #include "render/renderer.h"
 #include "render/texture_work.h"
 #include "render/font.h"
@@ -55,7 +56,7 @@ namespace {
         int numLights;
         float lightScale, fullbright, vertexLight, bicubic;
         float lightCap, lightPost, whiteWalls, gridWhere;
-        float wall[4], floor[4], ceiling[4], pattern[4], patParm[4], world[4], sky[4];
+        float wall[4], floor[4], ceiling[4], pattern[4], patParm[4], world[4], sky[4], fade[4], edge[4], edgeParm[4];
         struct {
             Vec3 pos;
             float radius;
@@ -75,7 +76,7 @@ namespace {
         Vec3 fogMin;
         float outline;
         Vec3 fogMax;
-        float unused;
+        float detail;
         u32 ofsUv, style;
         float flash;
         u32 halo;
@@ -86,6 +87,8 @@ namespace {
     };
     struct PostCb {
         float exposure, gammaInv, saturation, bloom, tx, ty, contrast, sharpen;
+        float rim[2][2][4];   // glow, line
+        float lift, pad[3];
     };
     struct WorldVert {
         Vec3 pos;
@@ -176,7 +179,12 @@ struct Renderer::Impl {
     Ref<ID3D11Texture2D> haloMs, haloMask, haloTex[2];
     Ref<ID3D11RenderTargetView> haloMsRtv, haloMaskRtv, haloRtv[2];
     Ref<ID3D11ShaderResourceView> haloMaskSrv, haloSrv[2];
-    float haloPower = 0;
+    bool rimUsed = false;
+    Ref<ID3D11VertexShader> vsEdge;
+    Ref<ID3D11PixelShader> psEdge;
+    Ref<ID3D11ShaderResourceView> edges;
+    u32 numEdges = 0;
+    bool edgesKnown = false;
     Ref<ID3D11PixelShader> psStage, psSky, psUi, psPost, psBright, psBlur;
     Ref<ID3D11InputLayout> ilWorld, ilPoly, ilUi;
     Ref<ID3D11SamplerState> sWrap, sClamp, sLin;
@@ -479,6 +487,8 @@ struct Renderer::Impl {
         dev->CreatePixelShader(kPsStage, sizeof kPsStage, nullptr, &psStage);
         dev->CreatePixelShader(kPsHaloMask, sizeof kPsHaloMask, nullptr, &psHaloMask);
         dev->CreatePixelShader(kPsHalo, sizeof kPsHalo, nullptr, &psHalo);
+        dev->CreateVertexShader(kVsEdge, sizeof kVsEdge, nullptr, &vsEdge);
+        dev->CreatePixelShader(kPsEdge, sizeof kPsEdge, nullptr, &psEdge);
         dev->CreatePixelShader(kPsSky, sizeof kPsSky, nullptr, &psSky);
         dev->CreatePixelShader(kPsUi, sizeof kPsUi, nullptr, &psUi);
         dev->CreatePixelShader(kPsPost, sizeof kPsPost, nullptr, &psPost);
@@ -1011,6 +1021,33 @@ struct Renderer::Impl {
         if (SUCCEEDED(dev->CreateTexture3D(&t, &s, &x))) dev->CreateShaderResourceView(x.p, nullptr, &gridSrv);
     }
 
+    void buildEdges() {   // only once somebody wants to see them; takes a moment on big maps
+        edgesKnown = true;
+        edges = {};
+        std::vector<int> s, extra;
+        for (auto& gr : groups) {
+            const Material& m = mats[size_t(gr.material)].m;
+            if (gr.cpuSprite || gr.inlineModel || m.sky || m.nodraw) continue;
+            for (int i : gr.surfs)
+                if (!(map->shaders[size_t(map->surfaces[size_t(i)].shader)].contents & MASK_WATER))
+                    (m.sort > 3 ? extra : s).push_back(i);
+        }
+        const i64 t = nowNs();
+        const std::vector<MapEdge> e = findEdges(*map, s, extra);
+        numEdges = u32(e.size());
+        logf("map outlines: %u lines in %.0f ms", numEdges, nsToMs(nowNs() - t));
+        if (e.empty()) return;
+        D3D11_BUFFER_DESC b{};
+        b.ByteWidth = UINT(e.size() * sizeof(MapEdge));
+        b.Usage = D3D11_USAGE_IMMUTABLE;
+        b.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        b.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        b.StructureByteStride = sizeof(MapEdge);
+        D3D11_SUBRESOURCE_DATA d{e.data(), 0, 0};
+        Ref<ID3D11Buffer> x;
+        if (SUCCEEDED(dev->CreateBuffer(&b, &d, &x))) dev->CreateShaderResourceView(x.p, nullptr, &edges);
+    }
+
     void updateVisibility(const View& v) {
         int c = map->leafCluster(map->leafAt(v.origin));
         bool area = v.areamask && memcmp(visArea, v.areamask, 32);
@@ -1270,6 +1307,7 @@ void Renderer::applySettings() {
 void Renderer::loadMap(const Map* m) {
     d->cur.textureQuality = set.textureQuality;
     d->cur.picmip = set.picmip;
+    d->edgesKnown = false;
     d->buildMap(m);
 }
 
@@ -1443,7 +1481,7 @@ void Renderer::beginFrame() {
     d->ui.clear();
     d->uiRuns.clear();
     d->clips.clear();
-    d->haloPower = 0;
+    d->rimUsed = false;
     d->frameStart = nowNs();
     stats.draws = stats.triangles = 0;
 }
@@ -1537,8 +1575,14 @@ void Renderer::renderView(const View& v) {
         o[2] = x;
         o[3] = y;
     };
-    put(fc.patParm, std::max(lk.gridSize, 4.0f), lk.gridWidth, 0, 0);
-    put(fc.world, lk.saturation, lk.brightness, 0, 0);
+    put(fc.patParm, std::max(lk.gridSize, 4.0f), lk.gridWidth, float(lk.gridStyle), 0);
+    put(fc.world, lk.saturation, lk.brightness, lk.corners, 0);
+    memcpy(fc.fade, lk.fade, 16);
+    memcpy(fc.edge, lk.edge, 16);
+    put(fc.edgeParm, std::max(lk.edgeWidth * float(g.rh) / 1440, 1.0f), float(g.rw), float(g.rh),
+        1 / std::max(lk.fadeDistance, 50.0f));
+    const bool lined = world && lk.edge[3] > 0;
+    if (lined && !g.edgesKnown) g.buildEdges();
     put(fc.sky, lk.sky[0], lk.sky[1], lk.sky[2], lk.plainSky);
     fc.bump = set.textureQuality ? set.bump : 0;
     fc.spec = set.specular;
@@ -1660,12 +1704,14 @@ void Renderer::renderView(const View& v) {
             o.outline = e.outline;
             o.style = u32(e.style);
             o.flash = e.flash;
-            o.halo = u32(e.halo.r) | u32(e.halo.g) << 8 | u32(e.halo.b) << 16;
-            if (e.haloPower > 0) g.haloPower = std::max(g.haloPower, e.haloPower);
+            o.detail = e.detail;
+            o.halo = u32(e.rim);
+            const bool rim = e.rim > 0 && set.rim[size_t(e.rim - 1)].on();
+            g.rimUsed |= rim;
             g.items.push_back({
                 g.mats[size_t(mat)].m.sort, order, mat, &md, int(si), s.firstIndex, s.numIndexes, 0,
                 g.push(&o, sizeof o), K_MODEL, bool(e.flags & RF_VIEWMODEL), e.shaderTime, e.color,
-                dot(e.origin - v.origin, f), e.style > 0, e.haloPower > 0
+                dot(e.origin - v.origin, f), e.style > 0, rim
             });
         }
     }
@@ -1817,9 +1863,34 @@ void Renderer::renderView(const View& v) {
                 stats.draws++;
             }
     }
+    bool lines = lined && g.edges;
+    auto drawLines = [&] {   // after the solid map and before everything else, so players cover them
+        lines = false;
+        Stage over;
+        over.blended = true;
+        over.src = Blend::SrcAlpha;
+        over.dst = Blend::InvSrcAlpha;
+        c->IASetInputLayout(nullptr);
+        c->VSSetShader(g.vsEdge.p, nullptr, 0);
+        c->PSSetShader(g.psEdge.p, nullptr, 0);
+        c->VSSetShaderResources(5, 1, &g.edges.p);
+        c->OMSetBlendState(g.blend(over), nullptr, ~0u);
+        c->OMSetDepthStencilState(g.depth[0][0].p, 0);
+        c->RSSetState(g.raster[2][0].p);
+        c->RSSetViewports(1, &vp);
+        gun = false;
+        c->Draw(g.numEdges * 6, 0);
+        stats.draws++;
+        kind = -1;
+        lr = nullptr;
+        lo = ~0u;
+        last = {};
+        last.stage = ~0u;
+    };
     for (auto& dr : g.draws) {
         auto& it = *dr.it;
         const int k = dr.kind;
+        if (lines && (it.kind != K_WORLD || it.sort > 3)) drawLines();
         if (k != kind) {
             kind = k;
             bound = nullptr;
@@ -1874,7 +1945,8 @@ void Renderer::renderView(const View& v) {
             stats.triangles += int(dr.count / 3);
         }
     }
-    if (g.haloPower > 0) {   // silhouettes, tested against the finished scene's depth: hidden parts leave no trace
+    if (lines) drawLines();
+    if (g.rimUsed) {   // silhouettes, tested against the finished scene's depth: hidden parts leave no trace
         g.haloTargets();
         const float none[4] = {};
         c->ClearRenderTargetView(g.haloMsRtv.p, none);
@@ -2141,7 +2213,7 @@ void Renderer::endFrame() {
         c->PSSetShader(ps, nullptr, 0);
         c->Draw(3, 0);
     };
-    if (g.haloPower > 0) {   // blur the silhouettes and lay the result around them
+    if (g.rimUsed) {   // blur the silhouettes and lay the result around them
         if (g.haloMs) c->ResolveSubresource(g.haloMask.p, 0, g.haloMs.p, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
         const int bw = std::max(g.rw / 4, 1), bh = std::max(g.rh / 4, 1);
         const float unit = set.haloSize * float(g.rh) / 1440;
@@ -2149,7 +2221,8 @@ void Renderer::endFrame() {
         q.tx = 1.0f / float(g.rw);
         q.ty = 0;
         pass(g.haloRtv[0].p, bw, bh, g.psBlur.p, g.haloMaskSrv.p, nullptr, q);
-        for (int i = 0; i < 4; i++) {
+        const bool glows = set.rim[0].glow[3] > 0 || set.rim[1].glow[3] > 0;
+        for (int i = 0; i < (glows ? 4 : 1); i++) {
             const float st = (0.7f + float(i) * 0.75f) * unit;
             q.tx = st / float(bw);
             q.ty = 0;
@@ -2163,7 +2236,13 @@ void Renderer::endFrame() {
         over.src = Blend::One;
         over.dst = Blend::InvSrcAlpha;
         c->OMSetBlendState(g.blend(over), nullptr, ~0u);
-        q.exposure = g.haloPower;
+        q.tx = 1.0f / float(g.rw);
+        q.ty = 1.0f / float(g.rh);
+        for (int i = 0; i < 2; i++) {
+            memcpy(q.rim[0][i], set.rim[i].glow, 16);
+            memcpy(q.rim[1][i], set.rim[i].line, 16);
+            if (q.rim[1][i][3] > 0) q.rim[1][i][3] = std::max(q.rim[1][i][3] * float(g.rh) / 1440, 1.0f);
+        }
         pass(g.hdrRtv.p, g.rw, g.rh, g.psHalo.p, g.haloSrv[0].p, g.haloMaskSrv.p, q);
         c->OMSetBlendState(nullptr, nullptr, ~0u);
     }
@@ -2191,7 +2270,10 @@ void Renderer::endFrame() {
         1.0f / float(g.rw),
         1.0f / float(g.rh),
         set.contrast,
-        set.sharpen
+        set.sharpen,
+        {},
+        std::clamp(set.shadowLift, 0.0f, 1.0f),
+        {}
     };
     pass(g.backRtv.p, g.w, g.h, g.psPost.p, g.hdrSrv.p, g.bloomSrv[0].p, p);
     g.mark(2);

@@ -23,9 +23,12 @@ cbuffer Frame : register(b0) {
     float lightCap, lightPost, whiteWalls, gridWhere;
     float4 wallColor, floorColor, ceilColor;   // rgb, a = how much it replaces the texture
     float4 patColor;   // grid lines: rgb, a = strength
-    float4 patParm;   // size, line width
-    float4 worldParm;   // saturation, brightness
+    float4 patParm;   // size, line width, 0 lines 1 crosses 2 dots 3 squares
+    float4 worldParm;   // saturation, brightness, how much walls differ by direction
     float4 skyFlat;   // a = 1 replaces the sky by this colour
+    float4 fadeColor;   // what the map fades into far away, a = how much
+    float4 edgeColor;   // lines on corners
+    float4 edgeParm;   // width in pixels, picture size, 1 / fade distance
     Light lights[16];
 };
 
@@ -42,7 +45,7 @@ cbuffer Obj : register(b1) {
     float3 fogMin;
     float outline;
     float3 fogMax;
-    float objPad;
+    float objDetail;
     uint ofsUv;
     uint objStyle;
     float objFlash;
@@ -209,6 +212,8 @@ float fogAmount(float3 w) {
 float3 styled(float3 c, float3 n) {   // the colour a surface has before light falls on it
     float4 s = n.z > 0.7 ? floorColor : n.z < -0.7 ? ceilColor : wallColor;
     c = lerp(c, s.rgb, s.a);
+    // every direction gets its own brightness, as if the sun stood high to one side
+    if (worldParm.z > 0) c *= 1 + worldParm.z * (dot(n, float3(0.42, 0.24, 0.3)) - 0.12);
     return max(lerp(dot(c, float3(0.299, 0.587, 0.114)).xxx, c, worldParm.x), 0) * worldParm.y;
 }
 
@@ -219,10 +224,32 @@ float3 grid(float3 c, float3 p, float3 n, float px) {
     float s = patParm.x, w = patParm.y;
     float3 a = abs(n);
     float2 q = a.z >= a.x && a.z >= a.y ? p.xy : a.x > a.y ? p.yz : p.xz, g = abs(frac(q / s + 0.5) - 0.5) * s;
-    float l = 1 - smoothstep(w * 0.5, w * 0.5 + max(px, 0.02) * 1.5, min(g.x, g.y));
+    float soft = max(px, 0.02) * 1.5, l, mean;
+    if (patParm.z < 0.5) {   // lines
+        l = 1 - smoothstep(w * 0.5, w * 0.5 + soft, min(g.x, g.y));
+        mean = w * 2 / s;
+    } else if (patParm.z < 1.5) {   // crosses
+        float arm = s * 0.11;
+        l = (1 - smoothstep(w * 0.5, w * 0.5 + soft, min(g.x, g.y))) * (1 - smoothstep(arm, arm + soft, max(g.x, g.y)));
+        mean = w * arm * 4 / (s * s);
+    } else if (patParm.z < 2.5) {   // dots
+        float r = w * 1.6;
+        l = 1 - smoothstep(r, r + soft, length(g));
+        mean = 3.14 * r * r / (s * s);
+    } else {   // squares, like a chess board
+        float2 d = (frac(q / (s * 2)) - 0.5) * s * 2, e = clamp((abs(d) - s * 0.5) / soft + 0.5, 0, 1);
+        l = lerp(e.x, 1 - e.x, e.y);
+        mean = 0.5;
+    }
     // far away: the average, so nothing shimmers
-    l = lerp(l, saturate(w * 2 / s), saturate(px * 3 / s - 0.4));
+    l = lerp(l, saturate(mean), saturate(px * 3 / s - 0.4));
     return lerp(c, patColor.rgb, saturate(l * patColor.a));
+}
+
+// Only the map fades, never a player: the further away, the more they stand out.
+float fadeAmount(float3 p) {
+    float x = length(p - eye) * edgeParm.w;
+    return fadeColor.a * (1 - exp(-x * x));
 }
 
 // ---- player materials ---------------------------------------------------------------------------------------
@@ -230,6 +257,12 @@ float3 modelStyle(uint s, float3 k, float3 n, float3 v) {
     float ndv = saturate(dot(n, v)), fr = 1 - ndv;
     if (s == 1) return k;   // flat
     if (s == 2) return k * (0.75 + 0.25 * ndv) + (k * 1.4 + 0.25) * fr * fr;   // bright
+    if (s >= 4 && s <= 5) {
+        float l = dot(n, float3(0.38, 0.26, 0.885)) * 0.5 + 0.5;   // light from above, the same everywhere
+        if (s == 4) return k * lerp(0.42, 1.08, l * l * (3 - 2 * l));   // matte
+        return k * (l < 0.36 ? 0.5 : l < 0.7 ? 0.78 : 1.06);   // comic: three clean tones
+    }
+    if (s == 6) return k * (0.1 + 1.5 * smoothstep(0.35, 0.85, fr));   // dark with a bright rim
     // metal
     float3 r = reflect(-v, n);
     float h = r.z * 0.5 + 0.5 + 0.03 * sin(r.x * 9 + r.y * 7);
@@ -256,7 +289,11 @@ float4 PsStage(VsOut i) : SV_Target {
     float3 n = normalize(i.nrm), c = t.rgb * color.rgb;
     float3 v = normalize(eye - i.wpos);
     float px = length(fwidth(i.wpos)) * 0.6;
-    if (objStyle > 0) return float4(lerp(modelStyle(objStyle, entColor.rgb, n, v), 1, objFlash), 1);
+    if (objStyle > 0) {
+        float3 k = entColor.rgb;
+        if (objDetail > 0) k *= lerp(1, clamp(dot(t.rgb, float3(0.3, 0.59, 0.11)) * 2.4 + 0.12, 0, 1.25), objDetail);
+        return float4(lerp(modelStyle(objStyle, k, n, v), 1, objFlash), 1);
+    }
 
     float3 nb = n;
     float gloss = 0;
@@ -291,7 +328,10 @@ float4 PsStage(VsOut i) : SV_Target {
             }
         }
         c *= l;
-        if (flags & F_LIT) c = grid(c, i.wpos, n, px);
+        if (flags & F_LIT) {
+            c = grid(c, i.wpos, n, px);
+            if (fadeColor.a > 0) c = lerp(c, fadeColor.rgb, fadeAmount(i.wpos));
+        }
     }
     if (flags & F_DIFFUSE) {
         float3 l = ambient + directed * saturate(dot(n, lightDir));
@@ -323,9 +363,60 @@ float4 PsStage(VsOut i) : SV_Target {
     return float4(c, a);
 }
 
-// the visible silhouette in the halo colour
-float4 PsHaloMask(VsOut i) : SV_Target {
-    return float4(objHalo & 255, (objHalo >> 8) & 255, (objHalo >> 16) & 255, 255) / 255.0;
+// the visible silhouettes: enemies in red, teammates in green
+float4 PsHaloMask(VsOut i) : SV_Target { return float4(objHalo == 1, objHalo == 2, 0, 1); }
+
+// ---- lines on the corners of the map ------------------------------------------------------------------------------
+struct Seg {
+    float3 a;
+    float pad0;
+    float3 b;
+    float pad1;
+};
+StructuredBuffer<Seg> segs : register(t5);
+struct EdgeOut {
+    float4 pos : SV_Position;
+    noperspective float side : TEXCOORD0;
+    float3 wpos : TEXCOORD1;
+};
+
+EdgeOut VsEdge(uint id : SV_VertexID) {   // six corners a line, as wide on the screen near and far
+    static const uint corner[6] = {0, 1, 2, 2, 1, 3};
+    EdgeOut o;
+    Seg s = segs[id / 6];
+    uint k = corner[id % 6];
+    float4 p0 = mul(viewProj, float4(s.a, 1)), p1 = mul(viewProj, float4(s.b, 1));
+    const float n = 3;
+    o.pos = float4(0, 0, -1, 1);
+    o.side = 0;
+    o.wpos = 0;
+    if (p0.w < n && p1.w < n) return o;
+    if (p0.w < n) {
+        float t = (n - p0.w) / (p1.w - p0.w);
+        p0 = lerp(p0, p1, t);
+        s.a = lerp(s.a, s.b, t);
+    } else if (p1.w < n) {
+        float t = (n - p1.w) / (p0.w - p1.w);
+        p1 = lerp(p1, p0, t);
+        s.b = lerp(s.b, s.a, t);
+    }
+    float2 v = edgeParm.yz * 0.5, d = p1.xy / p1.w * v - p0.xy / p0.w * v;
+    float l = length(d), h = edgeParm.x * 0.5 + 1, sg = (k & 2) ? 1 : -1;
+    d = l > 1e-3 ? d / l : float2(1, 0);
+    bool end = k & 1;
+    o.pos = end ? p1 : p0;
+    o.pos.xy += (float2(-d.y, d.x) * sg * h + d * (end ? 0.5 : -0.5) * edgeParm.x) / v * o.pos.w;
+    o.pos.z *= 1.004;   // a touch nearer than the surfaces it lies on
+    o.side = sg * h;
+    o.wpos = end ? s.b : s.a;
+    return o;
+}
+
+float4 PsEdge(EdgeOut i) : SV_Target {
+    float a = saturate(edgeParm.x * 0.5 + 0.5 - abs(i.side)) * edgeColor.a;
+    a *= lerp(1, 0.3, saturate(length(i.wpos - eye) / 3500));   // many lines meet far away
+    if (fadeColor.a > 0) a *= 1 - fadeAmount(i.wpos);
+    return float4(edgeColor.rgb, a);
 }
 
 // ---- sky: the cloud layer is evaluated per pixel instead of on a coarse dome ------------------------------------
@@ -448,6 +539,9 @@ cbuffer Post : register(b0) {
     float exposure, gammaInv, saturation, bloomAmount;
     float2 texel;
     float contrast, sharpen;
+    float4 rimGlow[2], rimLine[2];   // enemies, teammates: colour, and strength or width in pixels
+    float lift;
+    float3 postPad;
 };
 
 Texture2D bloomTex : register(t1);
@@ -470,6 +564,7 @@ float4 PsPost(FsOut i) : SV_Target {
     }
     if (bloomAmount > 0) c += bloomTex.SampleLevel(sLinClamp, i.uv, 0).rgb * bloomAmount;
     c = tonemap(c * exposure);
+    if (lift > 0) c *= 1 + lift * 1.6 * exp(-6 * dot(c, float3(0.299, 0.587, 0.114)));   // dark corners only
     c = saturate(lerp(dot(c, float3(0.299, 0.587, 0.114)).xxx, c, saturation));
     c = pow(saturate((c - 0.5) * contrast + 0.5), gammaInv);
     // breaks up banding in dark gradients
@@ -495,12 +590,33 @@ float4 PsBlur(FsOut i) : SV_Target {
     return c;
 }
 
-// exposure carries the strength; laid over the picture so it shows on white walls too
+// Glow and outline around silhouettes, laid over the picture so they show on white walls too.
 float4 PsHalo(FsOut i) : SV_Target {
-    float4 g = tex0.SampleLevel(sLinClamp, i.uv, 0);
-    if (g.a < 0.002) discard;
-    float body = bloomTex.SampleLevel(sLinClamp, i.uv, 0).a, a = 1 - exp(-g.a * (1.2 + 2.6 * exposure) * exposure);
-    a *= 1 - 0.88 * body;
-    float3 c = g.rgb / g.a;
-    return float4(c * a * (1.1 + 0.35 * exposure) + g.a * a * 0.25, a);
+    float2 g = tex0.SampleLevel(sLinClamp, i.uv, 0).rg;
+    if (g.x + g.y < 0.002) discard;   // nobody near
+    float2 body = bloomTex.SampleLevel(sLinClamp, i.uv, 0).rg;
+    float inside = saturate(body.x + body.y);
+    float4 o = 0;
+    [unroll] for (int k = 0; k < 2; k++) {
+        float p = rimGlow[k].a, m = k ? g.y : g.x;
+        if (p > 0) {
+            float a = (1 - exp(-m * (1.2 + 2.6 * p) * p)) * (1 - 0.88 * inside);
+            float3 c = rimGlow[k].rgb;
+            o = o * (1 - a) + float4(c * a * (1.1 + 0.35 * p) + m * a * 0.25 * max(c.r, max(c.g, c.b)), a);
+        }
+    }
+    [unroll] for (int j = 0; j < 2; j++) {
+        float w = rimLine[j].a, e = 0;
+        [branch] if (w > 0 && inside < 0.999) {
+            [unroll] for (int q = 0; q < 12; q++) {
+                float2 d = float2(cos(q * 0.5235988), sin(q * 0.5235988)) * texel * w;
+                float2 m = max(bloomTex.SampleLevel(sLinClamp, i.uv + d, 0).rg,
+                    bloomTex.SampleLevel(sLinClamp, i.uv + d * 0.5, 0).rg);
+                e = max(e, j ? m.y : m.x);
+            }
+            e *= 1 - inside;
+            o = o * (1 - e) + float4(rimLine[j].rgb * e, e);
+        }
+    }
+    return o;
 }

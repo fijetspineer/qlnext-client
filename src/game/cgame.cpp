@@ -187,8 +187,21 @@ ClientGame::ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const M
         {"cg_gunY", "0", ""},
         {"cg_gunZ", "0", ""},
         {"cg_impactSparks", "1", "blood where bullets hit players"},
-        {"cg_enemyStyle", "0", "0 textured, 1 flat, 2 bright, 3 metal"},
+        {"cg_enemyStyle", "0", "0 textured, 1 flat, 2 bright, 3 metal, 4 matte, 5 comic, 6 rim"},
         {"cg_teamStyle", "0", "same for teammates"},
+        {"cg_enemyOutline", "0", "line around visible enemies, 0-6 pixels"},
+        {"cg_enemyOutlineColor", "0x000000ff", ""},
+        {"cg_teamOutline", "0", ""},
+        {"cg_teamOutlineColor", "0x000000ff", ""},
+        {"cg_teamGlow", "0", ""},
+        {"cg_teamGlowColor", "", "empty uses the body colour"},
+        {"cg_enemyDetail", "0", "how much of the texture shows through the material, 0-1"},
+        {"cg_teamDetail", "0", ""},
+        {"cg_enemyGun", "0", "weapons in enemy hands: 0 as they are, 1 like the body, 2 black"},
+        {"cg_teamGun", "0", ""},
+        {"cg_explosionSize", "1", "0.2-1.5"},
+        {"cg_projectileColor", "", "rockets, grenades and plasma in one colour; empty is off"},
+        {"cg_brightItems", "0", "items ignore dark corners"},
         {"cg_enemyHitFlash", "0", "enemies blink when you hit them, 0-1"},
         {"cg_deadBodies", "1", "draw dead players"},
         {"cg_gibs", "1", ""},
@@ -233,6 +246,13 @@ ClientGame::ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const M
         {"cg_chRotate", "0", "degrees"},
         {"cg_hitMarker", "0", "0 off, 1 hits, 2 kills only"},
         {"cg_hitMarkerColor", "0xffffffff", ""},
+        {"cg_hitMarkerSize", "1", "0.5-2.5"},
+        {"cg_chSquare", "0", "half the side of a square, 0 off"},
+        {"cg_chSquareOpen", "0", "how much of each side is left out, 0-0.9"},
+        {"cg_chDotRGB", "", "empty uses the crosshair colour"},
+        {"cg_chOutlineRGB", "0x000000ff", ""},
+        {"cg_hudColor", "", "numbers and names on the HUD, empty for the standard"},
+        {"cg_hudAccent", "", "your own numbers on the HUD, empty for orange"},
         {"cg_damagePlumMode", "0", "0 one number per hit, 1 one running total"},
         {"cg_damagePlumSize", "1", ""},
         {"cg_damagePlumColor", "", "empty colours by damage"},
@@ -739,6 +759,11 @@ void ClientGame::explode(int w, Vec3 p, Vec3 n, double t) {
             "sound/weapons/machinegun/ric3"};
         e.s = r[random(3)];
     }
+    }
+    if (e.light > 0) {   // only the ones that can hide somebody
+        const float k = std::clamp(con_.find("cg_explosionSize")->f, 0.2f, 1.5f);
+        e.r *= k;
+        e.light *= std::min(k, 1.0f);
     }
     fx_.push_back({
         e.mat,
@@ -1436,7 +1461,7 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     Vec3 hr{ha.x - tr.x, ha.y - tr.y, 0};
     tr.y -= lg.y;
     Axis la3 = anglesToAxis(lg), ta3 = anglesToAxis(tr), ha3 = anglesToAxis(hr);
-    const int style = self ? 0 : std::clamp(con_.find(en ? "cg_enemyStyle" : "cg_teamStyle")->i, 0, 3);
+    const int style = self ? 0 : std::clamp(con_.find(en ? "cg_enemyStyle" : "cg_teamStyle")->i, 0, 6);
     const bool bright = skin.starts_with("bright") || skin == "sport" || skin == "color";
     auto colr = [&](const char* part) {
         Color k =
@@ -1452,11 +1477,22 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     if (en && !dead)
         if (const float fl = con_.find("cg_enemyHitFlash")->f; fl > 0 && t >= c.hitAt)
             legs.flash = fl * float(std::exp(-(t - c.hitAt) / 70));
-    if (const float g = std::clamp(con_.find("cg_enemyGlow")->f, 0.0f, 2.0f); g > 0 && en && !dead) {
-        legs.halo = col("cg_enemyGlowColor", col("cg_enemyUpperColor"));
-        legs.haloPower = g;
+    if (!self && !dead) {
+        auto& rim = r_.set.rim[en ? 0 : 1];
+        auto put = [](float* o, Color k, float a) {
+            o[0] = float(k.r) / 255;
+            o[1] = float(k.g) / 255;
+            o[2] = float(k.b) / 255;
+            o[3] = a;
+        };
+        put(rim.glow, col(en ? "cg_enemyGlowColor" : "cg_teamGlowColor", col(en ? "cg_enemyUpperColor"
+            : "cg_teamUpperColor")), std::clamp(con_.find(en ? "cg_enemyGlow" : "cg_teamGlow")->f, 0.0f, 2.0f));
+        put(rim.line, col(en ? "cg_enemyOutlineColor" : "cg_teamOutlineColor"),
+            std::clamp(con_.find(en ? "cg_enemyOutline" : "cg_teamOutline")->f, 0.0f, 8.0f));
+        legs.rim = en ? 1 : 2;
         r_.set.haloSize = std::clamp(con_.find("cg_enemyGlowSize")->f, 0.2f, 4.0f);
     }
+    legs.detail = std::clamp(con_.find(en ? "cg_enemyDetail" : "cg_teamDetail")->f, 0.0f, 1.0f);
     // servers can enlarge models to fill the hitbox
     legs.model = pm->legs;
     legs.skin = pm->skinL;
@@ -1522,12 +1558,14 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
         gun.backlerp = 0;
         gun.color = weaponColor(cl);
         gun.flash = 0;
-        gun.style = 0;
+        const int plain = self ? 0 : con_.find(en ? "cg_enemyGun" : "cg_teamGun")->i;
+        gun.style = plain == 1 ? std::max(style, 1) : plain == 2 ? 4 : 0;
+        if (plain) gun.color = plain == 1 ? col(en ? "cg_enemyUpperColor" : "cg_teamUpperColor") : Color{26, 27, 30};
         if (attach(gun, tor, "tag_weapon", Axis{})) {
             r_.addEntity(gun);
             if (t - c.fireTime < 25 && e.weapon != WP_LIGHTNING) {   // the lightning gun's only gets in the way
                 RefEntity fl = gun;
-                fl.haloPower = 0;
+                fl.rim = fl.style = 0;
                 fl.model = flashModels_[e.weapon];
                 if (!self && fl.model >= 0 && attach(fl, gun, "tag_flash", Axis{})) {
                     r_.addEntity(fl);
@@ -1608,16 +1646,16 @@ void ClientGame::lightning(int cl, Vec3 mz, Vec3 dir, double t) {
         const float q = rayPlayer(eye, dir, 768, o, solid ? float((solid >> 16) & 255) - 32 : 32);
         if (q >= 0 && q / 768 < tr.fraction) { tr.fraction = q / 768; end = eye + dir * q; }
     };
-    if (previewing_)
-        body(pv_.origin, 0);
-    else
+    if (previewing_) {
+        if (mine) body(pv_.origin, 0);
+    } else
         for (auto& e : cur_->entities)
             if (e.eType == ET_PLAYER && e.number != cl && !(e.eFlags & i32(EF_DEAD)))
                 body(ents_[size_t(e.number)].origin, e.solid);
     int st = con_.find("cg_beam")->i;
     float width = con_.find("cg_beamWidth")->f;
     Color bc = col("cg_beamColor");
-    if (!mine && !previewing_) {
+    if (!mine) {
         width = con_.find("cg_enemyBeamWidth")->f;
         bc = col("cg_enemyBeamColor");
         if (const int o = con_.find("cg_enemyBeam")->i; o >= 0) st = o;
@@ -1666,7 +1704,7 @@ void ClientGame::addItem(CEnt& c, double t) {
     float yaw = fx & 1 ? float(std::fmod(t, 2048.0) * 360 / 2048) : 0;
     r.axis = flag ? anglesToAxis(c.angles) : anglesToAxis({0, yaw, 0});
     r.scale = s * (kItems[i].type == 1 ? 1.5f : 1.0f);
-    r.flags = RF_MINLIGHT;
+    r.flags = con_.find("cg_brightItems")->i ? RF_FULLBRIGHT : RF_MINLIGHT;
     r.lightOrigin = c.origin;
     r.hasLightOrigin = true;
     r_.addEntity(r);
@@ -1771,9 +1809,16 @@ void ClientGame::addMissile(CEnt& c, double t) {
 }
 
 void ClientGame::drawMissile(int w, int num, Vec3 p, Vec3 dir, Vec3 angles, double t) {
+    const bool own = !con_.find("cg_projectileColor")->value.empty();
+    const Color k = col("cg_projectileColor");
+    const Vec3 glow{float(k.r) / 255, float(k.g) / 255, float(k.b) / 255};
     if (w == WP_PLASMA) {
-        sprite(matPlasma_, p, 16, {}, 0, 0);
-        r_.addLight(p, 120, {0.25f, 0.4f, 0.9f});
+        if (own) {
+            sprite(matFlare_, p, 15, k);
+            sprite(matFlare_, p, 6, {255, 255, 255, 255});
+        } else
+            sprite(matPlasma_, p, 16, {}, 0, 0);
+        r_.addLight(p, 120, own ? glow * 0.9f : Vec3{0.25f, 0.4f, 0.9f});
         if (num) audio_.loop(sound("sound/weapons/plasma/lasfly"), p, num, 0.7f);
         return;
     }
@@ -1790,11 +1835,12 @@ void ClientGame::drawMissile(int w, int num, Vec3 p, Vec3 dir, Vec3 angles, doub
         Vec3 a = vecToAngles(dir);
         a.z = float(std::fmod(t * 0.36, 360.0));
         r.axis = anglesToAxis(a);
-        r_.addLight(p, 200, {1.0f, 0.75f, 0.3f});
-        sprite(matFlare_, p - dir * 12, 12, {255, 170, 80, 255});
+        r_.addLight(p, 200, own ? glow : Vec3{1.0f, 0.75f, 0.3f});
+        sprite(matFlare_, p - dir * 12, 12, own ? k : Color{255, 170, 80, 255});
         if (num) audio_.loop(sound("sound/weapons/rocket/rockfly"), p, num);
     } else
         r.axis = anglesToAxis(angles);
+    if (own) { r.style = 1; r.color = k; }
     r_.addEntity(r);
 }
 
@@ -2255,11 +2301,16 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
         pv_.origin = stand_ + side * pvPos_.x;
         pv_.angles = {0, camYaw_ + 180, 0};
         pv_.vel = side * pvVel_.x;
+        const bool fight = pv == Preview::Fight;
+        e.eFlags = fight ? i32(EF_FIRING) : 0;
+        if (fight)   // his beam misses you by a little
+            pv_.angles = vecToAngles(view_.origin + side * (30 + 14 * float(std::sin(t * 0.0021))) - Vec3{0, 0, 34}
+                - pv_.origin);
         clients_[63] = Client{};
         pv_.cur.solid = 0;
         addPlayer(pv_, 63, t, false);
         if (con_.find("cg_enemyHitFlash")->f > 0 && std::fmod(t, 700.0) < 20) pv_.hitAt = t;
-        if (pv == Preview::Beam) {
+        if (pv == Preview::Beam || fight) {
             if (length(pvAim_ - pv_.origin) > 300) pvAim_ = pv_.origin;
             pvAim_ += (pv_.origin - pvAim_) * (1 - std::exp(-dt / 0.055f));
             Vec3 d = normalize(pvAim_ + Vec3{0, 0, 6} - view_.origin);
@@ -2269,9 +2320,16 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
     }
     addFx(t);
     r_.renderView(view_);
-    if (pv == Preview::Beam) {
+    if (pv == Preview::Beam || pv == Preview::Fight) {
         float x, y, d;
-        if (project(pvAim_ + Vec3{0, 0, 6}, x, y, d)) drawCrosshairAt(r_, crosshairFromSettings(con_), {}, {}, x, y);
+        CrosshairState s;
+        s.t = t;
+        if (std::fmod(t, 900.0) < 450) s.hitAt = t - std::fmod(t, 50.0);   // as often as a beam hits
+        s.streak = 1 + int(std::fmod(t, 900.0) / 50);
+        s.live = pv == Preview::Fight;
+        if (project(pvAim_ + Vec3{0, 0, 6}, x, y, d))
+            drawCrosshairAt(r_, crosshairFromSettings(con_), s.live ? reactionFromSettings(con_) : CrosshairReaction{},
+                s, x, y);
     }
     if (inGame) {
         clients_[63] = keep;

@@ -27,11 +27,11 @@ struct RefEntity {
     u32 flags = 0;
     Vec3 lightOrigin;
     bool hasLightOrigin = false;
-    // style: 0 textured, 1 flat, 2 bright, 3 metal
+    // style: 0 textured, 1 flat, 2 bright, 3 metal, 4 matte, 5 comic, 6 rim
     float outline = 0;
-    Color halo;
-    float haloPower = 0;
+    int rim = 0;   // gets the glow and outline of 1 enemies, 2 teammates
     int style = 0;
+    float detail = 0;   // how much of the texture shows through a style
     float flash = 0;
 };
 struct PolyVert {
@@ -63,6 +63,10 @@ struct Look {
     float wall[4] = {1, 1, 1, 0}, floor[4] = {1, 1, 1, 0}, ceiling[4] = {1, 1, 1, 0};
     float grid[4] = {1, 1, 1, 0}, gridSize = 64, gridWidth = 1.5f;
     int gridWhere = 0;   // 0 everywhere, 1 floors and ceilings, 2 walls
+    int gridStyle = 0;   // 0 lines, 1 crosses, 2 dots, 3 squares
+    float edge[4] = {0, 0, 0, 0}, edgeWidth = 1.5f;   // lines on the corners of the map
+    float fade[4] = {0, 0, 0, 0}, fadeDistance = 1500;   // what the map turns into far away
+    float corners = 0;   // walls differ in brightness by direction
     float saturation = 1, brightness = 1, sky[3] = {}, plainSky = 0, bloom = 0.45f;
 };
 struct RenderSettings {
@@ -76,7 +80,11 @@ struct RenderSettings {
     float exposure = 1.0f, gamma = 1.0f, saturation = 1.05f, contrast = 1.0f, sharpen = 0.0f, lightScale = 4.0f,
         fullbright = 0.0f, renderScale = 1.0f;
     int maxFrameLatency = 1;
-    float haloSize = 1;
+    struct Rim {
+        float glow[4] = {}, line[4] = {};   // colour, then strength or width in pixels at 1440 lines
+        bool on() const { return glow[3] > 0 || line[3] > 0; }
+    } rim[2];
+    float haloSize = 1, shadowLift = 0;
     Look look;
 };
 struct FrameStats {

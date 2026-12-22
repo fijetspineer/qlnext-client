@@ -86,7 +86,7 @@ public:
     const View& view() const { return view_; }   // what was actually drawn last
     // The room behind the main menu: the last map played, optionally with an enemy strafing at a chosen spot of the
     // screen (0-1).
-    enum class Preview { None, Beam, Enemy };
+    enum class Preview { None, Beam, Enemy, Fight };   // Fight: both sides fire
     // gameTime: during a match, shown instead of it while the menu has a preview
     void renderBackdrop(double ms, Preview p, float sx, float sy, double gameTime = -1);
     // instant hits: agreed with the server, not confirmed, not foreseen

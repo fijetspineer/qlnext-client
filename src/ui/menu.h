@@ -57,11 +57,20 @@ std::string importConfig(const ConfigFile& c, int parts, Console& con);   // ret
 
 bool isLgServer(const ServerInfo& s);
 
+// A complete look. Colours are 0xRRGGBB, map and players are settings as "name value;name value".
+struct Preset {
+    const char *name, *about, *why, *map, *players;
+    u32 head, body, team, cross, hit;
+};
+enum PresetPart { PRESET_MAP = 1, PRESET_ENEMY = 2, PRESET_BEAM = 4, PRESET_CROSS = 8, PRESET_ALL = 15 };
+extern const std::vector<Preset> kPresets;
+std::map<std::string, std::string> presetValues(const Preset& p, int parts, const Console& con);
+
 class Menu {
 public:
     enum Page { Play, Match, Stats, Demos, Settings, PageCount };
     enum Tab {
-        Player, Mouse, Video, World, Enemies, Weapons, Crosshairs, Hud, Sound, Network, Keys, Configs, TabCount
+        Presets, Player, Mouse, Video, World, Enemies, Weapons, Crosshairs, Hud, Sound, Network, Keys, Configs, TabCount
     };
     Page page = Play;
     int tab = Mouse;
@@ -78,7 +87,7 @@ public:
     Rect window() const;   // where the live picture shows through, in units
 private:
     struct Setting {
-        enum T { Toggle, Slider, Choice, Colour, Style, Header } type;
+        enum T { Toggle, Slider, Choice, Colour, Style, Model, Header } type;
         std::string label, help, var;
         std::vector<std::pair<std::string, std::string>> opt;
         float lo = 0, hi = 1, step = 1;
@@ -101,7 +110,10 @@ private:
     void helpText(Rect q);
     float rows(Rect q, const std::vector<const Setting*>& l, int scrollId, float above = 0);
     float settingRow(Rect q, const Setting& s);
+    float rowHeight(const Setting& s) const;
     void adjust(const Setting& s, int dir);
+    const std::vector<std::string>& playerModels();   // every one the game has installed
+    void forceModel(const std::string& var, const std::string& model);
     bool shown(const Setting& s) const;
     bool changed(const Setting& s) const;
     const std::vector<Setting>& tabSettings(int t);
@@ -114,6 +126,12 @@ private:
     float weaponTop(Rect q, float y);
     void keysTab(Rect q);
     void configsTab(Rect left, Rect right);
+    void presetsTab(Rect left, Rect help);
+    void usePreset(const Preset* p);   // null: back to the player's own look
+    void togglePresetPart(int part);
+    void readOwnLook();
+    void keepOwnLook(int parts);
+    void restoreOwnLook(int parts);
     void saveConfigRow(Rect q);
     void question();
     int levelshot(const std::string& map);
@@ -154,7 +172,7 @@ private:
     i64 demosAt_ = 0;
     std::string demoSel_;
     // settings
-    std::string find_, colorVar_, hex_, hexVar_, focusVar_, capture_, crossCode_, name_, senseText_, saveName_,
+    std::string find_, openShown_, colorVar_, hex_, hexVar_, focusVar_, capture_, crossCode_, name_, senseText_, saveName_,
         configSel_;
     const Setting* focus_ = nullptr;
     int weapon_ = WP_LIGHTNING, senseGame_ = 0, parts_ = PART_ALL & ~PART_PLAYER;
@@ -163,4 +181,6 @@ private:
     std::vector<std::string> sounds_, models_;
     std::vector<ConfigFile> configs_;
     Console::State undo_;
+    std::map<std::string, std::string> own_;   // your look from before a preset
+    bool ownRead_ = false;
 };
