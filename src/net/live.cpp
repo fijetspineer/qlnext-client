@@ -133,6 +133,9 @@ bool LiveClient::connect(const std::string& a, const std::string& ui, AuthTicket
         cmds_.fill({});
         outs_.fill({});
         events_.clear();
+        hasEvents_.store(false, std::memory_order_relaxed);
+        cmdSeq_.store(0, std::memory_order_relaxed);
+        pendingDemo_.clear();
         offsets_.clear();
         ages_.clear();
         lead_ = 5;
@@ -236,10 +239,16 @@ void LiveClient::rxLoop() {
         i64 at = nowNs();
         const auto* a = reinterpret_cast<sockaddr_in*>(addr_);
         if (from.sin_addr.s_addr != a->sin_addr.s_addr || from.sin_port != a->sin_port) continue;
-        std::lock_guard l(m_);
-        bytesIn_ += n;
-        st_.packetsIn++;
-        onPacket(buf.data(), n, at);
+        std::vector<DemoRec> recs;
+        {
+            std::lock_guard l(m_);
+            bytesIn_ += n;
+            st_.packetsIn++;
+            onPacket(buf.data(), n, at);
+            if (!pendingDemo_.empty()) recs.swap(pendingDemo_);
+        }
+        // Perform demo disk writes strictly outside m_ so NTFS flushes never stall the render thread.
+        if (!recs.empty()) flushDemo(recs);
     }
 }
 
@@ -306,6 +315,7 @@ struct ParserSink : MessageSink {
         e.text = s;
         e.seq = seq;
         c->events_.push_back(std::move(e));
+        c->hasEvents_.store(true, std::memory_order_release);
         if (s.starts_with("cs 1 ")) {
             std::string v = infoValue(s.substr(5 + (s.size() > 5 && s[5] == '"')), "sv_serverid");
             if (!v.empty()) c->serverId_ = atoi(v.c_str());
@@ -330,7 +340,14 @@ void LiveClient::onMessage(Bytes& b, int seq, i64 at) {
     ParserSink s;
     s.c = this;
     if (!parser_.parse(m, seq, s)) { fail("Bad data from server: " + parser_.error); return; }
-    demoWrite(seq, b.data() + 4, int(real) - 4, s.gs);
+    if (!recordDir.empty() || demo_) {
+        DemoRec dr;
+        dr.seq = seq;
+        dr.data.assign(b.data() + 4, b.data() + real);
+        dr.gs = s.gs;
+        if (s.gs) dr.map = infoValue(parser_.gs.cs[0], "mapname");
+        pendingDemo_.push_back(std::move(dr));
+    }
     reliableAck_ = std::max(reliableAck_, std::min(parser_.reliableAcknowledge, reliableSeq_));
     if (s.gs) {
         Event e;
@@ -338,6 +355,7 @@ void LiveClient::onMessage(Bytes& b, int seq, i64 at) {
         e.gs = std::make_shared<Gamestate>(parser_.gs);
         events_.clear();
         events_.push_back(std::move(e));
+        hasEvents_.store(true, std::memory_order_release);
         serverId_ = atoi(infoValue(parser_.gs.cs[1], "sv_serverid").c_str());
         checksumFeed_ = parser_.gs.checksumFeed;
         state_ = LinkState::Loading;
@@ -378,22 +396,24 @@ void LiveClient::onMessage(Bytes& b, int seq, i64 at) {
         e.kind = 2;
         e.snap = std::move(s.snap);
         events_.push_back(std::move(e));
+        hasEvents_.store(true, std::memory_order_release);
     }
 }
 
 // Recordings use the game's own format, so they play here and in Quake Live alike.
-void LiveClient::demoWrite(int seq, const u8* d, int n, bool gs) {
+void LiveClient::demoWrite(int seq, const u8* d, int n, bool gs, const std::string& mapName) {
     if (gs) {
         demoClose();
         if (!recordDir.empty()) {
             SYSTEMTIME t;
             GetLocalTime(&t);
-            std::string map = lower(infoValue(parser_.gs.cs[0], "mapname"));
+            std::string map = lower(mapName);
             std::erase_if(map, [](char c) { return !isalnum(u8(c)) && c != '_' && c != '-'; });
             CreateDirectoryA(recordDir.c_str(), nullptr);
             demoPath_ = recordDir + strf("\\%s-%04d_%02d_%02d-%02d_%02d_%02d.dm_91", map.c_str(), t.wYear, t.wMonth,
                 t.wDay, t.wHour, t.wMinute, t.wSecond);
             demo_ = fopen((demoPath_ + ".tmp").c_str(), "wb");
+            if (demo_) setvbuf(demo_, nullptr, _IOFBF, 256 * 1024);
             keep_ = false;
         }
     }
@@ -402,6 +422,11 @@ void LiveClient::demoWrite(int seq, const u8* d, int n, bool gs) {
         fwrite(&n, 4, 1, demo_);
         fwrite(d, 1, size_t(n), demo_);
     }
+}
+
+void LiveClient::flushDemo(std::vector<DemoRec>& recs) {
+    std::lock_guard l(demoM_);
+    for (auto& r : recs) demoWrite(r.seq, r.data.data(), int(r.data.size()), r.gs, r.map);
 }
 
 void LiveClient::demoClose() {
@@ -417,8 +442,13 @@ void LiveClient::demoClose() {
 }
 
 void LiveClient::drain(MessageSink& sink, Gamestate& gs) {
+    if (!hasEvents_.load(std::memory_order_acquire)) return;
     std::vector<Event> ev;
-    { std::lock_guard l(m_); ev.swap(events_); }
+    {
+        std::lock_guard l(m_);
+        hasEvents_.store(false, std::memory_order_relaxed);
+        ev.swap(events_);
+    }
     for (auto& e : ev) {
         if (e.kind == 0) {
             gs = *e.gs;
@@ -739,6 +769,7 @@ void LiveClient::txLoop() {
                 cmdNum_++;
                 cmds_[size_t(cmdNum_ & (kCmdBackup - 1))] = c;
                 cmdAt_[size_t(cmdNum_ & (kCmdBackup - 1))] = now;
+                cmdSeq_.store(cmdNum_, std::memory_order_release);
                 lastMs = ms;
                 st_.commands++;
                 lastCmdAt_ = now - i64((st - ms) * 1e6);

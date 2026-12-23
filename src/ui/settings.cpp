@@ -68,8 +68,10 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             {"1000", "1000"},
             {"Unlimited", "-1"}
         }), T("VSync", "Removes tearing but adds delay.", "r_vsync"),
-            C("Anti-Aliasing (MSAA)", "The first thing to lower on a slow graphics card.", "r_msaa",
-            {{"Off", "1"}, {"2x", "2"}, {"4x", "4"}, {"8x", "8"}}),
+            C("Frame Pacing", "Auto pipelines for maximum FPS when your GPU is fast, and syncs on heavy scenes.",
+                "r_lowLatency", {{"Auto (Fast)", "2"}, {"Max FPS", "0"}, {"Low Latency", "1"}}),
+            C("Anti-Aliasing", "CMAA2 smooths edges at 1x speed with no blur. MSAA smooths sub-pixel detail.", "r_msaa",
+            {{"Off", "1"}, {"CMAA2 (Fast)", "0"}, {"2x MSAA", "2"}, {"4x MSAA", "4"}, {"8x MSAA", "8"}}),
             N("Render Scale", "Below 1 is faster, above 1 is smoother.", "r_renderScale", 0.5f, 2, 0.1f, "%.1f"),
             H("Image"), N("Brightness", "", "r_brightness", 0.5f, 2, 0.05f, "%.2f"),
             N("Shadow Boost", "Brightens dark corners and leaves the rest alone.", "r_shadowLift", 0, 1, 0.05f,

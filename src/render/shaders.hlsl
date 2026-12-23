@@ -255,6 +255,26 @@ VsOut VsWorldStatic(VsWorldIn i) {
 }
 float4 VsDepth(float3 pos : POSITION) : SV_Position { return mul(viewProj, float4(pos, 1)); }
 
+// 16-byte pre-baked vertex-lit flat world fast path (Sketch / Candy / Ink: 0 PS lighting/tonemap ALU, 2.75x leaner VB).
+struct VsCandyIn {
+    float3 pos : POSITION;
+    float4 col : COLOR;
+};
+struct VsCandyOut {
+    float4 pos : SV_Position;
+    float4 col : COLOR;
+};
+VsCandyOut VsCandyBaked(VsCandyIn i) {
+    VsCandyOut o;
+    o.pos = mul(viewProj, float4(i.pos, 1));
+    o.col = i.col;
+    return o;
+}
+[earlydepthstencil] float4 PsCandyTrivial(VsCandyOut i) : SV_Target {
+    float d = (frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+    return float4(i.col.rgb + d, 1.0);
+}
+
 // Models live in one raw buffer: 8 bytes per vertex per frame (3x i16 pos + 2x i8 octahedral normal), then 8 bytes UV.
 void fetchVert(uint ofs, out float3 p, out float3 n) {
     uint2 d = modelVerts.Load2(ofs);
@@ -844,6 +864,7 @@ cbuffer Post : register(b0) {
 };
 
 Texture2D bloomTex : register(t1);
+Texture2DMS<float4, 4> lightMs : register(t0);
 
 float4 PsPost(FsOut i) : SV_Target {
     float3 c = tex0.SampleLevel(sLinClamp, i.uv, 0).rgb * kHdrInv;
@@ -854,6 +875,14 @@ float4 PsPost(FsOut i) : SV_Target {
             + tex0.SampleLevel(sLinClamp, i.uv - float2(0, texel.y), 0).rgb;
         c = max(c + (c - s * (0.25 * kHdrInv)) * sharpen, 0);
     }
+    if (bloomAmount > 0) c += bloomTex.SampleLevel(sLinClamp, i.uv, 0).rgb * bloomAmount;
+    return float4(picture(c, i.pos.xy, float4(exposure, saturation, contrast, gammaInv), lift), 1);
+}
+
+// Inline 4x MSAA resolve + bloom + tonemap directly from msLight (0.25 * kHdrInv == 1.0).
+float4 PsPostMs(FsOut i) : SV_Target {
+    int2 p = int2(i.pos.xy);
+    float3 c = lightMs.Load(p, 0).rgb + lightMs.Load(p, 1).rgb + lightMs.Load(p, 2).rgb + lightMs.Load(p, 3).rgb;
     if (bloomAmount > 0) c += bloomTex.SampleLevel(sLinClamp, i.uv, 0).rgb * bloomAmount;
     return float4(picture(c, i.pos.xy, float4(exposure, saturation, contrast, gammaInv), lift), 1);
 }
@@ -876,6 +905,15 @@ float4 PsBright(FsOut i) : SV_Target {
     [unroll] for (int k = 0; k < 4; k++)
         c += tex0.SampleLevel(sLinClamp, i.uv + texel * float2(k & 1 ? 1 : -1, k & 2 ? 1 : -1), 0).rgb;
     c *= 0.25 * kHdrInv;
+    float m = max(c.r, max(c.g, c.b));
+    return float4(c * saturate((m - 0.9) / max(m, 1e-4)), 1);
+}
+
+// Quarter-res bright pass directly from 4x msLight: 4 loads across the 4x4 block covering all 4 MSAA sample positions.
+float4 PsBrightMs(FsOut i) : SV_Target {
+    int2 base = int2(i.pos.xy) * 4;
+    float3 c = lightMs.Load(base + int2(0, 0), 0).rgb + lightMs.Load(base + int2(2, 0), 1).rgb
+        + lightMs.Load(base + int2(0, 2), 2).rgb + lightMs.Load(base + int2(2, 2), 3).rgb;
     float m = max(c.r, max(c.g, c.b));
     return float4(c * saturate((m - 0.9) / max(m, 1e-4)), 1);
 }
@@ -990,4 +1028,161 @@ float4 PsOutline(FsOut i) : SV_Target {
     o.rgb *= kHdrScale;
 #endif
     return o;
+}
+
+// ---- GPU-Baked Static Mega-Atlas (1-draw, 1-fetch Textured + Bump + Bicubic Lightmap world!) ---------------------
+VsOut VsMegaBake(VsWorldIn i) {
+    VsOut o;
+    o.wpos = i.pos;
+    o.nrm = normalize(i.nrm.xyz);
+    o.pos = float4(i.lm.x * 2.0 - 1.0, 1.0 - i.lm.y * 2.0, 0.5, 1.0);
+    float2 t = (flags & 1u) ? i.lm.xy : i.uv;
+    o.uv = float2(dot(float3(t, 1), tc0.xyz), dot(float3(t, 1), tc1.xyz));
+    o.lm = i.lm;
+    o.col = i.col;
+    o.tan = i.tan;
+    o.gridUv = ((i.pos - gridOrigin) * gridInvSize + 0.5) * gridInvDim;
+    return o;
+}
+
+float4 PsMegaBake(VsOut i) : SV_Target {
+    float3 n = normalize(i.nrm);
+    float3 l = sampleLightmap(i.lm) * lightScale;
+    float lm = max(l.r, max(l.g, l.b));
+    if (lm > lightCap) l *= lightCap / lm;
+    l *= lightPost;
+#if RELIEF
+    float3 m = normalTex.Sample(sWrap, i.uv).xyz;
+    float2 xy = (1 - m.xy * 2) * bumpScale;
+    float3 T = normalize(i.tan.xyz - n * dot(n, i.tan.xyz));
+    float3 B = cross(n, T) * (i.tan.w < 0 ? -1.0 : 1.0);
+    float3 nb = normalize(T * xy.x + B * xy.y + n * sqrt(saturate(1 - dot(xy, xy))));
+    float3 L = normalize(gridDirTex.SampleLevel(sLinClamp, i.gridUv, 0).xyz * 2 - 1 + n * 0.35);
+    l *= clamp(1 + 0.75 * (dot(nb, L) - dot(n, L)), 0.6, 1.4);
+#endif
+    float3 c = styled(tex0.Sample(sWrap, i.uv).rgb * color.rgb, n) * l * kHdrScale;
+    return float4(c, 1.0);
+}
+
+float4 PsMegaDilate(FsOut i) : SV_Target {
+    int2 p = int2(i.pos.xy);
+    float4 c = tex0.Load(int3(p, 0));
+    if (c.a > 0.5) return c;
+    float3 sum = 0;
+    float cnt = 0;
+    [unroll] for (int dy = -1; dy <= 1; dy++)
+        [unroll] for (int dx = -1; dx <= 1; dx++) {
+            if (dx == 0 && dy == 0) continue;
+            float4 nb = tex0.Load(int3(p + int2(dx, dy), 0));
+            if (nb.a > 0.5) { sum += nb.rgb; cnt += 1.0; }
+        }
+    return cnt > 0 ? float4(sum / cnt, 1.0) : float4(0, 0, 0, 0);
+}
+
+[earlydepthstencil] float4 PsMegaSolid(VsOut i) : SV_Target {
+    float3 c = lightmaps.Sample(sClamp, i.lm).rgb;
+#if !FAST
+    c *= kHdrInv;
+    float3 n = normalize(i.nrm);
+    if (numLights > 0) {
+        float3 dl = 0;
+        for (int k = 0; k < numLights; k++) {
+            float3 d = lights[k].pos - i.wpos;
+            float q = dot(d, d) / (lights[k].radius * lights[k].radius);
+            if (q < 1) dl += lights[k].color * ((1 - q) * (1 - q)) * saturate(dot(n, normalize(d)) * 0.8 + 0.2);
+        }
+        c += c * dl * 0.65;
+    }
+    [branch] if (patColor.a > 0) c = grid(c, i.wpos, n, length(fwidth(i.wpos)) * 0.6);
+    [branch] if (fadeColor.a > 0) c = lerp(c, fadeColor.rgb, fadeAmount(i.wpos));
+    [branch] if (fogColor.a > 0) c = lerp(c, fogColor.rgb, fogAmount(i.wpos));
+#if DIRECT
+    c = picture(c, i.pos.xy, finalParm, finalMore.x);
+#else
+    c *= kHdrScale;
+#endif
+#else
+#if DIRECT
+    c = pictureFast(c * kHdrInv, i.pos.xy, finalParm);
+#endif
+#endif
+    return float4(c, 1);
+}
+
+// ---- Single-Pass Conservative Morphological Anti-Aliasing (edge-only, zero texture blur, 5-tap early-out) -------
+float cmaaLuma(float3 c) { return sqrt(max(dot(c, kLuma), 0.0)); }
+
+float4 PsCmaaBlend(FsOut i) : SV_Target {
+    int2 p = int2(i.pos.xy);
+    float3 cM = tex0.Load(int3(p, 0)).rgb;
+    float3 cN = tex0.Load(int3(p + int2(0, -1), 0)).rgb;
+    float3 cS = tex0.Load(int3(p + int2(0,  1), 0)).rgb;
+    float3 cW = tex0.Load(int3(p + int2(-1, 0), 0)).rgb;
+    float3 cE = tex0.Load(int3(p + int2( 1, 0), 0)).rgb;
+
+    float lM = cmaaLuma(cM);
+    float lN = cmaaLuma(cN), lS = cmaaLuma(cS), lW = cmaaLuma(cW), lE = cmaaLuma(cE);
+    float lMin = min(lM, min(min(lN, lS), min(lW, lE)));
+    float lMax = max(lM, max(max(lN, lS), max(lW, lE)));
+    float lRange = lMax - lMin;
+
+    // Conservative edge threshold: skips ~85% of pixels in 5 L1-cached loads, preserving full texture sharpness.
+    [branch] if (lRange < max(0.055, lMax * 0.14)) return float4(cM, 1.0);
+
+    float lNW = cmaaLuma(tex0.Load(int3(p + int2(-1, -1), 0)).rgb);
+    float lNE = cmaaLuma(tex0.Load(int3(p + int2( 1, -1), 0)).rgb);
+    float lSW = cmaaLuma(tex0.Load(int3(p + int2(-1,  1), 0)).rgb);
+    float lSE = cmaaLuma(tex0.Load(int3(p + int2( 1,  1), 0)).rgb);
+
+    float lNS = lN + lS, lWE = lW + lE;
+    float edgeH = abs(-2.0 * lW + lNW + lSW) + 2.0 * abs(-2.0 * lM + lNS) + abs(-2.0 * lE + lNE + lSE);
+    float edgeV = abs(-2.0 * lN + lNW + lNE) + 2.0 * abs(-2.0 * lM + lWE) + abs(-2.0 * lS + lSW + lSE);
+    bool isHoriz = edgeH >= edgeV;
+
+    float l1 = isHoriz ? lN : lW;
+    float l2 = isHoriz ? lS : lE;
+    float g1 = abs(l1 - lM), g2 = abs(l2 - lM);
+    bool is1Steep = g1 >= g2;
+    float gradScaled = 0.25 * max(g1, g2);
+    float lLocalAvg = 0.5 * ((is1Steep ? l1 : l2) + lM);
+
+    float2 stepN = isHoriz ? float2(0.0, is1Steep ? -texel.y : texel.y) : float2(is1Steep ? -texel.x : texel.x, 0.0);
+    float2 stepT = isHoriz ? float2(texel.x, 0.0) : float2(0.0, texel.y);
+    float2 uvEdge = i.uv + stepN * 0.5;
+
+    static const float kStep[4] = {1.0, 1.5, 2.0, 4.0};
+    float2 uvNeg = uvEdge - stepT;
+    float2 uvPos = uvEdge + stepT;
+    float dNeg = cmaaLuma(tex0.SampleLevel(sLinClamp, uvNeg, 0).rgb) - lLocalAvg;
+    float dPos = cmaaLuma(tex0.SampleLevel(sLinClamp, uvPos, 0).rgb) - lLocalAvg;
+    bool doneNeg = abs(dNeg) >= gradScaled;
+    bool donePos = abs(dPos) >= gradScaled;
+
+    [loop] for (int s = 0; s < 4; s++) {
+        if (doneNeg && donePos) break;
+        float st = kStep[s];
+        if (!doneNeg) {
+            uvNeg -= stepT * st;
+            dNeg = cmaaLuma(tex0.SampleLevel(sLinClamp, uvNeg, 0).rgb) - lLocalAvg;
+            doneNeg = abs(dNeg) >= gradScaled;
+        }
+        if (!donePos) {
+            uvPos += stepT * st;
+            dPos = cmaaLuma(tex0.SampleLevel(sLinClamp, uvPos, 0).rgb) - lLocalAvg;
+            donePos = abs(dPos) >= gradScaled;
+        }
+    }
+
+    float distNeg = isHoriz ? (i.uv.x - uvNeg.x) : (i.uv.y - uvNeg.y);
+    float distPos = isHoriz ? (uvPos.x - i.uv.x) : (uvPos.y - i.uv.y);
+    bool negNearer = distNeg < distPos;
+    float distMin = min(distNeg, distPos);
+    float span = max(distNeg + distPos, 1e-6);
+
+    bool validDir = ((negNearer ? dNeg : dPos) < 0.0) != ((lM - lLocalAvg) < 0.0);
+    float blendW = validDir ? saturate(0.5 - distMin / span) : 0.0;
+    if (blendW <= 0.001) return float4(cM, 1.0);
+
+    float3 cStep = isHoriz ? (is1Steep ? cN : cS) : (is1Steep ? cW : cE);
+    return float4(lerp(cM, cStep, blendW), 1.0);
 }

@@ -214,3 +214,293 @@ MipChain buildMips(const Image& in, bool wrap, bool colour, bool alphaTested) {
     }
     return m;
 }
+
+namespace {
+    struct BitWriter {
+        u64 lo = 0, hi = 0;
+        int pos = 0;
+        void put(u32 val, int bits) {
+            const u64 v = u64(val) & ((1ull << bits) - 1ull);
+            if (pos < 64) {
+                lo |= v << pos;
+                if (pos + bits > 64) hi |= v >> (64 - pos);
+            } else {
+                hi |= v << (pos - 64);
+            }
+            pos += bits;
+        }
+        void store(u8* dst) const {
+            memcpy(dst, &lo, 8);
+            memcpy(dst + 8, &hi, 8);
+        }
+    };
+
+    static constexpr int kW4[16] = {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64};
+    static constexpr int kW2[4] = {0, 21, 43, 64};
+
+    // Fit 1D line through 16 N-component pixels (N = 3 or 4) via 2-step power iteration + 1-pass least squares.
+    template <int N>
+    static void fitAxis(const float px[16][4], float e0[N], float e1[N], const int* weights, int levels) {
+        float mean[N] = {};
+        for (int i = 0; i < 16; i++) for (int c = 0; c < N; c++) mean[c] += px[i][c];
+        for (int c = 0; c < N; c++) mean[c] *= (1.0f / 16.0f);
+
+        float mn[N], mx[N];
+        for (int c = 0; c < N; c++) mn[c] = mx[c] = px[0][c];
+        for (int i = 1; i < 16; i++)
+            for (int c = 0; c < N; c++) { mn[c] = std::min(mn[c], px[i][c]); mx[c] = std::max(mx[c], px[i][c]); }
+
+        float axis[N];
+        float len2 = 0;
+        for (int c = 0; c < N; c++) { axis[c] = mx[c] - mn[c]; len2 += axis[c] * axis[c]; }
+        if (len2 < 1e-4f) {
+            for (int c = 0; c < N; c++) e0[c] = e1[c] = mean[c];
+            return;
+        }
+        // Two fast covariance power-iteration steps find the true principal axis of the block.
+        for (int it = 0; it < 2; it++) {
+            float next[N] = {};
+            for (int i = 0; i < 16; i++) {
+                float d[N], proj = 0;
+                for (int c = 0; c < N; c++) { d[c] = px[i][c] - mean[c]; proj += d[c] * axis[c]; }
+                for (int c = 0; c < N; c++) next[c] += d[c] * proj;
+            }
+            float n2 = 0;
+            for (int c = 0; c < N; c++) n2 += next[c] * next[c];
+            if (n2 < 1e-6f) break;
+            const float inv = 1.0f / std::sqrt(n2);
+            for (int c = 0; c < N; c++) axis[c] = next[c] * inv;
+        }
+        float pMin = 1e30f, pMax = -1e30f;
+        int iMin = 0, iMax = 0;
+        for (int i = 0; i < 16; i++) {
+            float p = 0;
+            for (int c = 0; c < N; c++) p += (px[i][c] - mean[c]) * axis[c];
+            if (p < pMin) { pMin = p; iMin = i; }
+            if (p > pMax) { pMax = p; iMax = i; }
+        }
+        for (int c = 0; c < N; c++) { e0[c] = px[iMin][c]; e1[c] = px[iMax][c]; }
+
+        // One pass of least-squares endpoint refinement given the quantized interpolation weights.
+        float dir[N], d2 = 0;
+        for (int c = 0; c < N; c++) { dir[c] = e1[c] - e0[c]; d2 += dir[c] * dir[c]; }
+        if (d2 < 1e-4f) return;
+        const float invD2 = 1.0f / d2;
+        float a00 = 0, a01 = 0, a11 = 0, b0[N] = {}, b1[N] = {};
+        const float scale = float(levels - 1);
+        for (int i = 0; i < 16; i++) {
+            float t = 0;
+            for (int c = 0; c < N; c++) t += (px[i][c] - e0[c]) * dir[c];
+            const int idx = std::clamp(int(t * invD2 * scale + 0.5f), 0, levels - 1);
+            const float w1 = float(weights[idx]) * (1.0f / 64.0f), w0 = 1.0f - w1;
+            a00 += w0 * w0; a01 += w0 * w1; a11 += w1 * w1;
+            for (int c = 0; c < N; c++) { b0[c] += w0 * px[i][c]; b1[c] += w1 * px[i][c]; }
+        }
+        const float det = a00 * a11 - a01 * a01;
+        if (det > 1e-4f) {
+            const float invDet = 1.0f / det;
+            for (int c = 0; c < N; c++) {
+                e0[c] = std::clamp((a11 * b0[c] - a01 * b1[c]) * invDet, 0.0f, 255.0f);
+                e1[c] = std::clamp((a00 * b1[c] - a01 * b0[c]) * invDet, 0.0f, 255.0f);
+            }
+        }
+    }
+
+    // BC7 Mode 6: 1 subset, 7-bit RGBA + unique p-bits (= exact 8-bit endpoints), 4-bit indices (16 levels).
+    static u64 encodeMode6(const u8 block[16][4], u8 out[16]) {
+        // Fast path for flat/near-flat blocks (common in mipmaps and smooth walls).
+        bool flat = true;
+        for (int i = 1; i < 16; i++)
+            if (memcmp(block[i], block[0], 4)) { flat = false; break; }
+        if (flat) {
+            BitWriter bw;
+            bw.put(0x40, 7);
+            for (int c = 0; c < 4; c++) { u32 v = block[0][c] >> 1; bw.put(v, 7); bw.put(v, 7); }
+            u32 p = u32((block[0][0] & 1) + (block[0][1] & 1) + (block[0][2] & 1) >= 2);
+            bw.put(p, 1); bw.put(p, 1);
+            bw.put(0, 3);
+            for (int i = 1; i < 16; i++) bw.put(0, 4);
+            bw.store(out);
+            return 0;
+        }
+        float px[16][4];
+        for (int i = 0; i < 16; i++) for (int c = 0; c < 4; c++) px[i][c] = float(block[i][c]);
+        float fe0[4], fe1[4];
+        fitAxis<4>(px, fe0, fe1, kW4, 16);
+
+        // Choose optimal p-bits directly from majority channel parity (4x faster than exhaustive 2x2 search).
+        auto pickP = [](const float fe[4]) -> u32 {
+            int odd = 0;
+            for (int c = 0; c < 3; c++) odd += (int(fe[c] + 0.5f) & 1);
+            return u32(odd >= 2);
+        };
+        u32 bp0 = pickP(fe0), bp1 = pickP(fe1);
+        u8 bc0[4], bc1[4], e0[4], e1[4];
+        for (int c = 0; c < 4; c++) {
+            bc0[c] = u8(std::clamp(int((fe0[c] - float(bp0)) * 0.5f + 0.5f), 0, 127));
+            bc1[c] = u8(std::clamp(int((fe1[c] - float(bp1)) * 0.5f + 0.5f), 0, 127));
+            e0[c] = u8((bc0[c] << 1) | bp0);
+            e1[c] = u8((bc1[c] << 1) | bp1);
+        }
+        int pal[16][4];
+        for (int k = 0; k < 16; k++)
+            for (int c = 0; c < 4; c++)
+                pal[k][c] = ((64 - kW4[k]) * e0[c] + kW4[k] * e1[c] + 32) >> 6;
+        float dir[4], d2 = 0;
+        for (int c = 0; c < 4; c++) { dir[c] = float(e1[c] - e0[c]); d2 += dir[c] * dir[c]; }
+        const float invD2 = d2 > 1e-4f ? 15.0f / d2 : 0.0f;
+
+        u64 bestErr = 0;
+        u8 bidx[16];
+        for (int i = 0; i < 16; i++) {
+            float t = 0;
+            for (int c = 0; c < 4; c++) t += float(int(block[i][c]) - int(e0[c])) * dir[c];
+            const int est = std::clamp(int(t * invD2 + 0.5f), 0, 15);
+            int bestK = est, bestD = 1 << 30;
+            const int lo = std::max(est - 1, 0), hi = std::min(est + 1, 15);
+            for (int k = lo; k <= hi; k++) {
+                int d = 0;
+                for (int c = 0; c < 4; c++) { int df = int(block[i][c]) - pal[k][c]; d += df * df; }
+                if (d < bestD) { bestD = d; bestK = k; }
+            }
+            bidx[i] = u8(bestK);
+            bestErr += u64(bestD);
+        }
+        if (bidx[0] >= 8) {
+            for (int c = 0; c < 4; c++) std::swap(bc0[c], bc1[c]);
+            std::swap(bp0, bp1);
+            for (int i = 0; i < 16; i++) bidx[i] = u8(15 - bidx[i]);
+        }
+        BitWriter bw;
+        bw.put(0x40, 7);
+        for (int c = 0; c < 4; c++) { bw.put(bc0[c], 7); bw.put(bc1[c], 7); }
+        bw.put(bp0, 1);
+        bw.put(bp1, 1);
+        bw.put(bidx[0], 3);
+        for (int i = 1; i < 16; i++) bw.put(bidx[i], 4);
+        bw.store(out);
+        return bestErr;
+    }
+
+    // BC7 Mode 5: 1 subset, 7-bit RGB (2-bit indices) + independent 8-bit Alpha (2-bit indices), with channel rotation.
+    // rot: 0 = none, 1 = swap R<->A, 2 = swap G<->A, 3 = swap B<->A (hardware swaps back on decode).
+    static u64 encodeMode5(const u8 rawBlock[16][4], u32 rot, u8 out[16]) {
+        u8 block[16][4];
+        float px[16][4];
+        int aMin = 255, aMax = 0;
+        for (int i = 0; i < 16; i++) {
+            for (int c = 0; c < 4; c++) block[i][c] = rawBlock[i][c];
+            if (rot >= 1 && rot <= 3) std::swap(block[i][rot - 1], block[i][3]);
+            for (int c = 0; c < 4; c++) px[i][c] = float(block[i][c]);
+            aMin = std::min(aMin, int(block[i][3]));
+            aMax = std::max(aMax, int(block[i][3]));
+        }
+        float fe0[3], fe1[3];
+        fitAxis<3>(px, fe0, fe1, kW2, 4);
+
+        u8 c0[3], c1[3], e0[3], e1[3];
+        for (int c = 0; c < 3; c++) {
+            c0[c] = u8(std::clamp(int(fe0[c] * (127.0f / 255.0f) + 0.5f), 0, 127));
+            c1[c] = u8(std::clamp(int(fe1[c] * (127.0f / 255.0f) + 0.5f), 0, 127));
+            e0[c] = u8((c0[c] << 1) | (c0[c] >> 6));
+            e1[c] = u8((c1[c] << 1) | (c1[c] >> 6));
+        }
+        int cpal[4][3];
+        for (int k = 0; k < 4; k++)
+            for (int c = 0; c < 3; c++)
+                cpal[k][c] = ((64 - kW2[k]) * e0[c] + kW2[k] * e1[c] + 32) >> 6;
+
+        u8 a0 = u8(aMin), a1 = u8(aMax);
+        int apal[4];
+        for (int k = 0; k < 4; k++) apal[k] = ((64 - kW2[k]) * a0 + kW2[k] * a1 + 32) >> 6;
+
+        u8 cidx[16], aidx[16];
+        u64 err = 0;
+        for (int i = 0; i < 16; i++) {
+            int bc = 0, bd = 1 << 30;
+            for (int k = 0; k < 4; k++) {
+                int d = 0;
+                for (int c = 0; c < 3; c++) { int df = int(block[i][c]) - cpal[k][c]; d += df * df; }
+                if (d < bd) { bd = d; bc = k; }
+            }
+            cidx[i] = u8(bc);
+            err += u64(bd);
+
+            int ba = 0, ad = 1 << 30;
+            for (int k = 0; k < 4; k++) {
+                int df = int(block[i][3]) - apal[k];
+                int d = df * df;
+                if (d < ad) { ad = d; ba = k; }
+            }
+            aidx[i] = u8(ba);
+            err += u64(ad);
+        }
+        if (cidx[0] >= 2) {
+            for (int c = 0; c < 3; c++) std::swap(c0[c], c1[c]);
+            for (int i = 0; i < 16; i++) cidx[i] = u8(3 - cidx[i]);
+        }
+        if (aidx[0] >= 2) {
+            std::swap(a0, a1);
+            for (int i = 0; i < 16; i++) aidx[i] = u8(3 - aidx[i]);
+        }
+        BitWriter bw;
+        bw.put(0x20, 6);
+        bw.put(rot, 2);
+        for (int c = 0; c < 3; c++) { bw.put(c0[c], 7); bw.put(c1[c], 7); }
+        bw.put(a0, 8);
+        bw.put(a1, 8);
+        bw.put(cidx[0], 1);
+        for (int i = 1; i < 16; i++) bw.put(cidx[i], 2);
+        bw.put(aidx[0], 1);
+        for (int i = 1; i < 16; i++) bw.put(aidx[i], 2);
+        bw.store(out);
+        return err;
+    }
+}
+
+MipChain compressBC7(const MipChain& in, bool normalMap) {
+    if (in.w < 4 || in.h < 4 || (in.w & 3) || (in.h & 3)) return in;
+    MipChain out;
+    out.w = in.w;
+    out.h = in.h;
+    out.bc7 = true;
+    out.levels.resize(in.levels.size());
+    for (size_t li = 0; li < in.levels.size(); li++) {
+        const int mw = std::max(in.w >> li, 1), mh = std::max(in.h >> li, 1);
+        const int bw = (mw + 3) / 4, bh = (mh + 3) / 4;
+        const u8* src = in.levels[li].data();
+        out.levels[li].resize(size_t(bw) * size_t(bh) * 16);
+        u8* dst = out.levels[li].data();
+        for (int by = 0; by < bh; by++) {
+            for (int bx = 0; bx < bw; bx++) {
+                u8 blk[16][4];
+                bool alphaVaries = false;
+                u8 aFirst = 0;
+                for (int y = 0; y < 4; y++) {
+                    const int sy = std::min(by * 4 + y, mh - 1);
+                    for (int x = 0; x < 4; x++) {
+                        const int sx = std::min(bx * 4 + x, mw - 1);
+                        const u8* p = src + (size_t(sy) * size_t(mw) + size_t(sx)) * 4;
+                        const int idx = y * 4 + x;
+                        blk[idx][0] = p[0]; blk[idx][1] = p[1]; blk[idx][2] = p[2]; blk[idx][3] = p[3];
+                        if (idx == 0) aFirst = p[3];
+                        else if (p[3] != aFirst) alphaVaries = true;
+                    }
+                }
+                u8* ob = dst + (size_t(by) * size_t(bw) + size_t(bx)) * 16;
+                u64 err = encodeMode6(blk, ob);
+                if (normalMap && err > 64) {
+                    u8 cand[16];
+                    u64 e2 = encodeMode5(blk, 2, cand);   // independent ny (G<->A)
+                    if (e2 < err) { err = e2; memcpy(ob, cand, 16); }
+                    u64 e1 = encodeMode5(blk, 1, cand);   // independent nx (R<->A)
+                    if (e1 < err) { memcpy(ob, cand, 16); }
+                } else if (!normalMap && alphaVaries && err > 64) {
+                    u8 cand[16];
+                    if (encodeMode5(blk, 0, cand) < err) memcpy(ob, cand, 16);
+                }
+            }
+        }
+    }
+    return out;
+}

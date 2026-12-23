@@ -71,6 +71,8 @@ struct Look {
 };
 struct RenderSettings {
     int msaa = 4;
+    bool cmaa = false;          // 1x render + Compute CMAA2 conservative edge anti-aliasing
+    bool megaAtlas = true;      // bake static lightmapped textured/bump world into a 1-draw GPU Texture2DArray
     int textureQuality = 2;   // 0 original, 1 better filtering, 2 full rework
     int picmip = 0;
     bool vertexLight = false, whiteWalls = false;
@@ -79,7 +81,8 @@ struct RenderSettings {
     float bump = 1.0f, specular = 1.0f;
     float exposure = 1.0f, gamma = 1.0f, saturation = 1.05f, contrast = 1.0f, sharpen = 0.0f, lightScale = 4.0f,
         fullbright = 0.0f, renderScale = 1.0f;
-    int maxFrameLatency = 1;
+    int maxFrameLatency = 3;
+    int lowLatency = 2;   // 0 = max FPS (pipelined), 1 = strict 1-frame fence sync, 2 = auto (pipelined when GPU < 0.8 ms)
     struct Rim {
         float line[4] = {};   // colour, then width in pixels at 1440 lines
         bool on() const { return line[3] > 0; }
@@ -93,7 +96,7 @@ struct FrameStats {
     float pass[4] = {};   // set passes to time the card: scene, effects, final picture, interface
     float part[7] = {};   // finer: depth, map, players and effects, silhouettes, outlines and bloom, final picture, interface
     int draws = 0, triangles = 0, batches = 0;
-    double cpuMs = 0, gpuMs = 0, presentMs = 0, gameMs = 0;
+    double cpuMs = 0, gpuMs = 0, presentMs = 0, gameMs = 0, visMs = 0, flipMs = 0;
     std::string lastLoad;
 };
 

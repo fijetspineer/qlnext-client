@@ -119,6 +119,7 @@ void Input::key(const std::string& n, bool down, int vk) {   // m_ held
     }
     ev_.push_back({n, down, vk});
     if (ev_.size() > 256) ev_.erase(ev_.begin());
+    hasEvents_.store(true, std::memory_order_release);
 }
 
 void Input::start(HWND game, Console* con) {
@@ -150,31 +151,38 @@ void Input::run() {
     alignas(8) static thread_local u8 buf[65536];
     int count = 0;
     i64 window = nowNs();
-    auto handle = [&](const RAWINPUT& r) {
-        const bool focus = GetForegroundWindow() == game_;
+    auto flushMotion = [&](LONG dx, LONG dy) {
+        if (!dx && !dy) return;
+        if (focused_.load(std::memory_order_relaxed) && captured_.load(std::memory_order_relaxed)) {
+            std::lock_guard l(m_);
+            i64 now = nowNs();
+            float s = sens_;
+            if (accel_ > 0) {
+                double ms = std::max(double(now - lastMove_) / 1e6, 0.1);
+                s += float(std::hypot(double(dx), double(dy)) / ms) * accel_;
+            }
+            ang_.y -= float(dx) * s * yaw_;
+            ang_.x += float(dy) * s * pitch_;
+            ang_.x = limitPitch(ang_.x, pitchDelta_);
+            if (ang_.y > 360)
+                ang_.y -= 360;
+            else if (ang_.y < -360)
+                ang_.y += 360;
+            lastMove_ = now;
+        }
+    };
+    auto handle = [&](const RAWINPUT& r, LONG& accX, LONG& accY) {
+        const bool focus = focused_.load(std::memory_order_relaxed);
         if (r.header.dwType == RIM_TYPEMOUSE) {
             const RAWMOUSE& m = r.data.mouse;
             if (!(m.usFlags & MOUSE_MOVE_ABSOLUTE) && (m.lLastX || m.lLastY)) {
                 count++;
-                if (focus && captured_) {
-                    std::lock_guard l(m_);
-                    i64 now = nowNs();
-                    float s = sens_;
-                    if (accel_ > 0) {
-                        double ms = std::max(double(now - lastMove_) / 1e6, 0.1);
-                        s += float(std::hypot(double(m.lLastX), double(m.lLastY)) / ms) * accel_;
-                    }
-                    ang_.y -= float(m.lLastX) * s * yaw_;
-                    ang_.x += float(m.lLastY) * s * pitch_;
-                    ang_.x = limitPitch(ang_.x, pitchDelta_);
-                    if (ang_.y > 360)
-                        ang_.y -= 360;
-                    else if (ang_.y < -360)
-                        ang_.y += 360;
-                    lastMove_ = now;
-                }
+                accX += m.lLastX;
+                accY += m.lLastY;
             }
             if (m.usButtonFlags) {
+                flushMotion(accX, accY);
+                accX = accY = 0;
                 std::lock_guard l(m_);
                 static const struct {
                     u16 dn, up;
@@ -202,27 +210,31 @@ void Input::run() {
             if (k.VKey == 255) return;
             bool up = k.Flags & RI_KEY_BREAK;
             if (!up && !focus) return;
+            flushMotion(accX, accY);
+            accX = accY = 0;
             std::lock_guard l(m_);
             key(keyName(k.VKey, k.Flags & RI_KEY_E0, k.MakeCode), !up, k.VKey);
         }
     };
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        LONG accX = 0, accY = 0;
         if (msg.message == WM_INPUT) {
             UINT n = sizeof buf;
             if (GetRawInputData(HRAWINPUT(msg.lParam), RID_INPUT, buf, &n, sizeof(RAWINPUTHEADER)) != UINT(-1))
-                handle(*reinterpret_cast<RAWINPUT*>(buf));
+                handle(*reinterpret_cast<RAWINPUT*>(buf), accX, accY);
         }
         DefWindowProcW(msg.hwnd, msg.message, msg.wParam, msg.lParam);
-        // drain high-rate mice in batches
+        // drain high-rate mice in batches, merging motion into one mutex lock per burst
         for (;;) {
             UINT n = sizeof buf;
             UINT c = GetRawInputBuffer(reinterpret_cast<RAWINPUT*>(buf), &n, sizeof(RAWINPUTHEADER));
             if (c == 0 || c == UINT(-1)) break;
             auto* r = reinterpret_cast<RAWINPUT*>(buf);
             using QWORD = u64;
-            for (UINT i = 0; i < c; i++) { handle(*r); r = NEXTRAWINPUTBLOCK(r); }
+            for (UINT i = 0; i < c; i++) { handle(*r, accX, accY); r = NEXTRAWINPUTBLOCK(r); }
         }
+        flushMotion(accX, accY);
         if (i64 now = nowNs(); now - window > 1000000000LL) {
             rate_ = int(count * 1000000000LL / (now - window));
             count = 0;

@@ -5,8 +5,9 @@
 #pragma once
 #include "render/material.h"
 
-struct MipChain { int w = 0, h = 0; std::vector<Bytes> levels; };   // RGBA8
+struct MipChain { int w = 0, h = 0; bool bc7 = false; std::vector<Bytes> levels; };   // RGBA8 or BC7_UNORM
 
 Image upscale2x(const Image& in, bool wrap);
 Image deriveSurface(const Image& albedo);   // rg = tangent-space normal, b = gloss
 MipChain buildMips(const Image& in, bool wrap, bool colour, bool alphaTested);
+MipChain compressBC7(const MipChain& in, bool normalMap = false);

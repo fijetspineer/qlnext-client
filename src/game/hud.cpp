@@ -38,9 +38,19 @@ void ClientGame::hudCrosshair(double t) {
     auto& u = u_;
     const float cx = u.W / 2, cy = u.H / 2;
     const CrosshairState st{t, hitTime_, killAt_, hitDamage_, std::max(soundStreak_, fights.streak), true};
-    Crosshair ch = crosshairFromSettings(con_);
-    if (const std::string own = tune().crosshair; !own.empty()) crosshairFromCode(own, ch);
-    drawCrosshairAt(r_, ch, reactionFromSettings(con_), st, float(r_.width()) / 2, float(r_.height()) / 2);
+    static u64 chRev = ~0ull;
+    static int chWeap = -1;
+    static Crosshair chCached{};
+    static CrosshairReaction rxCached{};
+    const int curWeap = weaponInHand();
+    if (chRev != con_.revision || chWeap != curWeap) {
+        chRev = con_.revision;
+        chWeap = curWeap;
+        chCached = crosshairFromSettings(con_);
+        if (const std::string own = tune().crosshair; !own.empty()) crosshairFromCode(own, chCached);
+        rxCached = reactionFromSettings(con_);
+    }
+    drawCrosshairAt(r_, chCached, rxCached, st, float(r_.width()) / 2, float(r_.height()) / 2);
     if (con_.find("cg_streakCounter")->i && fights.streak >= 3 && t - streakAt_ >= 0 && t - streakAt_ < 500) {
         const float k = std::min(float(fights.streak) / 18, 1.0f), sz = std::round((20 + 16 * k) * 0.5f) * 2.0f;
         const std::string n = std::to_string(fights.streak);
@@ -664,21 +674,31 @@ void ClientGame::hudAccuracy(double t) {
 void ClientGame::hudPerf(double, double ms) {
     auto& u = u_;
     const float cx = u.W / 2;
-    static double acc = 0, worst = 0, shown = 0, low = 0;
+    static double acc = 0, shown = 0, low = 0;
     static int n = 0, clkH = 0, clkM = -1;
+    static std::vector<float> win;
     static std::string cachedLine;
     static u64 cachedKey = ~0ull;
     const bool drawClk = con_.find("cg_drawClock")->i != 0;
     const bool drawFps = con_.find("cg_drawFPS")->i != 0;
     const int lag = con_.find("cg_lagometer")->i;
     acc += ms;
-    worst = std::max(worst, ms);
+    if (win.capacity() < 8192) win.reserve(8192);
+    if (win.size() < 16384) win.push_back(float(ms));
     n++;
     if (acc >= 250 || (drawClk && clkM < 0)) {
         if (acc >= 250) {
             shown = n * 1000 / acc;
-            low = 1000 / worst;
-            acc = worst = 0;
+            if (!win.empty()) {
+                const size_t k = win.size() - std::max<size_t>(1, win.size() / 100);
+                std::nth_element(win.begin(), win.begin() + long(k), win.end());
+                double sum = 0;
+                for (size_t i = k; i < win.size(); i++) sum += win[i];
+                const double avg1 = sum / double(win.size() - k);
+                low = avg1 > 0 ? 1000.0 / avg1 : shown;
+            }
+            win.clear();
+            acc = 0;
             n = 0;
         }
         if (drawClk) {
@@ -695,7 +715,7 @@ void ClientGame::hudPerf(double, double ms) {
         cachedKey = key;
         cachedLine.clear();
         if (drawClk && clkM >= 0) cachedLine = strf("%02d:%02d   ", clkH, clkM);
-        if (drawFps) cachedLine += strf("%d fps, lowest %d", iShown, iLow);
+        if (drawFps) cachedLine += strf("%d fps, 1%% %d", iShown, iLow);
         if (lag && net.live)
             cachedLine += strf("%s%d ms%s", cachedLine.empty() || cachedLine.ends_with(" ") ? "" : "   ", net.ping,
                 net.loss > 0 ? strf("   %.1f%% lost", double(net.loss)).c_str() : "");

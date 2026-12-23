@@ -33,7 +33,7 @@ public:
     float extraDelay = 0, viewAhead = -1;
     std::string recordDir;   // every match goes there as a .dm_91.tmp
     bool recordAll = false;   // and stays; otherwise only after keepDemo
-    bool keepDemo() { std::lock_guard l(m_); keep_ = demo_ != nullptr; return keep_; }   // from joining on, not only from now
+    bool keepDemo() { std::lock_guard l(demoM_); keep_ = demo_ != nullptr; return keep_; }   // from joining on, not only from now
 
     LiveClient();
     ~LiveClient();
@@ -50,12 +50,17 @@ public:
     double serverTime(i64 now);   // smooth, monotonic time to render at
     void commandsAfter(int serverTime, std::vector<Usercmd>& out, double* msSinceLast = nullptr);   // both from the same instant
     std::vector<Usercmd> commandsAfter(int serverTime, double* msSinceLast = nullptr);
+    int commandSeq() const { return cmdSeq_.load(std::memory_order_acquire); }
+    double subCommandMs(i64 now) const {
+        const i64 at = lastCmdAt_.load(std::memory_order_relaxed);
+        return at ? double(now - at) / 1e6 : 0.0;
+    }
 
     LinkState state() const { return state_; }
     std::string message() const;
 
     std::string recording() const {
-        std::lock_guard l(m_);
+        std::lock_guard l(demoM_);
         return demo_ ? demoPath_.substr(demoPath_.find_last_of("\\/") + 1) : std::string();
     }
 
@@ -88,7 +93,9 @@ private:
     void clockSample(i64 at, int serverTime);
 
     std::atomic<LinkState> state_{LinkState::Off};
-    mutable std::mutex m_;
+    std::atomic<bool> hasEvents_{false};
+    std::atomic<int> cmdSeq_{0};
+    mutable std::mutex m_, demoM_;
     std::thread rx_, tx_;
     std::atomic<bool> run_{false};
     u64 sock_ = ~0ull;
@@ -130,10 +137,13 @@ private:
     std::atomic<i64> wokeAt_{0};
     void* wakeEv_ = nullptr;
     void viewSample(const Snapshot& s);
+    struct DemoRec { int seq = 0; Bytes data; bool gs = false; std::string map; };
+    std::vector<DemoRec> pendingDemo_;
     FILE* demo_ = nullptr;
     bool keep_ = false;
     std::string demoPath_;
-    void demoWrite(int seq, const u8* d, int n, bool gamestate);
+    void demoWrite(int seq, const u8* d, int n, bool gs, const std::string& mapName);
+    void flushDemo(std::vector<DemoRec>& recs);
     void demoClose();
     friend struct ParserSink;
 };

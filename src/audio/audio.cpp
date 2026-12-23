@@ -68,6 +68,7 @@ bool decodeWav(const Bytes& f, Pcm& o) {
 
 struct Audio::Impl {
     struct Sample { std::vector<float> l, r; };
+    static constexpr size_t kMaxSamples = 4096;
     struct Voice {
         int sound = -1;
         double pos = 0;
@@ -75,7 +76,7 @@ struct Audio::Impl {
         int ent = -1, chan = 0, group = 0;
         float pitch = 1, vol = 1, gl = 0, gr = 0;
         bool local = false, loop = false, alive = false;
-        i64 born = 0;
+        i64 born = 0, seenNs = 0;
         u32 seen = 0;
         // headphones: what was played last (for the later ear and the outer ear's echoes) and each ear's filter
         std::array<float, 128> past{};
@@ -84,13 +85,41 @@ struct Audio::Impl {
         float dull = 0, dullY = 0, echo[5] = {};
         bool placed = false;
     };
+    struct Cmd {
+        enum Kind : u8 { Play, PlayLocal, Loop, Move, StopAll } kind = Play;
+        int sound = -1, ent = -1, chan = 0, group = 0;
+        Vec3 pos{};
+        float vol = 1, pitch = 1;
+        i64 now = 0;
+        u32 frameNo = 0;
+    };
+    struct Listener {
+        Vec3 ear{};
+        Axis ax{};
+        int self = -1;
+        u32 frameNo = 0;
+        float volume = 0.5f;
+        float groups[SND_GROUPS] = {1, 1, 1, 1, 1, 1, 1, 1};
+        bool headphones = false;
+    };
     // Where a sound is, in the terms an ear knows.
     struct Place { float gain = 0, delay[2] = {}, bright[2] = {1, 1}, dull = 0, echo[5] = {}; };
     const Vfs* fs = nullptr;
-    std::vector<std::unique_ptr<Sample>> samples;
+    std::array<std::unique_ptr<Sample>, kMaxSamples> samples;
+    int sampleCount = 0;
     std::unordered_map<std::string, int> index;
-    std::array<Voice, 128> v;
-    std::mutex m;
+    std::mutex loadM;   // guards index & samples allocation; NEVER locked by mix()
+    std::array<Voice, 128> v;   // owned exclusively by mix() thread
+    std::mutex cmdM;   // held by mix() only for ~200ns to swap pendingCmds & copy listener
+    Listener staged;
+    std::vector<Cmd> pendingCmds, localCmds;
+    // Render-thread-only coalescing caches to avoid spamming cmdM at 7,000+ FPS.
+    struct MoveStamp { Vec3 pos{}; i64 at = 0; };
+    std::array<MoveStamp, 1024> moveCache{};
+    struct LoopStamp { int ent = -1, sound = -1; Vec3 pos{}; float vol = 0; i64 at = 0; };
+    std::array<LoopStamp, 32> loopCache{};
+    i64 lastFramePush = 0;
+    u32 renderFrameNo = 0;
     Vec3 ear;
     Axis ax;
     int self = -1;
@@ -205,23 +234,115 @@ struct Audio::Impl {
         s.gr = s.gl;
     }
 
+    void applyCmds() {
+        localCmds.clear();
+        {
+            std::lock_guard k(cmdM);
+            ear = staged.ear;
+            ax = staged.ax;
+            self = staged.self;
+            volume = staged.volume;
+            headphones = staged.headphones;
+            for (int i = 0; i < SND_GROUPS; i++) groups[i] = staged.groups[i];
+            frameNo = staged.frameNo;
+            localCmds.swap(pendingCmds);
+        }
+        for (const Cmd& c : localCmds) {
+            switch (c.kind) {
+            case Cmd::StopAll:
+                for (auto& s : v) s.alive = false;
+                break;
+            case Cmd::Move:
+                for (auto& s : v) if (s.alive && s.ent == c.ent && !s.loop && !s.local) s.at = c.pos;
+                break;
+            case Cmd::Play: {
+                Voice *best = nullptr, *oldest = nullptr, *quiet = nullptr;
+                bool dup = false;
+                for (auto& s : v) {
+                    if (!s.alive) { if (!best) best = &s; continue; }
+                    if (s.loop || s.local) continue;
+                    if (c.ent >= 0 && s.ent == c.ent && s.sound == c.sound && c.now - s.born < 1000000) { dup = true; break; }
+                    if (c.ent >= 0 && s.ent == c.ent && (!oldest || s.born < oldest->born)) oldest = &s;
+                    if (!quiet || s.gl + s.gr < quiet->gl + quiet->gr) quiet = &s;
+                }
+                if (dup) break;
+                if (!best) best = oldest ? oldest : quiet;
+                if (!best) break;
+                *best = {};
+                best->sound = c.sound;
+                best->at = c.pos;
+                best->ent = c.ent;
+                best->chan = c.chan;
+                best->vol = c.vol;
+                best->group = c.group;
+                best->alive = true;
+                best->born = c.now;
+                gains(*best, best->gl, best->gr);
+                break;
+            }
+            case Cmd::PlayLocal:
+                for (auto& s : v)
+                    if (!s.alive) {
+                        s = {};
+                        s.sound = c.sound;
+                        s.vol = c.vol;
+                        s.group = c.group;
+                        s.pitch = c.pitch;
+                        s.local = s.alive = true;
+                        s.gl = s.gr = c.vol * groups[c.group];
+                        break;
+                    }
+                break;
+            case Cmd::Loop: {
+                Voice* f = nullptr;
+                bool found = false;
+                for (auto& s : v) {
+                    if (s.alive && s.loop && s.ent == c.ent && s.sound == c.sound) {
+                        s.at = c.pos;
+                        s.vol = c.vol;
+                        s.seen = c.frameNo;
+                        s.seenNs = c.now;
+                        found = true;
+                        break;
+                    }
+                    if (!s.alive && !f) f = &s;
+                }
+                if (!found && f) {
+                    *f = {};
+                    f->sound = c.sound;
+                    f->at = c.pos;
+                    f->ent = c.ent;
+                    f->vol = c.vol;
+                    f->group = c.group;
+                    f->loop = f->alive = true;
+                    f->seen = c.frameNo;
+                    f->seenNs = c.now;
+                }
+                break;
+            }
+            }
+        }
+    }
+
     void mix(float* out, UINT32 n) {
         memset(out, 0, size_t(n) * size_t(channels) * 4);
-        std::lock_guard k(m);
+        applyCmds();
+        const i64 mixNow = nowNs();
         int act = 0;
         for (auto& s : v) {
             if (!s.alive) continue;
+            if (s.sound < 0 || size_t(s.sound) >= kMaxSamples || !samples[size_t(s.sound)]) { s.alive = false; continue; }
             auto& p = *samples[size_t(s.sound)];
             size_t len = p.l.size();
+            const bool loopExpired = s.loop && (offline ? (s.seen + 3 < frameNo) : (mixNow - s.seenNs > 80000000LL));
             if (headphones && !atEar(s)) {
                 act++;
-                const bool stop = s.loop && s.seen + 3 < frameNo;
-                mixPlaced(s, p, out, n, stop);
-                if (stop) s.alive = false;
+                mixPlaced(s, p, out, n, loopExpired);
+                if (loopExpired) s.alive = false;
                 continue;
             }
             float tl, tr;
-            if (s.loop && s.seen + 3 < frameNo)
+            if (loopExpired)
                 tl = tr = 0;
             else
                 gains(s, tl, tr);
@@ -248,7 +369,7 @@ struct Audio::Impl {
                 if (channels > 1) out[i * UINT32(channels) + 1] += b * s.gr;
                 s.pos += double(s.pitch);
             }
-            if (s.loop && s.seen + 3 < frameNo) s.alive = false;
+            if (loopExpired) s.alive = false;
         }
         for (UINT32 i = 0; i < n; i++) {
             float a = 0;
@@ -328,7 +449,6 @@ struct Audio::Impl {
                 opened = open();
                 if (!opened) { for (int i = 0; i < 10 && run; i++) Sleep(100); continue; }
                 logf("sound goes to %s", name.c_str());
-                std::lock_guard k(m);
                 for (auto& s : v) if (!s.loop) s.alive = false;   // nothing from a while ago
                 silent = 0;
             }
@@ -469,7 +589,7 @@ void Audio::preloadLater(const std::vector<std::string>& names) {
 
 void Audio::playLater(const std::string& n, float vol, int group) {
     {
-        std::unique_lock k(d->m);
+        std::unique_lock k(d->loadM);
         if (auto it = d->index.find(n); it != d->index.end()) {
             const int id = it->second;
             k.unlock();
@@ -482,22 +602,34 @@ void Audio::playLater(const std::string& n, float vol, int group) {
 }
 
 void Audio::move(int ent, Vec3 pos) {
-    std::lock_guard k(d->m);
-    for (auto& v : d->v) if (v.alive && v.ent == ent && !v.loop && !v.local) v.at = pos;
+    if (ent < 0 || !(d->run || d->offline)) return;
+    const i64 now = nowNs();
+    if (!d->offline && ent < int(d->moveCache.size())) {
+        auto& mc = d->moveCache[size_t(ent)];
+        if (now - mc.at < 3000000LL) return;
+        mc.pos = pos;
+        mc.at = now;
+    }
+    std::lock_guard k(d->cmdM);
+    d->pendingCmds.push_back({Impl::Cmd::Move, -1, ent, 0, 0, pos, 1, 1, now, d->renderFrameNo});
 }
 
 int Audio::load(const std::string& n) {
     if (n.empty()) return -1;
     {
-        std::lock_guard k(d->m);
+        std::lock_guard k(d->loadM);
         auto it = d->index.find(n);
         if (it != d->index.end()) return it->second;
     }
     if (!d->fs) return -1;
     auto s = d->read(n);
-    std::lock_guard k(d->m);
+    std::lock_guard k(d->loadM);
+    if (auto it = d->index.find(n); it != d->index.end()) return it->second;
     int id = -1;
-    if (s) { id = int(d->samples.size()); d->samples.push_back(std::move(s)); }
+    if (s && d->sampleCount < int(Impl::kMaxSamples)) {
+        id = d->sampleCount++;
+        d->samples[size_t(id)] = std::move(s);
+    }
     d->index[n] = id;
     return id;
 }
@@ -505,108 +637,84 @@ int Audio::load(const std::string& n) {
 void Audio::preload(const std::vector<std::string>& names) {
     std::vector<std::string> todo;
     {
-        std::lock_guard k(d->m);
+        std::lock_guard k(d->loadM);
         for (auto& n : names) if (!n.empty() && !d->index.count(n)) { d->index[n] = -1; todo.push_back(n); }
     }
     std::vector<std::unique_ptr<Impl::Sample>> r(todo.size());
     jobs().parallelFor(int(todo.size()), [&](int i) { r[size_t(i)] = d->read(todo[size_t(i)]); });
-    std::lock_guard k(d->m);
+    std::lock_guard k(d->loadM);
     for (size_t i = 0; i < todo.size(); i++)
-        if (r[i]) { d->index[todo[i]] = int(d->samples.size()); d->samples.push_back(std::move(r[i])); }
+        if (r[i] && d->sampleCount < int(Impl::kMaxSamples)) {
+            const int id = d->sampleCount++;
+            d->samples[size_t(id)] = std::move(r[i]);
+            d->index[todo[i]] = id;
+        }
 }
 
 int Audio::loadExtra(const std::string& key, const Pcm& p) {
     if (p.data.empty() || p.channels < 1 || p.rate < 1000) return -1;
     auto s = d->convert(p);
-    std::lock_guard k(d->m);
-    const int id = int(d->samples.size());
-    d->samples.push_back(std::move(s));
+    std::lock_guard k(d->loadM);
+    if (d->sampleCount >= int(Impl::kMaxSamples)) return -1;
+    const int id = d->sampleCount++;
+    d->samples[size_t(id)] = std::move(s);
     d->index[key] = id;
     return id;
 }
 
 void Audio::play(int s, Vec3 pos, int ent, int ch, float vol, int group) {
     if (s < 0 || !(d->run || d->offline) || groups[group] <= 0) return;
-    std::lock_guard k(d->m);
     const i64 now = nowNs();
-    Impl::Voice *best = nullptr, *oldest = nullptr, *quiet = nullptr;
-    for (auto& v : d->v) {
-        if (!v.alive) { if (!best) best = &v; continue; }
-        if (v.loop || v.local) continue;
-        if (ent >= 0 && v.ent == ent && v.sound == s && now - v.born < 1000000) return;   // the same thing twice
-        if (ent >= 0 && v.ent == ent && (!oldest || v.born < oldest->born)) oldest = &v;
-        if (!quiet || v.gl + v.gr < quiet->gl + quiet->gr) quiet = &v;
-    }
-    if (!best) best = oldest ? oldest : quiet;
-    if (!best) return;
-    *best = {};
-    best->sound = s;
-    best->at = pos;
-    best->ent = ent;
-    best->chan = ch;
-    best->vol = vol;
-    best->group = group;
-    best->alive = true;
-    best->born = now;
-    d->gains(*best, best->gl, best->gr);
+    std::lock_guard k(d->cmdM);
+    d->pendingCmds.push_back({Impl::Cmd::Play, s, ent, ch, group, pos, vol, 1, now, d->renderFrameNo});
 }
 
 void Audio::playLocal(int s, float vol, int group, float pitch) {
     if (s < 0 || !(d->run || d->offline) || groups[group] <= 0) return;
-    std::lock_guard k(d->m);
-    for (auto& v : d->v)
-        if (!v.alive) {
-            v = {};
-            v.sound = s;
-            v.vol = vol;
-            v.group = group;
-            v.pitch = std::clamp(pitch, 0.25f, 4.0f);
-            v.local = v.alive = true;
-            v.gl = v.gr = vol * groups[group];
-            return;
-        }
+    std::lock_guard k(d->cmdM);
+    d->pendingCmds.push_back({Impl::Cmd::PlayLocal, s, -1, 0, group, {}, vol, std::clamp(pitch, 0.25f, 4.0f), nowNs(), d->renderFrameNo});
 }
 
 void Audio::loop(int s, Vec3 pos, int ent, float vol, int group) {
     // a muted loop is not started, and a running one fades out
     if (s < 0 || !(d->run || d->offline) || groups[group] <= 0 || vol <= 0) return;
-    std::lock_guard k(d->m);
-    Impl::Voice* f = nullptr;
-    for (auto& v : d->v) {
-        if (v.alive && v.loop && v.ent == ent && v.sound == s) {
-            v.at = pos;
-            v.vol = vol;
-            v.seen = d->frameNo;
-            return;
+    const i64 now = nowNs();
+    if (!d->offline) {
+        Impl::LoopStamp* slot = nullptr;
+        for (auto& lc : d->loopCache) {
+            if (lc.ent == ent && lc.sound == s) {
+                const Vec3 dp = pos - lc.pos;
+                if (now - lc.at < 4000000LL && dot(dp, dp) < 4.0f && std::fabs(vol - lc.vol) < 0.01f) return;
+                slot = &lc;
+                break;
+            }
+            if (!slot || lc.at < slot->at) slot = &lc;
         }
-        if (!v.alive && !f) f = &v;
+        if (slot) *slot = {ent, s, pos, vol, now};
     }
-    if (f) {
-        *f = {};
-        f->sound = s;
-        f->at = pos;
-        f->ent = ent;
-        f->vol = vol;
-        f->group = group;
-        f->loop = f->alive = true;
-        f->seen = d->frameNo;
-    }
+    std::lock_guard k(d->cmdM);
+    d->pendingCmds.push_back({Impl::Cmd::Loop, s, ent, 0, group, pos, vol, 1, now, d->renderFrameNo});
 }
 
 void Audio::frame(Vec3 e, const Axis& a, int self) {
-    std::lock_guard k(d->m);
-    d->ear = e;
-    d->ax = a;
-    d->self = self;
-    d->volume = volume;
-    d->headphones = headphones;
-    for (int i = 0; i < SND_GROUPS; i++) d->groups[i] = groups[i];
-    d->frameNo++;
+    d->renderFrameNo++;
+    const i64 now = nowNs();
+    if (!d->offline && now - d->lastFramePush < 1000000LL) return;
+    d->lastFramePush = now;
+    std::lock_guard k(d->cmdM);
+    d->staged.ear = e;
+    d->staged.ax = a;
+    d->staged.self = self;
+    d->staged.volume = volume;
+    d->staged.headphones = headphones;
+    for (int i = 0; i < SND_GROUPS; i++) d->staged.groups[i] = groups[i];
+    d->staged.frameNo = d->renderFrameNo;
 }
 
 void Audio::stopAll() {
-    std::lock_guard k(d->m);
-    for (auto& v : d->v) v.alive = false;
+    for (auto& lc : d->loopCache) lc.at = 0;
+    std::lock_guard k(d->cmdM);
+    d->pendingCmds.push_back({Impl::Cmd::StopAll});
 }
 
 double Audio::blockMs() const { return d->period * 1000.0 / std::max(int(d->rate), 1); }
@@ -623,8 +731,9 @@ std::string Audio::timing() const {
 }
 
 void Audio::trimStart(int s) {
-    if (s < 0) return;
-    std::lock_guard k(d->m);
+    if (s < 0 || size_t(s) >= Impl::kMaxSamples) return;
+    std::lock_guard k(d->loadM);
+    if (!d->samples[size_t(s)]) return;
     auto& p = *d->samples[size_t(s)];
     size_t n = 0;
     while (n < p.l.size() && std::fabs(p.l[n]) < 0.004f && std::fabs(p.r[n]) < 0.004f) n++;

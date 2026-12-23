@@ -32,7 +32,7 @@ int settingPart(const std::string& n0) {
         return PART_MOUSE;
     if (among(n, {"name", "model", "headmodel", "color1", "color2", "country", "handicap"})) return PART_PLAYER;
     if (among(n, {"com_maxfps", "rate", "r_fullscreen", "r_vsync", "r_swapinterval", "r_mode", "r_msaa",
-        "r_renderscale"}) || n.starts_with("cl_"))
+        "r_renderscale", "r_lowlatency"}) || n.starts_with("cl_"))
         return PART_SYSTEM;
     if (n.starts_with("s_") || n.starts_with("cg_announcer") || among(n, {"cg_hitbeep", "cg_killbeep", "cg_hitsound", "cg_hitvolume", "cg_hitpitch",
         "cg_hittune", "cg_killsound", "cg_killvolume", "cg_killtune", "cg_buzzersound", "cg_isolate",
@@ -62,7 +62,7 @@ static const std::set<std::string> kOnlyHere = {
     "cg_teamoutlinecolor", "cg_teamstyle", "cg_weaponlight", "r_aspect", "r_bloom",
     "r_bloomstrength", "r_brightness", "r_bump", "r_ceilingcolor", "r_ceilingtint", "r_corners", "r_edgecolor",
     "r_edges", "r_edgewidth", "r_fade", "r_fadecolor", "r_fadedistance", "r_floorcolor", "r_floortint", "r_grid",
-    "r_gridcolor", "r_gridsize", "r_gridstrength", "r_gridstyle", "r_gridwidth", "r_saturation", "r_shadowlift",
+    "r_gridcolor", "r_gridsize", "r_gridstrength", "r_gridstyle", "r_gridwidth", "r_lowlatency", "r_megaatlas", "r_saturation", "r_shadowlift",
     "r_sharpen", "r_sky", "r_skycolor", "r_specular", "r_texturequality", "r_wallcolor", "r_walltint",
     "r_worldbrightness", "r_worldsaturation", "s_beamhum", "s_enemyweapons", "s_headphones", "s_items", "s_other",
     "s_steps", "s_voices", "s_weapons", "ui_dpi", "ui_hud", "ui_look", "ui_preset", "ui_presetparts"

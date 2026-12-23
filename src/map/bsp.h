@@ -70,7 +70,13 @@ public:
     int leafArea(int leaf) const { return leafs_[size_t(leaf)].area; }
     // Marks every surface potentially visible from a cluster (areamask as sent by the server, may be null).
     void visibleSurfaces(int cluster, const u8* areamask, std::vector<u8>& out) const;
+    // Walks the BSP tree front-to-back from origin with hierarchical frustum + PVS culling, outputting unique
+    // visible surface indices in front-to-back order (and marking them in `mark`).
+    void visibleSurfacesOrdered(Vec3 origin, const Vec3 frustumN[5], const float frustumD[5], int cluster,
+        const u8* areamask, std::vector<u8>& mark, std::vector<int>& outOrder) const;
     bool clusterVisible(int from, int to) const;
+    // Computes the union of PVS bitsets for all BSP leaves overlapping [mn, mx]. Returns false if PVS is absent.
+    bool boxVisibleClusters(Vec3 mn, Vec3 mx, std::vector<u8>& visMask) const;
 
     // model 0 is the world. origin/angles place inline (brush) models.
     void trace(Trace& out, Vec3 start, Vec3 end, Vec3 mins, Vec3 maxs, u32 mask, int model = 0) const;
@@ -79,8 +85,11 @@ public:
     static void traceBox(Trace& out, Vec3 start, Vec3 end, Vec3 mins, Vec3 maxs, Vec3 boxMins, Vec3 boxMaxs,
         u32 contents);
 private:
-    struct Node { int plane, child[2]; };
-    struct Leaf { int cluster, area, firstSurf, numSurfs, firstBrush, numBrushes, firstPatch = 0, numPatches = 0; };
+    struct Node { int plane, child[2]; Vec3 mins, maxs; };
+    struct Leaf {
+        int cluster, area, firstSurf, numSurfs, firstBrush, numBrushes, firstPatch = 0, numPatches = 0;
+        Vec3 mins, maxs;
+    };
     struct BrushSide { Plane p; u32 flags; };
     struct Brush {
         u32 contents, flags;

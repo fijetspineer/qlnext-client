@@ -21,6 +21,20 @@ public:
         y1 = 0;
     }
 
+    // Pre-rasterize common ASCII HUD glyphs once at startup/resize to eliminate mid-match Windows GDI hitches.
+    void prewarm(int screenH = 1080) {
+        const float sc = std::max(float(screenH) / 1080.0f, 0.5f);
+        auto warm = [&](Font f, float baseSz, u32 lo, u32 hi) {
+            const int pxSz = std::max(int(baseSz * sc + 0.5f), 6);
+            for (u32 cp = lo; cp <= hi; cp++) get(f, pxSz, cp);
+        };
+        for (float sz : {17.0f, 18.0f, 19.0f, 20.0f, 22.0f, 24.0f, 26.0f, 28.0f, 30.0f, 32.0f, 34.0f, 36.0f, 40.0f, 52.0f, 54.0f, 64.0f})
+            warm(Font::Number, sz, 32u, 64u);
+        for (float sz : {17.0f, 18.0f, 20.0f, 21.0f}) warm(Font::Strong, sz, 32u, 126u);
+        for (float sz : {16.0f, 18.0f, 20.0f}) warm(Font::Body, sz, 32u, 126u);
+        warm(Font::Title, 27.0f, 32u, 126u);
+    }
+
     ~GlyphCache() {
         for (auto& [k, f] : faces_) for (HFONT h : f.h) if (h) DeleteObject(h);
         if (dc_) DeleteDC(dc_);

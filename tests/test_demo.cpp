@@ -82,8 +82,14 @@ int main(int argc, char** argv) {
             listen = true;
         else if (k == "cmd")   // a server command half a second before the first picture; @+n is the time then plus n ms
             cmds.push_back(v);
-        else if (k == "msaa")
-            r.set.msaa = atoi(v.c_str());
+        else if (k == "msaa") {
+            const int aa = atoi(v.c_str());
+            r.set.cmaa = aa == 0;
+            r.set.msaa = aa == 0 ? 1 : aa;
+        } else if (k == "megaatlas")
+            r.set.megaAtlas = atoi(v.c_str()) != 0;
+        else if (k == "lowlatency")
+            r.set.lowLatency = atoi(v.c_str());
         else if (k == "bloom")
             r.set.bloom = atoi(v.c_str());
         else {
@@ -116,7 +122,10 @@ int main(int argc, char** argv) {
         readConfig(cfg, file);
         for (auto& [k, v] : file.data.vars) con.set(k, v);
         for (auto& [k, v] : over) con.set(k, v);
-        r.set.msaa = con.find("r_msaa") ? std::max(con.find("r_msaa")->i, 1) : 4;
+        const int aa = con.find("r_msaa") ? con.find("r_msaa")->i : 4;
+        r.set.cmaa = aa == 0;
+        r.set.msaa = aa == 0 ? 1 : std::max(aa, 1);
+        if (con.find("r_megaAtlas")) r.set.megaAtlas = con.find("r_megaAtlas")->i != 0;
         r.set.textureQuality = con.find("r_textureQuality") ? con.find("r_textureQuality")->i : 2;
         r.set.bloom = con.find("r_bloom") ? con.find("r_bloom")->i : 1;
         applyLook(con, r.set);   // before the map loads, or its textures would come in with other settings

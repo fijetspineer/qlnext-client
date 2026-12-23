@@ -2,6 +2,8 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <thread>
 
 static constexpr int kQuietMs = 3000, kMinShots = 15;
 
@@ -163,10 +165,15 @@ void FightTracker::finish(int time, int result, bool record) {
             for (char& c : now.opponent) if (c == ',' || c == '\n' || c == '\r') c = ' ';
             log_.push_back(now);
             if (!path.empty()) {
-                bool fresh = !std::ifstream(path).good();
-                std::ofstream f(path, std::ios::app | std::ios::binary);
-                if (fresh) f << kHead;
-                f << row(now);
+                // Offload CSV disk append off the render thread so ending a fight never causes a 1-8 ms I/O hitch.
+                static std::mutex fileM;
+                std::thread([p = path, line = row(now)] {
+                    std::lock_guard l(fileM);
+                    const bool fresh = !std::ifstream(p).good();
+                    std::ofstream f(p, std::ios::app | std::ios::binary);
+                    if (fresh) f << kHead;
+                    f << line;
+                }).detach();
             }
         }
     }

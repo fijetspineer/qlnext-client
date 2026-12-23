@@ -40,7 +40,10 @@ struct App : MessageSink {
     RECT windowed{};
     int hz = 60;
     std::string sentInfo;
-    i64 infoAt = 0;
+    u64 sentInfoRev = 0;
+    i64 infoAt = 0, statsAt = 0;
+    LinkStats cachedStats{};
+    int lastCmdSeq = -1, lastDoneCmd = -1;
     std::string ql, home, exeDir;
     SettingsStore store;
     bool keep = false;   // the settings file is written
@@ -110,7 +113,9 @@ struct App : MessageSink {
             {"r_width", "1600", "window size"},
             {"r_height", "900", ""},
             {"r_vsync", "0", ""},
-            {"r_msaa", "4", "anti-aliasing samples: 1, 2, 4, 8"},
+            {"r_lowLatency", "2", "frame pacing: 0=max FPS (pipelined), 1=strict 1-frame sync, 2=auto"},
+            {"r_msaa", "4", "anti-aliasing: 0=CMAA2 (fast 1x), 1=off, 2/4/8=MSAA"},
+            {"r_megaAtlas", "1", "bake static textured/bump world into a 1-draw GPU Mega-Atlas"},
             {"r_renderScale", "1", "0.5 - 2"},
             {"r_textureQuality", "1", "0 original, 1 filtered, 2 sharpened with relief"},
             {"r_picmip", "0", "flatten textures; 10 = plain colours"},
@@ -155,17 +160,22 @@ struct App : MessageSink {
     void applyRender(bool first = false) {
         RenderSettings o = r.set;
         auto& s = r.set;
-        s.msaa = std::clamp(I("r_msaa"), 1, 8);
+        const int aa = I("r_msaa");
+        s.cmaa = aa == 0;
+        s.msaa = aa == 0 ? 1 : std::clamp(aa, 1, 8);
+        s.megaAtlas = I("r_megaAtlas") != 0;
         s.renderScale = std::clamp(F("r_renderScale"), 0.5f, 2.0f);
         applyLook(con, s);
         s.vsync = I("r_vsync");
+        s.lowLatency = std::clamp(I("r_lowLatency"), 0, 2);
+        s.maxFrameLatency = s.lowLatency == 1 ? 1 : 3;
         s.bump = F("r_bump");
         s.specular = F("r_specular");
         s.exposure = std::max(F("r_brightness"), 0.1f);
         s.gamma = F("r_gamma");
         if (first) return;
         if (bool(I("r_fullscreen")) != full) setFullscreen(I("r_fullscreen"));
-        if (o.msaa != s.msaa || o.renderScale != s.renderScale) r.applySettings();
+        if (o.msaa != s.msaa || o.renderScale != s.renderScale || o.maxFrameLatency != s.maxFrameLatency) r.applySettings();
         if (o.textureQuality != s.textureQuality || o.picmip != s.picmip) r.reloadTextures();
     }
 
@@ -457,6 +467,8 @@ struct App : MessageSink {
             }
             live.loaded();
             lastSpawn = -1;
+            lastCmdSeq = lastDoneCmd = -1;
+            game->fights.demo = live.recording();
             con.set("ui_backdrop", game->mapName);
         } else
             game->setGamestate(demo.parser.gs);
@@ -910,8 +922,11 @@ struct App : MessageSink {
         }
         if (nowNs() - infoAt > 700000000LL) {
             infoAt = nowNs();
-            sendIdentity();
-            game->fights.demo = mode == Live ? live.recording() : "";
+            if (con.revision != sentInfoRev) {
+                sentInfoRev = con.revision;
+                sendIdentity();
+            }
+            if (mode == Live && game->fights.demo.empty()) game->fights.demo = live.recording();
         }
         i64 now = nowNs();
         audio.volume = vol->f;
@@ -987,7 +1002,11 @@ struct App : MessageSink {
             if (game->showScores || (overlay == MenuOv && pages.page == ::Menu::Match)
                 || (p && p->pm_type == PM_INTERMISSION))
                 if (static i64 asked = 0; now - asked > 2000000000LL) { asked = now; live.command("score"); }
-            auto st = live.stats();
+            if (now - statsAt > 50000000LL) {
+                statsAt = now;
+                cachedStats = live.stats();
+            }
+            const auto& st = cachedStats;
             auto& n = game->net;
             n.ping = st.ping;
             n.loss = st.loss;
@@ -995,8 +1014,16 @@ struct App : MessageSink {
             n.interp = st.delay;
             n.lead = st.rewind;
             // read the mouse last: this is the freshest aim possible, in a single lock with view settings
-            double t = live.serverTime(nowNs());
-            live.commandsAfter(game->doneCommand() - 100, game->input.cmds, &game->input.subMs);
+            const i64 sampleAt = nowNs();
+            double t = live.serverTime(sampleAt);
+            const int curCmdSeq = live.commandSeq(), curDoneCmd = game->doneCommand();
+            if (curCmdSeq != lastCmdSeq || curDoneCmd != lastDoneCmd) {
+                lastCmdSeq = curCmdSeq;
+                lastDoneCmd = curDoneCmd;
+                live.commandsAfter(curDoneCmd - 100, game->input.cmds, &game->input.subMs);
+            } else {
+                game->input.subMs = live.subCommandMs(sampleAt);
+            }
             game->input.predict = true;
             game->input.rawAngles = input.updateView(delta.x, sens->f * tune.sens * zs, mYaw->f, mPitch->f, mAccel->f);
             {
@@ -1365,6 +1392,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_ACTIVATE:
         a->active = LOWORD(w) != WA_INACTIVE;
+        a->input.setFocus(a->active);
         if (a->game) a->updateCapture();
         if (a->active) a->store.reread();
         return 0;
@@ -1589,6 +1617,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     DragAcceptFiles(a.wnd, TRUE);
     a.live.sampleInput = [](i64 t) { return g_app->sample(t); };
     a.input.onChange = [] { g_app->live.wake(); };
+    a.input.setFocus(GetForegroundWindow() == a.wnd);
     a.input.start(a.wnd, &a.con);
     {
         Lexer lx(a.con.find("ui_recent")->value);
@@ -1653,6 +1682,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             logf("hitch %.1f ms at %.1f s: game %.1f, submit %.1f, present %.1f, gpu wait %.1f, loading %s", took,
                 double(now - start) / 1e9, a.r.stats.gameMs, a.r.stats.cpuMs - a.r.stats.gameMs, took - a.r.stats.cpuMs,
                 a.r.stats.presentMs, a.r.stats.lastLoad.c_str());
+        static const double spikeThr = getenv("QLNEXT_LOG_SPIKES") ? atof(getenv("QLNEXT_LOG_SPIKES")) : 0.0;
+        static int spikeLogs = 0;
+        static i64 lastSpikeAt = 0;
+        const double thisFrameMs = nsToMs(nowNs() - loopAt);
+        if (spikeThr > 0 && spikeLogs < 30 && nsToMs(now - start) > 2000.0 && thisFrameMs >= spikeThr) {
+            const double gap = lastSpikeAt ? nsToMs(now - lastSpikeAt) : 0.0;
+            lastSpikeAt = now;
+            spikeLogs++;
+            logf("SPIKE #%02d +%6.1fms | dt=%.3f | peek=%.3f wait=%.3f game=%.3f vis=%.3f cpu=%.3f flip=%.3f gpu=%.3f",
+                spikeLogs, gap, thisFrameMs, nsToMs(pumped - loopAt), nsToMs(waited - pumped),
+                a.r.stats.gameMs, a.r.stats.visMs, a.r.stats.cpuMs, a.r.stats.flipMs, a.r.stats.gpuMs);
+        }
         if (benchSecs > 0) {
             double t = double(now - start) / 1e9;
             if (t > 2) ft.push_back(ms);

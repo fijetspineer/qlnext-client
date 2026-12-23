@@ -72,14 +72,14 @@ Color toColor(const std::string& h, Color fb) {
 std::string toHex(Color c) { return strf("0x%02x%02x%02xff", c.r, c.g, c.b); }
 
 void applyLook(Console& con, RenderSettings& s) {
-    static std::unordered_map<std::string, Cvar*> cache;
-    static Console* owner = nullptr;
-    if (owner != &con) { cache.clear(); owner = &con; }
-    auto V = [&](const char* n) {
-        auto& p = cache[n];
-        if (!p) p = con.find(n);
-        return p;
-    };
+    static Console* lastCon = nullptr;
+    static RenderSettings* lastSet = nullptr;
+    static u64 lastRev = 0;
+    if (lastCon == &con && lastSet == &s && lastRev == con.revision) return;
+    lastCon = &con;
+    lastSet = &s;
+    lastRev = con.revision;
+    auto V = [&](const char* n) { return con.find(n); };
     auto F = [&](const char* n, float lo, float hi) { return std::clamp(V(n)->f, lo, hi); };
     auto C = [&](const char* n, float* o) {
         const Color c = toColor(V(n)->value);

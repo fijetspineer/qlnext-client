@@ -69,9 +69,14 @@ bool Map::load(const Vfs& fs, const std::string& path) {
         shaders.push_back({lower(std::string(s.name, strnlen(s.name, 64))), s.flags, s.contents});
     struct DPlane { float n[3], d; };
     for (auto& p : view(L_PLANES, (DPlane*)nullptr)) planes_.push_back(makePlane({p.n[0], p.n[1], p.n[2]}, p.d));
-    for (auto& n : view(L_NODES, (DNode*)nullptr)) nodes_.push_back({n.plane, {n.child[0], n.child[1]}});
+    for (auto& n : view(L_NODES, (DNode*)nullptr))
+        nodes_.push_back({n.plane, {n.child[0], n.child[1]},
+            {float(n.mins[0]), float(n.mins[1]), float(n.mins[2])},
+            {float(n.maxs[0]), float(n.maxs[1]), float(n.maxs[2])}});
     for (auto& l : view(L_LEAFS, (DLeaf*)nullptr)) {
-        leafs_.push_back({l.cluster, l.area, l.firstSurf, l.numSurfs, l.firstBrush, l.numBrushes});
+        leafs_.push_back({l.cluster, l.area, l.firstSurf, l.numSurfs, l.firstBrush, l.numBrushes, 0, 0,
+            {float(l.mins[0]), float(l.mins[1]), float(l.mins[2])},
+            {float(l.maxs[0]), float(l.maxs[1]), float(l.maxs[2])}});
         numClusters_ = std::max(numClusters_, l.cluster + 1);
     }
     leafSurfs_ = view(L_LEAFSURF, (int*)nullptr);
@@ -351,6 +356,22 @@ bool Map::clusterVisible(int from, int to) const {
     return vis_[size_t(from) * size_t(clusterBytes_) + size_t(to >> 3)] & (1 << (to & 7));
 }
 
+bool Map::boxVisibleClusters(Vec3 mn, Vec3 mx, std::vector<u8>& visMask) const {
+    if (vis_.empty() || clusterBytes_ <= 0) { visMask.clear(); return false; }
+    visMask.assign(size_t(clusterBytes_), 0);
+    bool any = false;
+    for (const auto& l : leafs_) {
+        if (l.cluster < 0) continue;
+        if (l.maxs.x < mn.x || l.mins.x > mx.x || l.maxs.y < mn.y || l.mins.y > mx.y || l.maxs.z < mn.z || l.mins.z > mx.z)
+            continue;
+        const u8* row = &vis_[size_t(l.cluster) * size_t(clusterBytes_)];
+        for (int i = 0; i < clusterBytes_; i++) visMask[size_t(i)] |= row[i];
+        any = true;
+    }
+    if (!any) visMask.clear();
+    return any;
+}
+
 void Map::visibleSurfaces(int cluster, const u8* areamask, std::vector<u8>& out) const {
     out.assign(surfaces.size(), 0);
     for (auto& l : leafs_) {
@@ -358,6 +379,63 @@ void Map::visibleSurfaces(int cluster, const u8* areamask, std::vector<u8>& out)
         // set bits mean "closed off"
         if (areamask && l.area >= 0 && (areamask[l.area >> 3] & (1 << (l.area & 7)))) continue;
         for (int i = 0; i < l.numSurfs; i++) out[size_t(leafSurfs_[size_t(l.firstSurf + i)])] = 1;
+    }
+}
+
+void Map::visibleSurfacesOrdered(Vec3 origin, const Vec3 frustumN[5], const float frustumD[5], int cluster,
+    const u8* areamask, std::vector<u8>& mark, std::vector<int>& outOrder) const {
+    mark.assign(surfaces.size(), 0);
+    outOrder.clear();
+    if (surfaces.empty() || leafs_.empty()) return;
+    constexpr float kPad = 16.0f;   // conservative world-unit margin so deforming/curved surfaces never pop
+    auto inFrustum = [&](Vec3 mn, Vec3 mx) {
+        if (!frustumN || !frustumD) return true;
+        for (int i = 0; i < 5; i++) {
+            const Vec3& n = frustumN[i];
+            const float x = n.x >= 0 ? mx.x : mn.x;
+            const float y = n.y >= 0 ? mx.y : mn.y;
+            const float z = n.z >= 0 ? mx.z : mn.z;
+            if (n.x * x + n.y * y + n.z * z + frustumD[i] + kPad < 0) return false;
+        }
+        return true;
+    };
+    auto visitLeaf = [&](const Leaf& l) {
+        if (!clusterVisible(cluster, l.cluster)) return;
+        if (areamask && l.area >= 0 && (areamask[l.area >> 3] & (1 << (l.area & 7)))) return;
+        if (!inFrustum(l.mins, l.maxs)) return;
+        for (int i = 0; i < l.numSurfs; i++) {
+            const int s = leafSurfs_[size_t(l.firstSurf + i)];
+            if (mark[size_t(s)]) continue;
+            const MapSurface& sf = surfaces[size_t(s)];
+            if (!sf.numIndexes || !inFrustum(sf.mins, sf.maxs)) continue;
+            mark[size_t(s)] = 1;
+            outOrder.push_back(s);
+        }
+    };
+    if (nodes_.empty()) {
+        for (const auto& l : leafs_) visitLeaf(l);
+        return;
+    }
+    int stack[1024];
+    int sp = 0;
+    stack[sp++] = 0;
+    while (sp > 0) {
+        const int idx = stack[--sp];
+        if (idx < 0) {
+            visitLeaf(leafs_[size_t(-idx - 1)]);
+            continue;
+        }
+        const Node& nd = nodes_[size_t(idx)];
+        if (!inFrustum(nd.mins, nd.maxs)) continue;
+        const Plane& pl = planes_[size_t(nd.plane)];
+        const float dist = pl.type < 3 ? origin[pl.type] - pl.d : dot(origin, pl.n) - pl.d;
+        const int nearChild = dist < 0 ? 1 : 0;
+        const int farChild = nearChild ^ 1;
+        // LIFO stack: push far first so near is popped and visited first (exact front-to-back order).
+        if (sp + 2 <= 1024) {
+            stack[sp++] = nd.child[farChild];
+            stack[sp++] = nd.child[nearChild];
+        }
     }
 }
 

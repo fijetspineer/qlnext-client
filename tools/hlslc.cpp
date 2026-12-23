@@ -22,10 +22,16 @@ int main(int argc, char** argv) {
         {"VsWorld", "vs_5_0", {}},
         {"VsWorldStatic", "vs_5_0", {}},
         {"VsDepth", "vs_5_0", {}},
+        {"VsCandyBaked", "vs_5_0", {}},
+        {"PsCandyTrivial", "ps_5_0", {}},
         {"VsModel", "vs_5_0", {}},
         {"PsStage", "ps_5_0", {"MODEL", "DIRECT"}},
         {"PsPlayerStyled", "ps_5_0", {"DIRECT"}},
         {"PsSolid", "ps_5_0", {"TEXTURED", "LIGHTMAP", "RELIEF", "DIRECT", "FAST"}},
+        {"VsMegaBake", "vs_5_0", {}},
+        {"PsMegaBake", "ps_5_0", {"RELIEF"}},
+        {"PsMegaDilate", "ps_5_0", {}},
+        {"PsMegaSolid", "ps_5_0", {"DIRECT", "FAST"}},
         {"PsSky", "ps_5_0", {"DIRECT"}},
         {"PsSkyFlat", "ps_5_0", {"DIRECT"}},
         {"VsPoly", "vs_5_0", {}},
@@ -34,13 +40,16 @@ int main(int argc, char** argv) {
         {"VsFull", "vs_5_0", {}},
         {"VsRects", "vs_5_0", {}},
         {"PsPost", "ps_5_0", {}},
+        {"PsPostMs", "ps_5_0", {}},
         {"PsFinish", "ps_5_0", {}},
         {"PsBright", "ps_5_0", {}},
+        {"PsBrightMs", "ps_5_0", {}},
         {"PsBlur", "ps_5_0", {}},
         {"PsMaskResolve", "ps_5_0", {}},
         {"PsOutline", "ps_5_0", {"BOTH", "DIRECT"}},
         {"VsEdge", "vs_5_0", {}},
-        {"PsEdge", "ps_5_0", {"DIRECT"}}
+        {"PsEdge", "ps_5_0", {"DIRECT"}},
+        {"PsCmaaBlend", "ps_5_0", {}}
     };
     for (auto& e : entries) {
         const size_t versions = size_t(1) << e.switches.size();

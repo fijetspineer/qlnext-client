@@ -37,6 +37,7 @@ public:
             for (auto& a : tapped_) a = false;
         }
     }
+    void setFocus(bool on) { focused_.store(on, std::memory_order_relaxed); }
     bool captured() const { return captured_; }
     Vec3 angles() { std::lock_guard l(m_); return ang_; }
     void setAngles(Vec3 a) { std::lock_guard l(m_); ang_ = a; }
@@ -65,7 +66,9 @@ public:
     bool take(Action a) { return tapped_[a].exchange(false) || held_[a] > 0; }
 
     std::vector<KeyEvent> events() {
+        if (!hasEvents_.load(std::memory_order_acquire)) return {};
         std::lock_guard l(m_);
+        hasEvents_.store(false, std::memory_order_relaxed);
         auto e = std::move(ev_);
         ev_.clear();
         return e;
@@ -80,6 +83,8 @@ private:
     std::thread th_;
     std::atomic<DWORD> tid_{0};
     std::atomic<bool> captured_{false};
+    std::atomic<bool> focused_{true};
+    std::atomic<bool> hasEvents_{false};
     std::atomic<int> held_[ACT_COUNT] = {};
     std::atomic<bool> tapped_[ACT_COUNT] = {};
     std::atomic<int> rate_{0};
