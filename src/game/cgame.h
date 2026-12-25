@@ -25,7 +25,7 @@ enum Weapon {
 };
 enum Team { TEAM_FREE, TEAM_RED, TEAM_BLUE, TEAM_SPEC };
 enum ConfigIndex { CS_SERVERINFO = 0, CS_SYSTEMINFO = 1, CS_WARMUP = 5, CS_SCORES1 = 6, CS_SCORES2 = 7, CS_VOTE_TIME = 8, CS_VOTE_STRING, CS_VOTE_YES, CS_VOTE_NO,
-    CS_LEVEL_START = 13, CS_MODELS = 17, CS_SOUNDS = 274, CS_PLAYERS = 529, CS_LOCATIONS = 593, CS_ROUND = 661,
+    CS_LEVEL_START = 13, CS_MODELS = 17, CS_SOUNDS = 273, CS_PLAYERS = 529, CS_LOCATIONS = 593, CS_ROUND = 661,
     CS_PMOVE = 681 };
 constexpr u32 EF_DEAD = 1, EF_TELEPORT = 4, EF_NODRAW = 0x80, EF_FIRING = 0x100;
 
@@ -170,6 +170,7 @@ private:
         int teleBit = 0;
         float nudge = 0;   // projectiles: ms drawn ahead, shrinking from nudgeAt on when it is the player's own
         double nudgeAt = -1;
+        double soundAt = 0;   // map speakers with a pause: when the next one is due
     };
     struct Anim { int first = 0, num = 1, loop = 0, ms = 50; bool reversed = false; };
     struct PlayerModel {

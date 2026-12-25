@@ -2,6 +2,7 @@
 // The retail engine mixes 50-140 ms ahead through DirectSound; this runs at the device's smallest period.
 #pragma once
 #include "core/fs.h"
+#include <map>
 
 // Every sound belongs to a group with its own volume.
 enum SoundGroup { SND_OTHER, SND_WEAPONS, SND_ENEMY_WEAPONS, SND_STEPS, SND_VOICES, SND_ITEMS, SND_AMBIENT,
@@ -47,6 +48,8 @@ public:
     std::string timing() const;
     void trimStart(int sound);   // trimStart: cut silence in front, for sounds that must be heard at once
     int activeVoices() const;
+    std::map<int, int>* heard = nullptr;   // tests: how often each sound was started, loops as -1 - sound
+    std::string nameOf(int sound) const;
     const std::string& deviceName() const;
 private:
     struct Impl;

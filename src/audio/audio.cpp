@@ -665,6 +665,7 @@ int Audio::loadExtra(const std::string& key, const Pcm& p) {
 
 void Audio::play(int s, Vec3 pos, int ent, int ch, float vol, int group) {
     if (s < 0 || !(d->run || d->offline) || groups[group] <= 0) return;
+    if (heard) ++(*heard)[s];
     const i64 now = nowNs();
     std::lock_guard k(d->cmdM);
     if (d->pendingCmds.size() > 4096) d->pendingCmds.clear();   // no sound device takes them right now
@@ -673,6 +674,7 @@ void Audio::play(int s, Vec3 pos, int ent, int ch, float vol, int group) {
 
 void Audio::playLocal(int s, float vol, int group, float pitch) {
     if (s < 0 || !(d->run || d->offline) || groups[group] <= 0) return;
+    if (heard) ++(*heard)[s];
     std::lock_guard k(d->cmdM);
     if (d->pendingCmds.size() > 4096) d->pendingCmds.clear();   // no sound device takes them right now
     d->pendingCmds.push_back({Impl::Cmd::PlayLocal, s, -1, 0, group, {}, vol, std::clamp(pitch, 0.25f, 4.0f), nowNs(), d->renderFrameNo});
@@ -681,6 +683,7 @@ void Audio::playLocal(int s, float vol, int group, float pitch) {
 void Audio::loop(int s, Vec3 pos, int ent, float vol, int group) {
     // a muted loop is not started, and a running one fades out
     if (s < 0 || !(d->run || d->offline) || groups[group] <= 0 || vol <= 0) return;
+    if (heard) ++(*heard)[-1 - s];
     const i64 now = nowNs();
     if (!d->offline) {
         Impl::LoopStamp* slot = nullptr;
@@ -720,6 +723,12 @@ void Audio::stopAll() {
     std::lock_guard k(d->cmdM);
     if (d->pendingCmds.size() > 4096) d->pendingCmds.clear();   // no sound device takes them right now
     d->pendingCmds.push_back({Impl::Cmd::StopAll});
+}
+
+std::string Audio::nameOf(int s) const {
+    std::lock_guard k(d->loadM);
+    for (auto& [n, id] : d->index) if (id == s) return n;
+    return "?";
 }
 
 double Audio::blockMs() const { return d->period * 1000.0 / std::max(int(d->rate), 1); }

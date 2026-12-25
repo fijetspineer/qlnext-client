@@ -13,7 +13,11 @@ struct Feed : MessageSink {
     ServerMessageParser* p;
     void onGamestate() override { g->setGamestate(p->gs); }
     void onServerCommand(int, const std::string& c) override { g->serverCommand(c); }
-    void onSnapshot(const Snapshot& s) override { g->addSnapshot(s); }
+    void onSnapshot(const Snapshot& s) override {
+        g->addSnapshot(s);
+        for (auto& e : s.entities) if (e.eType == ET_SPEAKER) speakers[e.number] = e;
+    }
+    std::map<int, EntityState> speakers;
 };
 
 int main(int argc, char** argv) {
@@ -32,7 +36,9 @@ int main(int argc, char** argv) {
     Audio au;
     std::string prefix = argv[2];
     std::vector<std::pair<std::string, std::string>> over;
-    bool listen = false;
+    bool listen = false, tally = false;
+    std::map<int, int> counts;
+    int padCount = 0;
     double heard = 0;
     std::vector<std::string> times, cmds;
     {
@@ -80,6 +86,8 @@ int main(int argc, char** argv) {
             r.set.lightPost = float(atof(v.c_str()));
         else if (k == "sound")   // how loud everybody else was, without your own weapon and hits
             listen = true;
+        else if (k == "count")   // which sounds start and how often, with everything turned on
+            tally = true;
         else if (k == "cmd")   // a server command half a second before the first picture; @+n is the time then plus n ms
             cmds.push_back(v);
         else if (k == "msaa") {
@@ -105,6 +113,7 @@ int main(int argc, char** argv) {
         quiet.startOffline(48000);
         for (auto n : {"s_weapons", "cg_hitVolume", "s_ambient", "s_items", "cg_hitBeep", "cg_announcer"}) over.push_back({n, "0"});
     }
+    if (tally) { quiet.startOffline(48000); quiet.heard = &counts; }
     (void)au;
     DemoReader d;
     if (!d.open(argv[1])) { puts("FAIL cannot read demo"); return 1; }
@@ -175,6 +184,12 @@ int main(int argc, char** argv) {
                 for (auto& s : dodgeAdvice(x)) logf("ok           %s", s.c_str());
             }
             r.endFrame();
+            if (tally) {
+                float s[384 * 2];
+                quiet.render(s, 384);
+                const int pad = quiet.load("sound/world/jumppad");
+                if (const int n = counts[pad]; n != padCount) { logf("  %7.2fs jump pad heard, %d in all", (t - d.first) / 1000.0, n); padCount = n; }
+            }
             if (listen) {
                 std::vector<float> s(384 * 2);
                 quiet.render(s.data(), 384);
@@ -194,6 +209,13 @@ int main(int argc, char** argv) {
             std::string n = prefix + std::to_string(shot++) + ".png";
             logf("%s %s at %ss", r.capture(n) ? "ok  " : "FAIL", n.c_str(), ts.c_str());
         }
+    }
+    if (tally) {
+        for (auto& [n, e] : f.speakers)
+            logf("  speaker %d at %.0f %.0f %.0f: loop %d '%s', once %d '%s', frame %d, random %d", n, double(e.origin.x), double(e.origin.y), double(e.origin.z),
+                e.loopSound, d.parser.gs.cs[size_t(CS_SOUNDS + e.loopSound)].c_str(), e.eventParm, d.parser.gs.cs[size_t(CS_SOUNDS + (e.eventParm & 255))].c_str(), e.frame, e.clientNum);
+        logf("%s the jump pad is only heard when somebody uses it", counts.count(-1 - quiet.load("sound/world/jumppad")) ? "FAIL" : "ok  ");
+        for (auto& [s, n] : counts) logf("  %6d %s %s", n, s < 0 ? "frames of loop" : "x", quiet.nameOf(s < 0 ? -1 - s : s).c_str());
     }
     if (listen) logf("ok   others: %.1f", heard);
     if (!profile.empty()) smp.stop(profile);

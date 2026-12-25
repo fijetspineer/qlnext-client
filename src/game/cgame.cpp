@@ -425,7 +425,7 @@ void ClientGame::setGamestate(const Gamestate& gs) {
     parsePmove();
     for (int i = 0; i < 64; i++) parseClient(i);
     std::vector<std::string> s;
-    for (int i = 1; i < 255; i++) {
+    for (int i = 1; i < 256; i++) {
         const std::string& n = gs_.cs[size_t(CS_SOUNDS + i)];
         if (!n.empty() && n[0] != '*') s.push_back(n);
     }
@@ -537,7 +537,7 @@ void ClientGame::serverCommand(const std::string& cmd) {
             readMatch();
         } else if (i == CS_WARMUP || i == CS_ROUND || i == 9 || i == 14 || i == 669 || i == 670)
             matchChanged(i, old);
-        else if (i > CS_SOUNDS && i < CS_SOUNDS + 255 && !a[2].empty() && a[2][0] != '*')
+        else if (i > CS_SOUNDS && i < CS_PLAYERS && !a[2].empty() && a[2][0] != '*')
             audio_.preloadLater({a[2]});
         else if (i > CS_MODELS && i < CS_MODELS + 256)
             r_.registerModel(a[2]);
@@ -677,8 +677,9 @@ void ClientGame::transition(const Snapshot& s) {
         const bool fresh = !c.valid || c.lastSeen < double(s.serverTime) - 200,
             tele = !fresh && ((c.cur.eFlags ^ e.eFlags) & i32(EF_TELEPORT));
         if (fresh || c.cur.eType != e.eType) {
-            double keep = c.lastSeen;
+            const double keep = c.lastSeen, due = c.cur.eType == ET_SPEAKER && e.eType == ET_SPEAKER ? c.soundAt : 0;
             c = CEnt{};
+            c.soundAt = due;
             c.trail = s.serverTime;
             c.spawn = keep < 0 ? s.serverTime - 1000 : s.serverTime;
             c.legs.yaw = c.torso.yaw = e.apos.trBase.y;
@@ -2242,7 +2243,19 @@ void ClientGame::addEntities(double t) {
             break;
         case ET_BEAM: beams_.push_back({matRail_, e.pos.trBase, e.origin2, t, t + 1, 4, 4, {255, 80, 80, 255}}); break;
         case ET_SPEAKER:
-            if (e.loopSound > 0 && e.loopSound < 255)
+            // Speakers with a pause, like thunder, are marked as looping as well. The original does both at once, and
+            // the thunder never ends. Here it only comes when it is due.
+            if (e.clientNum > 0) {
+                const double most = (e.frame + e.clientNum) * 100.0,
+                    gap = std::max((e.frame + e.clientNum * (random(2001) / 1000.0 - 1)) * 100, 200.0);
+                if (c.soundAt <= 0 || c.soundAt > t + most)
+                    c.soundAt = t + gap * (random(1001) / 1000.0);   // not all of them at once
+                else if (t >= c.soundAt) {
+                    c.soundAt = t + gap;
+                    if (e.eventParm > 0 && e.eventParm < 256)
+                        audio_.play(sound(gs_.cs[size_t(CS_SOUNDS + e.eventParm)]), c.origin, e.number, CHAN_ITEM, 1, SND_AMBIENT);
+                }
+            } else if (e.loopSound > 0 && e.loopSound < 256)
                 audio_.loop(sound(gs_.cs[size_t(CS_SOUNDS + e.loopSound)]), c.origin, e.number, 0.8f, SND_AMBIENT);
             break;
         default: break;

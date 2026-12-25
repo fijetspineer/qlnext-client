@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(qlnext VERSION 0.19.0 LANGUAGES CXX RC)
+project(qlnext VERSION 0.19.1 LANGUAGES CXX RC)
 find_program(QLNEXT_GCC_AR gcc-ar)
 find_program(QLNEXT_GCC_RANLIB gcc-ranlib)
 if(QLNEXT_GCC_AR AND QLNEXT_GCC_RANLIB)
