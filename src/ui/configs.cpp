@@ -80,7 +80,7 @@ std::string importConfig(ConfigFile c, int parts, Console& con) {
         if (foreign && c.data.vars.size() > 60)
             for (auto& [k, name] : con.names())
                 if (onlyHere(k) && (settingPart(k) & parts & (PART_VIDEO | PART_GAME)) && (k.starts_with("r_") || k.starts_with("cg_enemy")
-                    || k.starts_with("cg_team") || k.starts_with("cg_beam") || k.starts_with("cg_ch") || k.starts_with("cg_crosshair")
+                    || k.starts_with("cg_team") || k.starts_with("cg_beam") || k.starts_with("cg_crosshair")
                     || k.starts_with("cg_gun")))
                     con.set(k, con.find(k)->def);
         return added;

@@ -14,6 +14,7 @@ public:
     void cancelTicket();
     std::string personaName() const;
     u64 steamId() const { return id_; }
+    void* client() const { return client_; }
     // Every public Quake Live server Steam knows about, handed over in batches as Steam finds them. Blocks until
     // Steam is done or `stop` is set; safe on any thread. `query` is where the server answers status requests.
     struct Address { u32 ip; u16 port, query; };

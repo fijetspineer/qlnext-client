@@ -49,6 +49,114 @@ static void testConfigs(const std::string& dir, Console& con) {
     check(!loadConfig(dir + "/missing.cfg", con, c), "a missing file is refused");
 }
 
+static void testCrosshairUpgrade() {
+    // {what a file of 0.18 had, the shape, its size}
+    static const struct { std::map<std::string, std::string> v; const char *shape, *size; } was[] = {
+        {{{"cg_crosshairtype", "0"}, {"cg_drawcrosshair", "7"}, {"cg_crosshairsize", "28"}}, "7", "28"},
+        {{{"cg_crosshairtype", "1"}, {"cg_chlength", "0"}, {"cg_chgap", "0"}, {"cg_chdot", "7"}, {"cg_chsquare", "2"}}, "31", "35"},
+        {{{"cg_crosshairtype", "1"}, {"cg_chlength", "0"}, {"cg_chdot", "4"}}, "30", "20"},
+        {{{"cg_crosshairtype", "1"}, {"cg_chlength", "8"}, {"cg_chgap", "4"}, {"cg_chdot", "0"}}, "32", "32"},
+        {{{"cg_crosshairtype", "1"}, {"cg_chtop", "0"}}, "33", "32"},
+        {{{"cg_crosshairtype", "1"}, {"cg_chrotate", "45"}}, "34", "32"},
+        {{{"cg_crosshairtype", "1"}, {"cg_chlength", "0"}, {"cg_chcircle", "14"}}, "35", "33"},
+        {{{"cg_crosshairtype", "1"}, {"cg_chlength", "0"}, {"cg_chsquare", "12"}, {"cg_chsquareopen", "0.6"}, {"cg_chdot", "2"}}, "37", "35"},
+        {{{"cg_crosshairtype", "1"}, {"cg_chlength", "0"}, {"cg_chsquare", "9"}, {"cg_chrotate", "45"}, {"cg_chdot", "2"}}, "38", "47"}
+    };
+    int wrong = 0;
+    for (auto& w : was) {
+        ConfigFile c;
+        c.version = 8;
+        c.data.vars = w.v;
+        c.data.vars["cg_chatbeep"] = "1";
+        c.data.vars["w_lg_crosshair"] = "QX1 L0 G4 T2 O1 D4 C0 R0 U1 A100 #00FF66";
+        c.data.vars["w_rg_crosshair"] = "QX1 I9 S30 A100 #00FF66";
+        c.data.own["cg_crosshairhitstyle"] = "4";
+        upgradeConfig(c, 0.5625f);
+        const bool ok = c.get("cg_drawcrosshair") == w.shape && c.get("cg_crosshairsize") == w.size && c.get("w_lg_crosshair") == "30"
+            && c.get("w_rg_crosshair") == "9" && c.get("cg_chatbeep") == "1" && !c.data.vars.count("cg_chlength")
+            && c.data.own["cg_crosshairhitstyle"] == "1";
+        if (!ok) logf("     shape %s size %s instead of %s %s", c.get("cg_drawcrosshair").c_str(), c.get("cg_crosshairsize").c_str(), w.shape, w.size);
+        wrong += !ok;
+    }
+    check(!wrong, "crosshairs of older versions keep their shape and size");
+}
+
+// A match without a server: people with and without a Steam profile, and somebody standing in two jump pads at once.
+static Gamestate sampleMatch(const std::string& map, int players) {
+    Gamestate g;
+    g.cs[0] = "\\mapname\\" + map + "\\g_gametype\\0\\sv_hostname\\^3Vampiric LG^7 arena";
+    static const char* models[] = {"keel", "sarge", "visor", "doom", "major", "slash", "xaero", "tankjr"};
+    for (int i = 0; i < players; i++)
+        g.cs[size_t(529 + i)] = strf("n\\^%dplayer %d^7\\t\\%d\\model\\%s\\hmodel\\%s\\c1\\4\\c2\\5\\st\\%s", 1 + i % 7, i,
+            i > players - 4 ? 3 : 0, models[i % 8], models[i % 8], i % 5 == 4 ? "0" : std::to_string(76561197960265729ull + u64(i)).c_str());
+    return g;
+}
+
+static void testPads(ClientGame& game, const Vfs& fs) {
+    if (!fs.exists("maps/longestyard.bsp")) { logf("note longestyard is not installed, overlapping jump pads were not tested"); return; }
+    game.setGamestate(sampleMatch("longestyard", 2));
+    Map m;
+    m.load(fs, "maps/longestyard.bsp");
+    std::vector<int> pads;
+    for (size_t i = 0; (i = m.entities.find("\"trigger_push\"", i)) != std::string::npos; i++) {
+        const size_t a = m.entities.rfind('{', i), e = m.entities.find('}', i), k = m.entities.find("\"*", a);
+        if (k < e) pads.push_back(atoi(m.entities.c_str() + k + 2));
+    }
+    Vec3 at;
+    int a = 0, b = 0;
+    for (int x : pads)
+        for (int y : pads) {
+            const auto &p = m.models[size_t(x)], &q = m.models[size_t(y)];
+            Vec3 lo, hi;
+            bool both = x < y;
+            for (int j = 0; j < 3; j++) {
+                lo[j] = std::max(p.mins[j], q.mins[j]);
+                hi[j] = std::min(p.maxs[j], q.maxs[j]);
+                both &= lo[j] - (j == 2 ? 24.0f : 12.0f) < hi[j] + 12;
+            }
+            for (int k = 0; both && !a && k < 1000; k++) {   // their brushes need not fill the boxes: try places until both are touched
+                const Vec3 o = (lo + hi) * 0.5f + Vec3{float(k % 10) * 10 - 45, float(k / 10 % 10) * 10 - 45, float(k / 100) * 8 - 10};
+                Trace p1, p2;
+                m.trace(p1, o, o, {-15, -15, -24}, {15, 15, 32}, ~0u, x);
+                m.trace(p2, o, o, {-15, -15, -24}, {15, 15, 32}, ~0u, y);
+                if (p1.startsolid && p2.startsolid) { a = x; b = y; at = o; }
+            }
+        }
+    auto snap = [&](int time) {
+        Snapshot s;
+        s.serverTime = time;
+        s.messageNum = time;
+        s.ps.commandTime = time;
+        s.ps.origin = at;
+        s.ps.stats[STAT_HEALTH] = 100;
+        s.ps.viewheight = 26;
+        for (int k : {a, b}) {
+            EntityState e;
+            e.number = 100 + k;
+            e.eType = 8;
+            e.solid = 0xffffff;
+            e.modelindex = k;
+            e.origin2 = {0, 0, 1};   // too weak to leave it again
+            s.entities.push_back(e);
+        }
+        return s;
+    };
+    if (!a) logf("     no overlapping pads among %zu", pads.size());
+    const auto was = game.predictStats;
+    for (int time = 1000; time < 1800; time += 8) {   // the server is always as far as we are and forgets the contact
+        game.addSnapshot(snap(time));
+        game.input.predict = true;
+        Usercmd c;
+        c.serverTime = time + 4;
+        game.input.cmds.push_back(c);
+        game.render(time, 8);
+    }
+    logf("     two pads touched for 0.8 s: %d contacts, heard %d times", game.predictStats.padUsed - was.padUsed, game.predictStats.padHeard - was.padHeard);
+    check(a && game.predictStats.padHeard - was.padHeard == 1, "a jump pad is heard once");
+    game.input = {};
+    game.leaveGame();
+}
+
 static void testVitals() {
     Vital v;
     double t = 1000;
@@ -200,6 +308,7 @@ static void testFights(const std::string& dir) {
     f.death(0, 3, 0);
     step(0, 0, 0, 0, 0, 0);
     check(f.log().size() == 2, "short scraps are not recorded");
+    f.saved();
     FightTracker g;
     g.path = f.path;
     g.load();
@@ -446,6 +555,7 @@ int main(int argc, char** argv) {
         {"cl_packetdup", "1"},
         {"cl_extraDelay", "0"},
         {"cl_autoRecordDemo", "0"},
+        {"cl_checkUpdates", "1"},
         {"cl_viewAhead", "-1"},
         {"cg_zoomToggle", "0"},
         {"cg_switchOnEmpty", "1"},
@@ -457,6 +567,8 @@ int main(int argc, char** argv) {
     testConfigs(dir, con);
     testStore(dir);
     testVitals();
+    testCrosshairUpgrade();
+    testPads(game, fs);
     testFights(dir);
 
     // Sample data that looks like the real thing.
@@ -590,6 +702,85 @@ int main(int argc, char** argv) {
     };
     auto press = [&](const char* k) { ui.key = k; frame(); };
     const std::string part = argc > 4 ? argv[4] : "";
+    if (part == "people") {   // everything with somebody's picture, with people who do not exist
+        const u64 first = 76561197960265729ull;
+        SteamPeople people;
+        std::vector<SteamProfile> known;
+        std::vector<SteamFriend> friends;
+        for (int i = 0; i < 24; i++) {
+            SteamProfile p;
+            p.state = SteamProfile::Ready;
+            p.id = first + u64(i);
+            p.name = strf("Player %d", i);
+            p.status = i % 3 == 0 ? "In-Game Quake Live" : i % 3 == 1 ? "Online" : "Offline";
+            p.open = i % 4 != 3;
+            p.vacBan = i == 6;
+            if (p.open) {
+                p.place = "Vienna, Austria";
+                p.since = "March 3, 2009";
+                p.realName = i % 2 ? "" : "Alex";
+                p.level = 12 + i;
+                p.recentHours = 21.5f;
+                p.games = {{"Quake Live", 18.2f, 2140}, {"Counter-Strike 2", 3.1f, 860}, {"Diabotical", 0, 74}};
+            }
+            known.push_back(p);
+            friends.push_back({p.id, p.name, i % 3 != 2, i < 4, i == 4 || i == 5, i < 3 ? sv[size_t(i * 3)].address : ""});
+        }
+        people.seed(known, friends);
+        std::map<u64, int> faces;
+        sh.people = &people;
+        sh.picture = [&](u64 id, bool) {
+            if (id < first || id > first + 40) return -1;
+            auto [at, fresh] = faces.try_emplace(id, -1);
+            if (fresh) {
+                Bytes px(64 * 64 * 4);
+                const u32 h = u32(id * 2654435761u);
+                for (int y = 0; y < 64; y++)
+                    for (int x = 0; x < 64; x++) {
+                        const bool on = h >> ((x < 32 ? x : 63 - x) / 11 + y / 13 * 3) & 1;
+                        u8* p = &px[size_t(y * 64 + x) * 4];
+                        p[0] = u8(on ? 90 + (h & 127) : 30);
+                        p[1] = u8(on ? 90 + (h >> 8 & 127) : 32);
+                        p[2] = u8(on ? 90 + (h >> 16 & 127) : 38);
+                        p[3] = 255;
+                    }
+                at->second = r.addPicture(64, 64, px.data());
+            }
+            return at->second;
+        };
+        game.pictureOf = sh.picture;
+        sh.steamPage = [&](u64, bool) { did = "steam"; };
+        menu.open(Menu::Profile);
+        frame(3);
+        press("DOWNARROW");
+        press("DOWNARROW");
+        shot("profile");
+        press("ENTER");
+        check(did.starts_with("connect 10.0.0."), "Enter joins the server a friend is on");
+        game.setGamestate(sampleMatch("thunderstruck", 12));
+        game.pictureOf = sh.picture;
+        Snapshot s;
+        s.serverTime = s.messageNum = 5000;
+        s.ps.clientNum = 0;
+        s.ps.origin = {0, 0, 200};
+        s.ps.stats[STAT_HEALTH] = 142;
+        s.ps.viewheight = 26;
+        game.addSnapshot(s);
+        std::string score = "scores_ffa 12 0 0";
+        for (int i = 0; i < 12; i++) score += strf(" %d %d %d %d 0 4 0 2 %d 0 0 0 0 0 0 1 0 0", i, 30 - i * 2, 20 + i * 9, 6 + i, 38 + i % 9);
+        game.serverCommand(score);
+        sh.isLive = sh.inGame = true;
+        menu.open(Menu::Match);
+        frame(3);
+        click(ui.W * 0.4f, 108 + 38 + 46 * 2 + 20);
+        ui.mouse = {-50, -50};
+        shot("match");
+        game.showScores = true;
+        for (int i = 0; i < 60; i++) { game.render(5000, 8); r.endFrame(); }
+        if (out != "-") check(r.capture(out + "board.png"), "scoreboard");
+        logf("%s", fails ? "UI: FAILED" : "UI: all passed");
+        return fails ? 1 : 0;
+    }
     if (part == "styles") {   // a picture of every map style and enemy material
         menu.open(Menu::Settings);
         con.set("cg_forceEnemyModel", "keel");
@@ -612,27 +803,10 @@ int main(int argc, char** argv) {
             shot(strf("material_%d", k));
         }
         menu.tab = Menu::Crosshairs;
-        for (auto [n, len, gap, thick, dot] : std::initializer_list<std::tuple<const char*, float, float, float, float>>{
-            {"plus", 5, 0, 2, 0}, {"open", 6, 4, 1, 2}, {"thick", 8, 3, 3, 3}, {"dot", 0, 0, 2, 5}}) {
-            Crosshair x;
-            x.length = len;
-            x.gap = gap;
-            x.thick = thick;
-            x.dot = dot;
-            crosshairToSettings(con, x);
-            shot(std::string("own_") + n);
-        }
-        con.set("cg_crosshairType", "0");
-        con.set("cg_crosshairSize", "19");
-        shot("own_picture");
-        con.set("cg_crosshairSize", "32");
-        for (size_t k = kCrosshairs.size() - 3; k < kCrosshairs.size(); k++) {
-            crosshairToSettings(con, kCrosshairs[k].second);
-            con.set("cg_crosshairHitStyle", "4");
-            Crosshair back;
-            check(crosshairFromCode(crosshairCode(kCrosshairs[k].second), back)
-                && crosshairCode(back) == crosshairCode(kCrosshairs[k].second), kCrosshairs[k].first);
-            shot(strf("crosshair_%d", int(k)));
+        for (int k : {30, 31, 32, 33, 34, 35, 36, 37, 38, 5}) {
+            con.set("cg_drawCrosshair", std::to_string(k));
+            con.set("cg_crosshairDot", k & 1 ? "1" : "0");
+            shot(strf("crosshair_%d", k));
         }
         return 0;
     }
@@ -706,24 +880,30 @@ int main(int argc, char** argv) {
             g.load();
             check(g.log().size() == n - 1, "and brought back");
         }
-        click(48 + 130, 92 + 316 + 17);
+        click(48 + 130, 108 + 316 + 17);
         shot("rivals");
-        click(48 + 40, 92 + 316 + 17);
+        click(48 + 40, 108 + 316 + 17);
         menu.open(Menu::Demos);
         shot("demos");
         menu.offerConfig(dir + "/sample.cfg");
         ui.mouse = {-50, -50};
         static const char* tn[] = {"presets", "player", "mouse", "video", "map", "enemies", "weapons", "crosshair", "hud", "sound",
             "network", "keys", "configs"};
+        for (int i : {0, 4, 5, 6, 7, 8, 9, 2, 3, 11}) {
+            menu.open(Menu::Settings);
+            menu.tab = i;
+            shot(std::string("easy_") + tn[i]);
+        }
+        con.set("ui_advanced", "1");
         for (int i = 0; i < Menu::TabCount; i++) {
             menu.open(Menu::Settings);
             menu.tab = i;
             shot(std::string("set_") + tn[i]);
         }
-        click(110, 92 + 65);
+        click(110, 744);
         ui.mouse = {-50, -50};
         shot("set_modified");
-        click(110, 92 + 65);
+        click(110, 744);
         {   // presets take over a look and give the old one back
             menu.open(Menu::Settings);
             menu.tab = Menu::Presets;
@@ -810,11 +990,12 @@ int main(int argc, char** argv) {
                 clicks++;
             }
     }
-    for (int tb = 0; tb < Menu::TabCount; tb++)
+    for (int tb = 0; tb < Menu::TabCount * 2; tb++)
         for (float y = 176; y < 1060; y += 27)
-            for (float x = 260; x < ui.W - 20; x += 119) {
+            for (float x = 290; x < ui.W - 20; x += 119) {
                 menu.open(Menu::Settings);
-                menu.tab = tb;
+                con.set("ui_advanced", tb < Menu::TabCount ? "0" : "1");
+                menu.tab = tb % Menu::TabCount;
                 click(x, y);
                 if (menu.wantsKey()) menu.giveKey("ESCAPE");
                 while (menu.escape()) {}

@@ -3,12 +3,8 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include "net/steam.h"
+#include "net/steam_call.h"
 #include <map>
-
-// ---- Steam client interfaces, called through their published method order --------------------------------
-template <class R, class... A> static R vcall(void* o, int slot, A... a) {
-    return reinterpret_cast<R (*)(void*, A...)>((*reinterpret_cast<void***>(o))[slot])(o, a...);
-}
 
 static bool steamRunning() {
     // cannot tell: let Steam itself answer

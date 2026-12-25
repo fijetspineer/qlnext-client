@@ -2,6 +2,8 @@
 #include "app/input.h"
 #include "game/cgame.h"
 #include "net/demo.h"
+#include "app/update.h"
+#include "net/people.h"
 #include "net/steam.h"
 #include "ui/menu.h"
 #include "app/priority.h"
@@ -31,6 +33,10 @@ struct App : MessageSink {
     std::unique_ptr<ClientGame> game;
     LiveClient live;
     Steam steam;
+    SteamPeople people;   // after steam, so it ends first
+    Updater updater;
+    std::string startNext;   // the new version, once this one has ended
+    std::unordered_map<u64, int> faces[2];   // materials of the pictures that have arrived, small and large
     ServerBrowser browser;
     DemoReader demo;
     Gamestate liveGs;
@@ -44,6 +50,7 @@ struct App : MessageSink {
     i64 infoAt = 0, statsAt = 0;
     LinkStats cachedStats{};
     int lastCmdSeq = -1, lastDoneCmd = -1;
+    bool joinOwn = false;   // against bots you want to play, not watch
     std::string ql, home, exeDir;
     SettingsStore store;
     bool keep = false;   // the settings file is written
@@ -114,6 +121,7 @@ struct App : MessageSink {
             {"r_height", "900", ""},
             {"r_vsync", "0", ""},
             {"r_lowLatency", "2", "frame pacing: 0=max FPS (pipelined), 1=strict 1-frame sync, 2=auto"},
+            {"cl_checkUpdates", "1", "look for a new version on GitHub at the start"},
             {"r_msaa", "4", "anti-aliasing: 0=CMAA2 (fast 1x), 1=off, 2/4/8=MSAA"},
             {"r_megaAtlas", "1", "bake static textured/bump world into a 1-draw GPU Mega-Atlas"},
             {"r_renderScale", "1", "0.5 - 2"},
@@ -468,6 +476,7 @@ struct App : MessageSink {
             live.loaded();
             lastSpawn = -1;
             lastCmdSeq = lastDoneCmd = -1;
+            joinOwn = game->net.ownServer;
             game->fights.demo = live.recording();
             con.set("ui_backdrop", game->mapName);
         } else
@@ -968,6 +977,10 @@ struct App : MessageSink {
             live.extraDelay = std::clamp(nudge->f, 0.0f, 100.0f);
             live.viewAhead = viewAhead->f;
             const PlayerState* p = game->playerState();
+            if (joinOwn && p) {
+                live.command("team f");
+                joinOwn = false;
+            }
             Vec3 delta;
             if (p) {
                 for (int i = 0; i < 3; i++) delta[i] = shortToAngle(i16(p->delta_angles[i]));
@@ -1114,11 +1127,25 @@ struct App : MessageSink {
                 std::string("campgrounds")})
                 if (!m.empty() && fs.exists("maps/" + m + ".bsp")) { game->loadBackdrop(m); break; }
         // sign in early so the name and joining are ready; problems are reported when joining
-        if (idle == 3) { std::string why; steam.init(why); }
+        if (idle == 3) { std::string why; steam.init(why); if (I("cl_checkUpdates")) updater.check(); }
         preview(ms, -1);
         overlayUi(ms);
         r.endFrame();
         shot();
+    }
+
+    int faceOf(u64 id, bool large) {
+        if (!SteamPeople::valid(id)) return -1;
+        auto i = faces[large].find(id);
+        if (i != faces[large].end()) return i->second;
+        people.want(id, large);
+        return -1;
+    }
+
+    void takeFaces() {   // one a frame, so a full server never costs a frame
+        if (!people.running()) { if (steam.ready()) people.start(steam); return; }
+        SteamPeople::Picture p;
+        if (people.take(p)) faces[p.large][p.id] = r.addPicture(p.w, p.h, p.rgba.data());
     }
 
     // ---- interface ----
@@ -1137,6 +1164,28 @@ struct App : MessageSink {
         sh.live = &live;
         sh.browser = &browser;
         sh.steam = &steam;
+        sh.people = &people;
+        sh.picture = [&](u64 id, bool large) { return faceOf(id, large); };
+        game->pictureOf = sh.picture;
+        sh.update = [&](std::string& label, bool pressed) {   // the button on top: get it, then start it
+            switch (updater.state()) {
+            case Updater::Available: label = "Update to " + updater.version(); if (pressed) updater.load(); return true;
+            case Updater::Loading: label = strf("Downloading %d%%", updater.percent()); return false;
+            case Updater::Ready:
+                label = "Restart to Update";
+                if (pressed) { startNext = updater.program(); quit = true; }
+                return true;
+            case Updater::Failed:
+                label = "Update Failed, Try Again";
+                if (pressed) updater.load();
+                return true;
+            default: label.clear(); return false;
+            }
+        };
+        sh.steamPage = [&](u64 id, bool add) {
+            ShellExecuteA(wnd, "open", ((add ? "steam://friends/add/" : "steam://url/SteamIDPage/") + std::to_string(id)).c_str(), nullptr,
+                nullptr, SW_SHOWNORMAL);
+        };
         sh.fs = &fs;
         sh.ql = ql;
         sh.home = home;
@@ -1237,6 +1286,7 @@ struct App : MessageSink {
     }
 
     void overlayUi(double ms) {
+        takeFaces();
         ui.begin(float(ms), 1);
         ui.mouse = mouse;
         ui.active = active || noGrab;
@@ -1697,7 +1747,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         if (benchSecs > 0) {
             double t = double(now - start) / 1e9;
             if (t > 2) ft.push_back(ms);
-            if (!run.empty() && !shot && t > benchSecs * 0.7) { shot = true; a.autoShot = run; }
+            if (const size_t at = run.find('#'); at != run.npos) {   // a series, one every second
+                static int taken = 0;
+                if (t > 6 + taken && taken < 40) { a.autoShot = run; a.autoShot.replace(at, 1, std::to_string(taken++)); }
+            } else if (!run.empty() && !shot && t > benchSecs * 0.7) { shot = true; a.autoShot = run; }
             if (t > benchSecs) a.quit = true;
         }
     }
@@ -1722,6 +1775,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     a.save();
     g_app = nullptr;
     g_logSink = nullptr;
+    if (!a.startNext.empty()) {   // settings are written, so the new version finds them
+        STARTUPINFOA si{};
+        si.cb = sizeof si;
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessA(a.startNext.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr, a.exeDir.c_str(), &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
     fflush(stdout);
     TerminateProcess(GetCurrentProcess(), 0);
     return 0;

@@ -2,8 +2,6 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
-#include <thread>
 
 static constexpr int kQuietMs = 3000, kMinShots = 15;
 
@@ -18,6 +16,7 @@ static std::string row(const LgFight& x) {
 }
 
 void FightTracker::rewrite() {   // written next to the old file first, so a crash cannot lose anything
+    saved();
     if (path.empty()) return;
     const std::string tmp = path + ".new";
     {
@@ -38,6 +37,7 @@ void FightTracker::clear() { log_.clear(); rewrite(); }
 void FightTracker::restore(std::vector<LgFight> all) { log_ = std::move(all); rewrite(); }
 
 void FightTracker::load() {
+    saved();
     log_.clear();
     std::ifstream f(path, std::ios::binary);
     std::string l;
@@ -166,14 +166,13 @@ void FightTracker::finish(int time, int result, bool record) {
             log_.push_back(now);
             if (!path.empty()) {
                 // Offload CSV disk append off the render thread so ending a fight never causes a 1-8 ms I/O hitch.
-                static std::mutex fileM;
-                std::thread([p = path, line = row(now)] {
-                    std::lock_guard l(fileM);
+                saved();   // the one before; long done
+                saving_ = std::async(std::launch::async, [p = path, line = row(now)] {
                     const bool fresh = !std::ifstream(p).good();
                     std::ofstream f(p, std::ios::app | std::ios::binary);
                     if (fresh) f << kHead;
                     f << line;
-                }).detach();
+                });
             }
         }
     }

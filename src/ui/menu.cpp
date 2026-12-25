@@ -5,7 +5,7 @@
 namespace stdfs = std::filesystem;
 using namespace theme;
 
-static constexpr float kLeft = 48, kTop = 92, kFoot = 52;
+static constexpr float kLeft = 48, kTop = 108, kFoot = 48;
 
 static std::string ago(i64 t) {
     const i64 d = i64(::time(nullptr)) - t;
@@ -74,6 +74,7 @@ void Menu::draw() {
     case Match: matchPage(q); break;
     case Stats: statsPage(q); break;
     case Demos: demosPage(q); break;
+    case Profile: profilePage(q); break;
     default: settingsPage(q); break;
     }
     if (!notice.empty()) {
@@ -89,60 +90,76 @@ void Menu::draw() {
 }
 
 void Menu::topBar() {
-    ui.box({0, 0, ui.W, 64}, a(bg, 255));
-    ui.rule(0, 64, ui.W);
-    ui.text(Font::Display, 34, kLeft, 12, "qlnext", hi);
+    ui.box({0, 0, ui.W, kBar}, a(bg, 255));
     if (ui.key == "TAB" && !ui.editing && !ask_.go && capture_.empty()) {
         int to = (page + 1) % PageCount;
         if (to == Match && !sh.isLive) to++;
         ui.key.clear();
         open(Page(to));
     }
-    float x = 190;
+    float x = kLeft;
     static const char* names[PageCount] = {"Play", "Match", "Stats", "Demos", "Settings"};
     for (int i = 0; i < PageCount; i++) {
         if (i == Match && !sh.isLive) continue;
-        const float w = ui.width(Font::Title, 24, names[i]);
-        const Rect q{x - 14, 0, w + 28, 64};
+        const float w = ui.width(Font::Title, 27, names[i]);
+        const Rect q{x - 18, 0, w + 36, kBar};
         const bool on = page == i;
-        ui.text(Font::Title, 24, x, 18, names[i], on || ui.hot(q) ? hi : mute);
-        if (on) ui.box({x, 61, w, 3}, hi);
+        ui.text(Font::Title, 27, x, 23, names[i], on || ui.hot(q) ? hi : mute);
+        if (on) ui.box({x, 60, w, 3}, accent, 1.5f);
         if (ui.clicked(q)) {
             open(Page(i));
             if (!noticeBad) notice.clear();
         }
-        x += w + 34;
+        x += w + 44;
     }
     float r = ui.W - kLeft;
-    if (sh.inGame) {
-        if (ui.button({r - 150, 14, 150, 36}, "Back to game", Ui::Primary)) sh.resume();
-        r -= 150 + 26;
-        if (ui.link(r, 22, sh.isLive ? "Leave server" : "Stop demo", true)) sh.leave();
-    }
-    if (ui.link(r, 22, "Quit", true)) sh.quit();
+    auto small = [&](const char* icon, const char* what) {   // little used, so only a sign
+        const Rect b{r - 40, 18, 40, 40};
+        const bool h = ui.hot(b);
+        if (h) { ui.box(b, hover, theme::round); ui.tooltip(what); }
+        ui.icon(icon, 17, b.x + 20, b.y + 20, h ? hi : mute);
+        r -= 48;
+        return ui.clicked(b);
+    };
+    if (small("\uE7E8", "Quit qlnext")) sh.quit();
+    const bool steam = sh.steam->ready();
     std::string nm = var("name").empty() ? sh.steam->personaName() : var("name");
     if (nm.empty()) nm = "Player";
     r -= 8;
-    const float w = std::min(ui.width(Font::Strong, 19, nm), 260.0f);
-    ui.textFit(Font::Strong, 19, r - w, 21, 260, nm, hi);
-    const Rect me{r - w - 8, 10, w + 16, 44};
-    if (ui.hot(me)) ui.tooltip("Name, model and colours");
-    if (ui.clicked(me)) { open(Settings); tab = Player; }
-    if (!sh.steam->ready() && !sh.waiting.size())
-        ui.text(Font::Body, 17, r - w - 24, 23, "Not connected to Steam", warn, 2);
-    if (!sh.waiting.empty()) ui.text(Font::Body, 17, r - w - 24, 23, "Waiting for a free slot", accent, 2);
+    const float w = std::min(ui.width(Font::Strong, 20, nm), 260.0f) + (steam ? 50 : 0);
+    const Rect me{r - w - 10, 14, w + 20, 48};
+    if (ui.hot(me) || page == Profile) ui.box(me, page == Profile ? pick : hover, theme::round);
+    if (steam) face({r - w, 20, 36, 36}, sh.steam->steamId(), "", false);
+    ui.textFit(Font::Strong, 20, r - w + (steam ? 50 : 0), 26, 260, nm, hi);
+    if (ui.hot(me)) ui.tooltip(steam ? "Your profile and friends" : "Not connected to Steam");
+    if (ui.clicked(me)) {
+        open(steam ? Profile : Settings);
+        if (steam) friend_ = 0;
+        else tab = Player;
+    }
+    r -= w + 34;
+    if (sh.inGame) {
+        if (ui.button({r - 150, 18, 150, 40}, "Back to Game", Ui::Primary)) sh.resume();
+        r -= 150 + 26;
+        if (ui.link(r, 28, sh.isLive ? "Leave" : "Stop Demo", true, 19)) sh.leave();
+    }
+    if (std::string label; sh.update) {
+        const bool can = sh.update(label, false);
+        if (!label.empty()) {
+            const float bw = ui.width(Font::Title, 17, label) + 36;
+            if (ui.button({r - bw, 18, bw, 40}, label, sh.inGame ? Ui::Secondary : Ui::Primary, can)) sh.update(label, true);
+            r -= bw + 26;
+        }
+    }
+    if (!sh.waiting.empty()) ui.text(Font::Body, 18, r, 28, "Waiting for a free slot", accent, 2);
 }
 
-void Menu::hints(std::initializer_list<Hint> h) {
+void Menu::hints(std::initializer_list<Hint> h) {   // for those who use the keyboard; Easy does without
+    if (!advanced()) return;
     float x = kLeft;
-    const float y = ui.H - 38;
+    const float y = ui.H - 34;
     for (auto& k : h) {
-        if (!k.key.empty()) {
-            const float w = ui.width(Font::Strong, 16, k.key);
-            ui.box({x, y - 3, w + 14, 25}, panel);
-            ui.text(Font::Strong, 16, x + 7, y, k.key, dim);
-            x += w + 22;
-        }
+        if (!k.key.empty()) x += ui.text(Font::Strong, 16, x, y, k.key, dim) + 8;
         x += ui.text(Font::Body, 16, x, y, k.what, mute) + 26;
     }
 }
@@ -224,11 +241,10 @@ void Menu::playPage(Rect q) {
     };
     for (size_t k = 0; k < list_.size(); k++) for (int i = 0; i < 7; i++) counts[i] += match(k, i);
     static const char* names[7] = {"LG", "Duel", "Clan Arena", "FFA", "Team", "Favourites", "All"};
-    const float pw = 420, lw = q.w - pw - 40;
-    std::vector<std::string> tabs;
-    for (int i = 0; i < 7; i++) tabs.push_back(strf("%s  %d", names[i], counts[i]));
-    if (const int c = ui.choice(q.x, q.y, tabs, filter_, lw - 300, 36); c >= 0) { filter_ = c; keepPlace(); }
-    const bool enter = ui.field({q.x + lw - 280, q.y, 280, 36}, search_, "Search, or an address to join");
+    const float pw = 440, lw = q.w - pw - 72;
+    std::vector<std::string> tabs(names, names + 7);
+    if (const int c = ui.choice(q.x, q.y, tabs, filter_, lw - 270, 40); c >= 0) { filter_ = c; keepPlace(); }
+    const bool enter = ui.field({q.x + lw - 250, q.y, 250, 40}, search_, "Search or address");
     if (enter && search_.find('.') != search_.npos && search_.find(' ') == search_.npos) {
         const std::string t = search_;
         search_.clear();
@@ -236,13 +252,16 @@ void Menu::playPage(Rect q) {
         return;
     }
     std::vector<const ServerInfo*> v;
+    int empty = 0;   // nobody on them: out of the way until you ask
     const std::string f = lower(search_);
     for (size_t k = 0; k < list_.size(); k++) {
         auto& s = list_[k];
         if (match(k, filter_)
             && (f.empty() || lower(stripColors(s.name) + " " + s.map + " " + s.tags + " " + s.address).find(f)
-            != std::string::npos))
+            != std::string::npos)) {
+            if (!showEmpty_ && !s.humans() && f.empty() && filter_ != 5) { empty++; continue; }
             v.push_back(&s);
+        }
     }
     // Unsorted means by how good it is to join now: people first, then low delay.
     std::sort(v.begin(), v.end(), [&](auto x, auto y) {
@@ -269,13 +288,13 @@ void Menu::playPage(Rect q) {
         return x->address < y->address;
     });
     if (enter && !search_.empty() && !v.empty()) { sh.connect(v[0]->address); return; }
-    const float cp = q.x + 12, cn = q.x + 76, cm = q.x + lw - 330, cl = q.x + lw - 20;
-    float y = q.y + 54;
+    const float cn = q.x + 16, cm = q.x + lw * 0.62f, cp = q.x + lw - 96, cl = q.x + lw - 24;
+    float y = q.y + 66;
     auto head = [&](int id, float x, const char* l, int align) {
         const std::string t = std::string(l) + (sort_ == id ? sortDown_ ? "  \u25BC" : "  \u25B2" : "");
         const float w = ui.width(Font::Body, 16, t);
         const Rect h{align ? x - w - 6 : x - 6, y - 6, w + 12, 28};
-        ui.text(Font::Body, 16, x, y, t, sort_ == id || ui.hot(h) ? hi : mute, align);
+        ui.text(Font::Body, 16, x, y, t, sort_ == id || ui.hot(h) ? dim : mute, align);
         if (ui.clicked(h)) {   // up, down, back to the usual order
             if (sort_ != id) {
                 sort_ = id;
@@ -287,14 +306,13 @@ void Menu::playPage(Rect q) {
             keepPlace();
         }
     };
-    head(1, cp, "Ping", 0);
     head(2, cn, "Server", 0);
     head(3, cm, "Map", 0);
-    head(4, cl, "Players", 2);
-    y += 28;
-    ui.rule(q.x, y, lw);
-    const Rect lv{q.x, y + 1, lw, q.y + q.h - y - 1};
-    const float rh = 34;
+    head(4, cp, "Players", 2);
+    head(1, cl, "Ping", 2);
+    y += 30;
+    const Rect lv{q.x, y, lw, q.y + q.h - y};
+    const float rh = 46;
     // the first one with room is where Enter goes
     if (selected_.empty())
         for (auto s : v)
@@ -306,23 +324,21 @@ void Menu::playPage(Rect q) {
         selected_ = v[size_t(k)]->address;
         practice_ = false;
     }
-    const float off = ui.scroll(lv, float(v.size()) * rh, 501);
+    const float off = ui.scroll(lv, float(v.size() + (empty || showEmpty_ ? 1 : 0)) * rh, 501);
     ui.clip(lv);
     for (size_t i = size_t(std::max(off / rh, 0.0f)); i < v.size(); i++) {
         const float ry = lv.y + float(i) * rh - off;
         if (ry > lv.y + lv.h) break;
         auto& s = *v[i];
-        const Rect b{q.x, ry, lw - 10, rh};
-        const bool on = int(i) == si, empty = s.humans() == 0, full = s.humans() >= s.maxPlayers;
-        if (on || ui.hot(b)) ui.box(b, on ? hi : panel);
-        const Color c1 = on ? ink : empty ? mute : hi, c2 = on ? ink : empty ? mute : dim;
-        ui.text(Font::Number, 18, cp + 30, ry + 7, std::to_string(s.ping), on ? ink : pingColor(s.ping), 2);
-        ui.textFit(Font::Strong, 18, cn, ry + 7, cm - cn - 90, on || empty ? stripColors(s.name) : s.name, c1);
-        if (s.password || favs_.count(s.address))
-            ui.text(Font::Body, 16, cm - 18, ry + 8, s.password ? "locked" : "\u2605", on ? ink : mute, 2);
-        ui.textFit(Font::Body, 18, cm, ry + 7, 210, s.map, c2);
-        ui.text(Font::Number, 18, cl, ry + 7, strf("%d / %d", s.humans(), s.maxPlayers), on ? ink : full ? warn : c1,
-            2);
+        const Rect b{q.x, ry, lw - 12, rh - 3};
+        const bool on = int(i) == si, nobody = s.humans() == 0, full = s.humans() >= s.maxPlayers;
+        ui.row(b, on, ui.hot(b));
+        const Color c1 = nobody ? mute : hi, c2 = nobody ? mute : dim;
+        ui.textFit(Font::Strong, 20, cn, ry + 10, cm - cn - 40, stripColors(s.name), c1);
+        if (s.password || favs_.count(s.address)) ui.icon(s.password ? "\uE72E" : "\uE735", 14, cm - 20, ry + 21, mute);
+        ui.textFit(Font::Body, 19, cm, ry + 11, cp - cm - 90, s.map, c2);
+        ui.text(Font::Strong, 19, cp, ry + 11, strf("%d / %d", s.humans(), s.maxPlayers), full ? warn : c1, 2);
+        ui.text(Font::Strong, 19, cl, ry + 11, std::to_string(s.ping), s.ping < 100 ? c2 : pingColor(s.ping), 2);
         if (ui.clicked(b)) {
             if (lastClick_ == s.address && ui.doubleClick) {
                 ui.unclip();
@@ -333,10 +349,15 @@ void Menu::playPage(Rect q) {
             practice_ = false;
         }
     }
+    if (const float ey = lv.y + float(v.size()) * rh - off + 12; (empty || showEmpty_) && !v.empty() && ey < lv.y + lv.h) {
+        float ex = cn;
+        if (ui.link(ex, ey, showEmpty_ ? "Hide empty servers" : strf("Show %d empty servers", empty))) showEmpty_ = !showEmpty_;
+    }
     if (v.empty())
-        ui.text(Font::Body, 19, q.x + 12, lv.y + 20, sh.browser->busy() ? "Asking the servers..." : filter_ == 5
-            ? "No favourites yet. Press F on a server to keep it here."
-            : "Nothing here. Try another list or press R to look again.", mute);
+        ui.text(Font::Body, 19, q.x + 16, lv.y + 20, sh.browser->busy() ? "Asking the servers..." : filter_ == 5
+            ? "No favourites yet. The star next to a server keeps it here."
+            : empty ? "Everybody is somewhere else right now." : "Nothing found.", mute);
+    if (v.empty() && empty) { float ex = q.x + 16; if (ui.link(ex, lv.y + 52, strf("Show %d empty servers", empty))) showEmpty_ = true; }
     ui.unclip();
     const ServerInfo* sel = si >= 0 && si < int(v.size()) ? v[size_t(si)] : nullptr;
     if (sel && asked_ != sel->address) { asked_ = sel->address; sh.browser->askPlayers(asked_); }
@@ -361,51 +382,54 @@ void Menu::playPage(Rect q) {
         {"/", "search"},
         {"B", "play against bots"}
     });
-    ui.text(Font::Body, 16, q.x + lw, ui.H - 38, sh.browser->busy() ? "Asking the servers..." : sh.browser->status(),
-        mute, 2);
 }
 
+// The one you picked: where it is, who is there, and one large button.
 void Menu::serverDetails(Rect q, const ServerInfo* s) {
-    if (!s) { ui.text(Font::Body, 19, q.x, q.y + 6, "Pick a server to see who is on it.", mute); return; }
-    const float ih = std::round(q.w * 9 / 16);
-    const int m = levelshot(lower(s->map));
-    ui.box({q.x, q.y, q.w, ih}, panel);
-    if (ui.r.imageReady(m))
-        ui.image({q.x, q.y, q.w, ih}, m, {255, 255, 255, 255});
-    else
-        ui.text(Font::Body, 18, q.x + q.w / 2, q.y + ih / 2 - 10, "No picture of " + s->map, mute, 1);
-    float y = q.y + ih + 16;
-    ui.textFit(Font::Title, 26, q.x, y, q.w, s->name, hi);
-    y += 40;
-    auto fact = [&](float x, const char* l, const std::string& v, Color c) {
-        ui.text(Font::Body, 16, x, y, l, mute);
-        ui.textFit(Font::Strong, 19, x, y + 20, q.w / 4 - 8, v, c);
-    };
-    fact(q.x, "Map", s->map, hi);
-    fact(q.x + q.w * 0.40f, "Mode", isLgServer(*s) ? "LG" : s->game, hi);
-    fact(q.x + q.w * 0.70f, "Ping", std::to_string(s->ping), pingColor(s->ping));
-    fact(q.x + q.w * 0.86f, "On it", strf("%d/%d", s->humans(), s->maxPlayers), hi);
-    y += 60;
-    auto pl = sh.browser->players(s->address);
     const float bottom = q.y + q.h - 100;
-    const bool scored = std::any_of(pl.begin(), pl.end(), [](auto& p) { return p.score != 0; });
-    ui.rule(q.x, y - 6, q.w);
-    for (auto& p : pl) {
-        if (y + 26 > bottom) break;
-        ui.textFit(Font::Body, 18, q.x, y + 3, q.w - 110, p.name.empty() ? "connecting" : p.name,
-            p.name.empty() ? mute : hi);
-        ui.text(Font::Number, 18, q.x + q.w, y + 3, scored ? std::to_string(p.score) : p.seconds < 60 ? "new"
-            : strf("%d min", int(p.seconds / 60)), dim, 2);
-        y += 27;
+    float lx = q.x;
+    if (ui.link(lx, q.y + q.h - 26, "Play Against Bots")) { practice_ = true; ui.pressed = false; }
+    lx = q.x + q.w;
+    if (ui.link(lx, q.y + q.h - 26, sh.browser->busy() ? "Searching..." : "Refresh", true) && !sh.browser->busy()) { asked_.clear(); sh.exec("findservers"); }
+    if (!s) return;
+    const float ih = std::round(q.w * 0.46f);
+    const int m = levelshot(lower(s->map));
+    if (ui.r.imageReady(m))
+        ui.image({q.x, q.y, q.w, ih}, m, {255, 255, 255, 255}, 0, 0.09f, 1, 0.91f, 8);
+    else
+        ui.box({q.x, q.y, q.w, ih}, panel, 8);
+    float y = q.y + ih + 20;
+    ui.textFit(Font::Title, 27, q.x, y, q.w - 88, stripColors(s->name), hi);
+    auto sign = [&](float right, const char* icon, const char* what, bool on) {
+        const Rect b{right - 36, y - 2, 36, 36};
+        const bool h = ui.hot(b);
+        if (h) { ui.box(b, hover, theme::round); ui.tooltip(what); }
+        ui.icon(icon, 17, b.x + 18, b.y + 18, on ? accent : h ? hi : mute);
+        return ui.clicked(b);
+    };
+    const bool fav = favs_.count(s->address) > 0;
+    if (sign(q.x + q.w, fav ? "\uE735" : "\uE734", fav ? "Remove from favourites" : "Add to favourites", fav)) favourite(s->address);
+    if (sign(q.x + q.w - 40, "\uE8C8", "Copy address", false)) { sh.copy(s->address); ui.toast("Address copied"); }
+    y += 38;
+    ui.textFit(Font::Body, 19, q.x, y, q.w, s->map + "   " + (isLgServer(*s) ? "LG" : s->game) + strf("   %d ms", s->ping), dim);
+    y += 46;
+    auto pl = sh.browser->players(s->address);
+    for (size_t i = 0; i < pl.size(); i++) {
+        auto& p = pl[i];
+        if (y + 58 > bottom && i + 1 < pl.size()) {
+            ui.text(Font::Body, 18, q.x, y, strf("and %d more", int(pl.size() - i)), mute);
+            break;
+        }
+        ui.textFit(Font::Body, 19, q.x, y, q.w - 90, p.name.empty() ? "connecting" : p.name, p.name.empty() ? mute : hi);
+        ui.text(Font::Strong, 19, q.x + q.w, y, std::to_string(p.score), dim, 2);
+        y += 30;
     }
-    if (pl.empty())
-        ui.text(Font::Body, 18, q.x, y + 3, s->humans() ? "Asking who is on it..." : "Nobody is playing here.", mute);
+    if (pl.empty() && !s->humans()) ui.text(Font::Body, 19, q.x, y, "Nobody is here.", mute);
     const bool full = s->humans() >= s->maxPlayers, waits = sh.waiting == s->address;
     if (full || waits) {
-        if (ui.button({q.x, bottom + 8, q.w, 50}, waits ? "Stop waiting" : "Join when a slot is free",
-            waits ? Ui::Secondary : Ui::Primary))
+        if (ui.button({q.x, bottom, q.w, 54}, waits ? "Stop Waiting" : "Join When a Slot Is Free", waits ? Ui::Secondary : Ui::Primary))
             sh.waitFor(waits ? "" : s->address);
-    } else if (ui.button({q.x, bottom + 8, q.w, 50}, s->password ? "Join with password" : "Join server", Ui::Primary)) {
+    } else if (ui.button({q.x, bottom, q.w, 54}, "Join", Ui::Primary)) {
         if (s->password) {
             password_.clear();
             const std::string to = s->address;
@@ -415,11 +439,6 @@ void Menu::serverDetails(Rect q, const ServerInfo* s) {
         } else
             sh.connect(s->address);
     }
-    float x = q.x;
-    const float ly = bottom + 74;
-    if (ui.link(x, ly, favs_.count(s->address) ? "Remove favourite" : "Add to favourites")) favourite(s->address);
-    if (ui.link(x, ly, "Copy address")) { sh.copy(s->address); ui.toast("Address copied"); }
-    if (full && ui.link(x, ly, "Try anyway")) sh.connect(s->address);
 }
 
 void Menu::practicePane(Rect q) {   // a private game on this PC
@@ -436,8 +455,8 @@ void Menu::practicePane(Rect q) {   // a private game on this PC
     for (size_t i = 0; i < maps.size(); i++) {
         const Rect b{q.x, y, q.w, 32};
         const bool on = maps[i] == practiceMap_;
-        if (on || ui.hot(b)) ui.box(b, on ? hi : panel);
-        ui.text(Font::Strong, 18, q.x + 12, y + 6, maps[i], on ? ink : hi);
+        ui.row(b, on, ui.hot(b));
+        ui.text(Font::Strong, 18, q.x + 12, y + 6, maps[i], on ? hi : hi);
         if (ui.clicked(b)) { practiceMap_ = maps[i]; keepPlace(); }
         y += 32;
     }
@@ -479,47 +498,53 @@ void Menu::matchPage(Rect q) {
         for (auto& [k, v] : sh.con->binds) if (iequals(v, cmd)) return k;
         return std::string();
     };
-    ui.textFit(Font::Title, 28, q.x, q.y, q.w - 20, infoValue(gs.cs[0], "sv_hostname"), hi);
-    const float lw = 420;
-    float y = q.y + 56;
-    auto act = [&](const char* l, const std::string& cmd, const char* bound = nullptr, bool main = false) {
-        const Rect b{q.x, y, lw, 42};
-        const bool h = ui.hot(b);
-        ui.box(b, main ? h ? mix(accent, {255, 255, 255, 255}, 0.25f) : accent : h ? hover : panel);
-        ui.text(Font::Title, 20, q.x + 16, y + 10, l, main ? ink : hi);
+    const float lw = 340;
+    const PlayerState* ps = sh.game->playerState();
+    const bool watching = !ps || ps->pm_type == PM_SPECTATOR || (ps->pm_flags & PMF_FOLLOW);
+    float y = q.y;
+    ui.textFit(Font::Title, 27, q.x, y, lw, stripColors(infoValue(gs.cs[0], "sv_hostname")), hi);
+    y += 52;
+    auto act = [&](const std::string& l, const std::string& cmd, const char* bound = nullptr, bool main = false) {
+        const Rect b{q.x, y, lw, main ? 50.0f : 44.0f};
+        const bool go = ui.button(b, l, main ? Ui::Primary : Ui::Secondary);
         if (bound)
-            if (const std::string k = keyFor(bound); !k.empty())
-                ui.text(Font::Strong, 16, q.x + lw - 16, y + 12, k, main ? ink : mute, 2);
-        y += 46;
-        if (ui.clicked(b)) say(cmd);
+            if (const std::string k = keyFor(bound); !k.empty()) ui.text(Font::Body, 16, b.x + lw - 14, b.y + b.h / 2 - 10, k, main ? ink : mute, 2);
+        y += b.h + 8;
+        if (go) say(cmd);
     };
-    auto title = [&](const char* l) { ui.text(Font::Body, 17, q.x, y, l, mute); y += 28; };
-    title("Take part");
-    if (teams) {
-        act("Join, any team", "team a", nullptr, true);
-        act("Join red", "team r");
-        act("Join blue", "team b");
-    } else
-        act("Join the game", "team f", nullptr, true);
-    act("Only watch", "team s");
-    act("Ready", "readyup", "readyup");
-    y += 18;
-    title("Vote");
-    {
+    if (watching && teams) {
+        act("Join", "team a", nullptr, true);
+        act("Join Red", "team r");
+        act("Join Blue", "team b");
+    } else if (watching)
+        act("Join", "team f", nullptr, true);
+    if (atoi(infoValue(gs.cs[5], "time").empty() ? gs.cs[5].c_str() : infoValue(gs.cs[5], "time").c_str()) < 0 && !watching) act("Ready", "readyup", "readyup", true);
+    if (!watching) act("Spectate", "team s");
+    y += 20;
+    if (!gs.cs[CS_VOTE_STRING].empty() && atoi(gs.cs[CS_VOTE_TIME].c_str()) > 0) {   // only while there is something to vote on
+        ui.textFit(Font::Strong, 19, q.x, y, lw, "Vote: " + gs.cs[CS_VOTE_STRING], hi);
+        y += 32;
         const float w = (lw - 8) / 2;
-        if (ui.button({q.x, y, w, 42}, "Yes")) say("vote yes");
-        if (ui.button({q.x + w + 8, y, w, 42}, "No")) say("vote no");
-        y += 64;
+        if (ui.button({q.x, y, w, 44}, "Yes")) say("vote yes");
+        if (ui.button({q.x + w + 8, y, w, 44}, "No")) say("vote no");
+        y += 72;
     }
-    title("Call a vote");
-    act("Next map", "callvote nextmap");
-    act("Restart this map", "callvote map_restart");
-    if (teams) act("Shuffle the teams", "callvote shuffle");
+    {
+        float vx = q.x;
+        if (ui.link(vx, y, callVote_ ? "Close" : "Call a Vote", false, 19)) callVote_ = !callVote_;
+        y += 38;
+    }
+    if (!callVote_) voteMap_.clear();
+    else {
+        act("Next Map", "callvote nextmap");
+        act("Restart Map", "callvote map_restart");
+        if (teams) act("Shuffle Teams", "callvote shuffle");
+    }
     if (maps_.empty()) {
         for (auto& f : sh.fs->list("maps/", ".bsp")) maps_.push_back(f.substr(5, f.size() - 9));
         std::sort(maps_.begin(), maps_.end());
     }
-    const bool enter = ui.field({q.x, y, lw, 42}, voteMap_, "Another map: type its name");
+    const bool enter = callVote_ && ui.field({q.x, y, lw, 44}, voteMap_, "Another map");
     y += 46;
     if (!voteMap_.empty()) {
         int n = 0;
@@ -544,35 +569,43 @@ void Menu::matchPage(Rect q) {
             return;
         }
     }
-    // everybody here, by team; a click follows them
-    const float x0 = q.x + lw + 60, w = q.w - lw - 60;
+    // everybody here, by team; a click opens their profile, a double click follows them
+    const float pw = 420, x0 = q.x + lw + 72, w = q.w - lw - 72 - pw - 72;
     auto pl = sh.game->roster();
-    ui.text(Font::Body, 16, x0 + 12, q.y + 62, strf("%d players", int(pl.size())), mute);
-    ui.text(Font::Body, 16, x0 + w - 110, q.y + 62, "Score", mute, 2);
-    ui.text(Font::Body, 16, x0 + w - 16, q.y + 62, "Ping", mute, 2);
-    ui.rule(x0, q.y + 88, w);
-    const Rect lv{x0, q.y + 90, w, q.h - 90};
-    const float off = ui.scroll(lv, float(pl.size()) * 34, 502);
+    if (std::none_of(pl.begin(), pl.end(), [&](auto& s) { return s.client == person_; }))
+        for (auto& s : pl) if (person_ < 0 || !s.self) { person_ = s.client; if (!s.self) break; }
+    ui.text(Font::Body, 16, x0 + 12, q.y + 8, strf("%d players", int(pl.size())), mute);
+    ui.text(Font::Body, 16, x0 + w - 90, q.y + 8, "Score", mute, 2);
+    ui.text(Font::Body, 16, x0 + w - 24, q.y + 8, "Ping", mute, 2);
+    const Rect lv{x0, q.y + 38, w, q.h - 38};
+    const float off = ui.scroll(lv, float(pl.size()) * 46, 502);
     ui.clip(lv);
     float ry = lv.y - off;
     for (auto& s : pl) {
-        const Rect b{lv.x, ry, w - 10, 34};
-        if (ui.hot(b) && !s.self) { ui.box(b, panel); ui.tooltip("Follow"); }
+        const Rect b{lv.x, ry, w - 10, 43};
+        const bool on = s.client == person_;
+        ui.row(b, on, ui.hot(b));
         const Color team = s.team == TEAM_RED ? bad : s.team == TEAM_BLUE ? blue : hi;
-        ui.textFit(Font::Strong, 18, b.x + 12, ry + 7, w - 260, s.name,
-            s.team == TEAM_SPEC ? mute : s.self ? accent : team);
-        ui.text(Font::Number, 18, x0 + w - 110, ry + 7, s.team == TEAM_SPEC ? "watching" : std::to_string(s.score),
-            s.team == TEAM_SPEC ? mute : hi, 2);
-        if (s.ping >= 0) ui.text(Font::Number, 18, x0 + w - 16, ry + 7, std::to_string(s.ping), pingColor(s.ping), 2);
-        if (!s.self && ui.clicked(b)) {
-            ui.unclip();
-            say(strf("follow %d", s.client));
-            return;
+        face({b.x + 8, ry + 6, 31, 31}, s.steam, s.model, false);
+        ui.textFit(Font::Strong, 19, b.x + 52, ry + 10, w - 236, on ? stripColors(s.name) : s.name,
+            on ? hi : s.team == TEAM_SPEC ? mute : s.self ? accent : team);
+        ui.text(Font::Strong, 19, x0 + w - 90, ry + 10, s.team == TEAM_SPEC ? "watching" : std::to_string(s.score),
+            on ? hi : s.team == TEAM_SPEC ? mute : hi, 2);
+        if (s.ping >= 0) ui.text(Font::Strong, 19, x0 + w - 24, ry + 10, std::to_string(s.ping), on ? hi : pingColor(s.ping), 2);
+        if (ui.clicked(b)) {
+            if (on && ui.doubleClick && !s.self) {
+                ui.unclip();
+                say(strf("follow %d", s.client));
+                return;
+            }
+            person_ = s.client;
         }
-        ry += 34;
+        ry += 46;
     }
     ui.unclip();
-    hints({{"Esc", "back to the game"}});
+    for (auto& s : pl)
+        if (s.client == person_) { profilePane({q.x + q.w - pw, q.y, pw, q.h}, {s.steam, s.name, s.model, s.self ? -1 : s.client, ""}); break; }
+    hints({{"Esc", "back to the game"}, {"Double click", "follow a player"}});
 }
 
 // ---- demos -------------------------------------------------------------------------------------------------------
@@ -641,12 +674,12 @@ void Menu::demosPage(Rect q) {
         auto& d = demos_[i];
         const Rect b{q.x, ry, lw - 10, 34};
         const bool on = int(i) == si;
-        if (on || ui.hot(b)) ui.box(b, on ? hi : panel);
-        ui.textFit(Font::Strong, 18, cm, ry + 7, ct - cm - 16, d.map, on ? ink : hi);
-        ui.text(Font::Body, 18, ct, ry + 7, d.mode, on ? ink : dim);
-        ui.text(Font::Body, 18, cw, ry + 7, ago(d.time), on ? ink : dim);
+        ui.row(b, on, ui.hot(b));
+        ui.textFit(Font::Strong, 18, cm, ry + 7, ct - cm - 16, d.map, on ? hi : hi);
+        ui.text(Font::Body, 18, ct, ry + 7, d.mode, on ? hi : dim);
+        ui.text(Font::Body, 18, cw, ry + 7, ago(d.time), on ? hi : dim);
         ui.text(Font::Number, 18, cs, ry + 7, d.mb < 1 ? strf("%.0f KB", d.mb * 1024) : strf("%.1f MB", d.mb),
-            on ? ink : dim, 2);
+            on ? hi : dim, 2);
         if (ui.clicked(b)) {
             if (demoSel_ == d.path && ui.doubleClick) {
                 ui.unclip();

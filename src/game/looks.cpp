@@ -50,7 +50,31 @@ const std::vector<MapStyle> kMapStyles = {
         "r_wallTint 1;r_wallColor 0x5a616eff;r_floorTint 1;r_floorColor 0x3d434eff;r_ceilingTint 1;" "r_ceilingColor 0x3d434eff;r_vertexLight 1;r_picmip 10;r_bloom 0;r_mapOverBrightBits 1;" "r_mapOverBrightCap 200;r_sky 1;r_skyColor 0x23262dff"}
 };
 
+// Every one names the same settings, so nothing is left over from the last. Hit and kill sounds stay as you picked them.
+const std::vector<MapStyle> kSoundStyles = {
+    {"Standard", "Everything at its normal volume.",
+        "s_weapons 1;s_enemyWeapons 1;s_beamHum 1;s_steps 1;s_voices 1;s_items 1;s_ambient 1;s_other 1;cg_announcer 1;cg_isolate 1;"
+        "cg_lowAmmoWarningSound 1;cg_buzzerSound 1"},
+    {"LG Focus", "Only footsteps, pain voices and your hit sound.",
+        "s_weapons 0;s_enemyWeapons 0;s_beamHum 0;s_steps 1.3;s_voices 1;s_items 0;s_ambient 0;s_other 0;cg_announcer 0;cg_isolate 1;"
+        "cg_lowAmmoWarningSound 0;cg_buzzerSound 0"},
+    {"LG Duel", "Your opponent's steps, voice and a quiet beam. Nobody else.",
+        "s_weapons 0.2;s_enemyWeapons 0.45;s_beamHum 0.1;s_steps 1.5;s_voices 1;s_items 0;s_ambient 0;s_other 0.3;cg_announcer 0;cg_isolate 2;"
+        "cg_lowAmmoWarningSound 0;cg_buzzerSound 1"},
+    {"Footsteps First", "Steps twice as loud, weapons and items turned down.",
+        "s_weapons 0.4;s_enemyWeapons 0.6;s_beamHum 0.2;s_steps 2;s_voices 0.8;s_items 0.7;s_ambient 0;s_other 0.7;cg_announcer 1;cg_isolate 0;"
+        "cg_lowAmmoWarningSound 0;cg_buzzerSound 1"},
+    {"Quiet Beams", "The whole game, but no lightning gun drowns it out.",
+        "s_weapons 0.35;s_enemyWeapons 0.35;s_beamHum 0;s_steps 1;s_voices 1;s_items 1;s_ambient 0.5;s_other 1;cg_announcer 1;cg_isolate 0;"
+        "cg_lowAmmoWarningSound 1;cg_buzzerSound 1"},
+    {"Hits Only", "Nothing but your hit and kill sounds.",
+        "s_weapons 0;s_enemyWeapons 0;s_beamHum 0;s_steps 0;s_voices 0;s_items 0;s_ambient 0;s_other 0;cg_announcer 0;cg_isolate 1;"
+        "cg_lowAmmoWarningSound 0;cg_buzzerSound 0"}
+};
+
 void registerLookVars(Console& con) {
+    con.cvar("ui_sound", "", "the audio preset in use");
+    con.cvar("ui_advanced", "0", "settings menu: 0 the ones that matter most, 1 all of them");
     for (auto& v : kVars) con.cvar(v.name, v.def, v.help);
     con.cvar("ui_look", "", "the map style in use");
     con.cvar("ui_preset", "", "the preset in use, empty for your own look");

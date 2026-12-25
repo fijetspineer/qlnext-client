@@ -8,7 +8,11 @@ using namespace theme;
 
 static const char* kTabs[Menu::TabCount] = {"Visual Presets", "Player Profile", "Mouse & Camera", "Video", "World", "Players", "Weapons",
     "Crosshair", "HUD", "Audio", "Network", "Key Bindings", "Configs"};
-static constexpr float kRowsX = 268, kRowsW = 690, kPaneX = 998, kHelpH = 116;
+static constexpr float kRowsX = 312, kRowsW = 608, kPaneX = 968, kHelpH = 84, kRow = 50, kStyleRow = 56;
+// Easy: what most people change, a handful on every page. The names say what is in there.
+static const std::vector<std::pair<int, const char*>> kEasyTabs = {
+    {Menu::Presets, "Presets"}, {Menu::World, "Map"}, {Menu::Enemies, "Enemies"}, {Menu::Weapons, "Weapons"}, {Menu::Crosshairs, "Crosshair"},
+    {Menu::Hud, "HUD"}, {Menu::Sound, "Sound"}, {Menu::Mouse, "Mouse"}, {Menu::Video, "Display"}, {Menu::Keys, "Keys"}};
 static constexpr int kTuned[] = {WP_LIGHTNING, WP_ROCKET, WP_RAILGUN, WP_PLASMA, WP_SHOTGUN, WP_GRENADE, WP_MACHINEGUN,
     WP_HMG, WP_GAUNTLET};
 
@@ -185,74 +189,48 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             T("Blood Effects", "", "cg_impactSparks")
         },
         {},
-        { H("Shape"), C("Crosshair Type", "Your own is drawn from the parts below. The game has 29 pictures.", "cg_crosshairType",
-            {{"Custom", "1"}, {"Classic", "0"}}),
-            N("Crosshair Style", "", "cg_drawCrosshair", 0, 29, 1, "%.0f", "!cg_crosshairType"),
-            N("Crosshair Size", "The same as in Quake Live.", "cg_crosshairSize", 4, 100, 1, "%.0f", "!cg_crosshairType"),
-            N("Line Length", "", "cg_chLength", 0, 60, 1, "%.0f", "cg_crosshairType"),
-            N("Centre Gap", "A wider gap hides less of the target.", "cg_chGap", 0, 40, 1, "%.0f", "cg_crosshairType"),
-            N("Thickness", "", "cg_chThickness", 1, 12, 1, "%.0f", "cg_crosshairType"),
-            N("Centre Dot", "", "cg_chDot", 0, 16, 1, "%.0f", "cg_crosshairType"),
-            N("Circle Radius", "About 20 matches an enemy's width at normal lightning distance.", "cg_chCircle", 0, 80, 1,
-            "%.0f", "cg_crosshairType"), T("Top Line", "Off gives a T.", "cg_chTop", "cg_crosshairType"),
-            N("Square Size", "Turn it by 45 for a diamond.", "cg_chSquare", 0, 60, 1, "%.0f", "cg_crosshairType"),
-            N("Square Cutout", "Leaves only the corners of the square.", "cg_chSquareOpen", 0, 0.9f, 0.05f, "%.2f",
-            "cg_chSquare&cg_crosshairType"),
-            N("Rotation", "", "cg_chRotate", 0, 90, 5, "%.0f", "cg_crosshairType"),
-            K("Crosshair Colour", "Cyan and green stand out on most maps.", "cg_crosshairRGB"),
-            K("Dot Colour", "Automatic is the same as the rest.", "cg_chDotRGB", "cg_chDot&cg_crosshairType", true),
-            N("Crosshair Opacity", "", "cg_crosshairOpacity", 0.1f, 1, 0.05f, "%.2f"),
-            N("Outline Width", "Keeps the crosshair visible on any wall.", "cg_chOutline", 0, 4, 0.5f, "%.1f",
-            "cg_crosshairType"),
-            K("Outline Colour", "", "cg_chOutlineRGB", "cg_chOutline&cg_crosshairType"), H("Hit Feedback"),
-            C("Hit Colour Mode",
-            "Alternating jumps between the two colours with every hit. Streak moves from the first to the second while you "
-            "stay on target. Damage uses the second for big hits.", "cg_crosshairHitStyle", {
-            {"Off", "0"},
-            {"Solid", "1"},
-            {"Alternating", "4"},
-            {"Streak", "3"},
-            {"Damage", "2"}
-        }), K("Hit Colour", "Pick something far from your normal colour, so you notice it without looking.",
-            "cg_crosshairHitRGB", "cg_crosshairHitStyle"),
-            K("Secondary Hit Colour", "", "cg_crosshairHitRGB2", "cg_crosshairHitStyle&!cg_crosshairHitStyle=1"),
-            C("Hit Colour Target", "", "cg_crosshairHitPart", {
-            {"Everything", "0"},
-            {"Dot", "1"},
-            {"Lines", "2"},
-            {"Outline", "3"}
-        }, "cg_crosshairHitStyle&cg_crosshairType"),
-            N("Hit Duration",
-            "Lightning hits every 50 ms. From about 120 ms the colour stays steady while you are on target.",
-            "cg_crosshairHitTime", 40, 800, 10, "%.0f ms", "cg_crosshairHitStyle"),
-            T("Hit Fade-Out", "Off switches straight back.", "cg_crosshairHitFade", "cg_crosshairHitStyle"),
-            K("Kill Colour", "Shown for half a second after a kill.", "cg_crosshairKillRGB", "", true),
-            N("Hit Pulse", "", "cg_crosshairPulse", 0, 1, 0.05f, "%.2f"),
+        {
+            H("Shape"),
+            S{S::Shape, "Crosshair Style", "The first row is drawn sharp at every size. The numbers are Quake Live's own.",
+                "cg_drawCrosshair"},
+            N("Crosshair Size", "The same scale as in Quake Live.", "cg_crosshairSize", 4, 100, 1, "%.0f", "cg_drawCrosshair"),
+            N("Thickness", "", "cg_crosshairThickness", 1, 8, 1, "%.0f", "cg_drawCrosshair>31"),
+            N("Centre Gap", "A wider gap hides less of the target.", "cg_crosshairGap", 0, 20, 1, "%.0f",
+                "cg_drawCrosshair>31&!cg_drawCrosshair>34"),
+            T("Centre Dot", "", "cg_crosshairDot", "cg_drawCrosshair>31"),
+            T("Outline", "Keeps it visible on any wall.", "cg_crosshairOutline", "cg_drawCrosshair>29"),
+            K("Crosshair Colour", "Cyan and green stand out on most maps.", "cg_crosshairRGB", "cg_drawCrosshair"),
+            H("Hits"),
+            C("Hit Feedback", "What the crosshair does while you hit.", "cg_crosshairHitStyle",
+                {{"Off", "0"}, {"Colour", "1"}, {"Pulse", "2"}, {"Both", "3"}}, "cg_drawCrosshair"),
+            K("Hit Colour", "Pick something far from your normal colour, so you notice it without looking.", "cg_crosshairHitRGB",
+                "cg_drawCrosshair&cg_crosshairHitStyle&!cg_crosshairHitStyle=2"),
             C("Hit Marker", "Four short lines around the crosshair.", "cg_hitMarker",
-            {{"Off", "0"}, {"Hits and kills", "1"}, {"Kills", "2"}}),
-            K("Hit Marker Colour", "", "cg_hitMarkerColor", "cg_hitMarker"),
-            N("Hit Marker Size", "", "cg_hitMarkerSize", 0.5f, 2.5f, 0.1f, "%.1f", "cg_hitMarker") },
+                {{"Off", "0"}, {"Hits and Kills", "1"}, {"Kills", "2"}})
+        },
         {
             H("General"),
+            C("HUD Style", "Simple is the plain one with white numbers. Full adds bars, accuracy, scores and a kill feed.", "cg_hudStyle",
+                {{"Simple", "0"}, {"Full", "1"}}),
             C("HUD Layout", "Lightning shows only what matters while tracking. Automatic picks it on LG servers.", "ui_hud",
-                {{"Automatic", "0"}, {"Lightning", "1"}, {"Classic", "2"}}),
+                {{"Automatic", "0"}, {"Lightning", "1"}, {"Classic", "2"}}, "cg_hudStyle"),
             C("Health Display", "A full bar is always 200. Red is what you lost in the last second, green what you won. Rings sit around the crosshair.", "cg_hudVitals", {
                 {"Bars", "0"},
                 {"Numbers", "1"},
                 {"Rings", "2"},
                 {"Hidden", "3"}
-            }),
-            K("Health Colour", "Still turns yellow and red when it gets low. Automatic is white, with blue above 100.", "cg_hudHealthColor", "", true),
-            K("Armour Colour", "Lightning servers have no armour, so health takes the whole width there.", "cg_hudArmorColor", "", true),
+            }, "cg_hudStyle"),
+            K("Health Colour", "Still turns yellow and red when it gets low. Automatic is white, with blue above 100.", "cg_hudHealthColor", "cg_hudStyle", true),
+            K("Armour Colour", "Lightning servers have no armour, so health takes the whole width there.", "cg_hudArmorColor", "cg_hudStyle", true),
             N("HUD Scale", "", "cg_hudScale", 0.6f, 1.6f, 0.05f, "%.2f"),
-            N("Panel Opacity", "How dark the panels are.", "cg_hudOpacity", 0, 1, 0.05f, "%.2f"),
-            K("Text Colour", "", "cg_hudColor", "", true),
-            K("Accent Colour", "Your damage, accuracy and score.", "cg_hudAccent", "", true),
-            N("Vertical Offset", "", "cg_hudRise", 0, 300, 10, "%.0f"),
+            N("Panel Opacity", "How dark the panels are.", "cg_hudOpacity", 0, 1, 0.05f, "%.2f", "cg_hudStyle"),
+            K("Text Colour", "", "cg_hudColor", "cg_hudStyle", true),
+            K("Accent Colour", "Your damage, accuracy and score.", "cg_hudAccent", "cg_hudStyle", true),
+            N("Vertical Offset", "", "cg_hudRise", 0, 300, 10, "%.0f", "cg_hudStyle"),
             H("Lightning Gun"),
-            T("Accuracy Panel", "Accuracy, damage and the last 40 shots of the current fight.", "cg_lgPanel", "!ui_hud=2"),
-            T("Fight Summary", "", "cg_lgRecap"),
-            T("Hit Streak Counter", "Hits in a row, next to the crosshair.", "cg_streakCounter"),
+            T("Accuracy Panel", "Accuracy, damage and the last 40 shots of the current fight.", "cg_lgPanel", "!ui_hud=2&cg_hudStyle"),
+            T("Fight Summary", "", "cg_lgRecap", "cg_hudStyle"),
+            T("Hit Streak Counter", "Hits in a row, next to the crosshair.", "cg_streakCounter", "cg_hudStyle"),
             H("Damage"),
             T("Damage Numbers", "", "cg_damagePlum"),
             C("Damage Number Mode", "One total adds up a whole beam.", "cg_damagePlumMode", {{"Per Hit", "0"}, {"Cumulative", "1"}},
@@ -260,29 +238,30 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             N("Damage Number Size", "", "cg_damagePlumSize", 0.5f, 2.5f, 0.1f, "%.1f", "cg_damagePlum"),
             K("Damage Number Colour", "Automatic colours them by damage.", "cg_damagePlumColor", "cg_damagePlum", true),
             T("Damage Direction Indicator", "A short arc around the crosshair points to the attacker.",
-                "cg_damageDirection"),
+                "cg_damageDirection", "cg_hudStyle"),
             H("Elements"),
             T("Scoreboard Bar", "", "cg_hudTop"),
-            T("Kill Feed", "", "cg_hudKillFeed"),
-            T("Item Pickup Notifications", "Not shown on lightning servers.", "cg_drawItemPickups"),
-            T("Medal Display", "", "cg_drawRewards"),
-            T("Warmup Messages", "What the match is waiting for, and the key to get ready.", "cg_drawPregameMessages"),
-            T("Frag Messages", "", "cg_drawFragMessages"),
+            T("Kill Feed", "", "cg_hudKillFeed", "cg_hudStyle"),
+            T("Item Pickup Notifications", "Not shown on lightning servers.", "cg_drawItemPickups", "cg_hudStyle"),
+            T("Medal Display", "", "cg_drawRewards", "cg_hudStyle"),
+            T("Warmup Messages", "What the match is waiting for, and the key to get ready.", "cg_drawPregameMessages", "cg_hudStyle"),
+            T("Frag Messages", "", "cg_drawFragMessages", "cg_hudStyle"),
             T("Chat Messages", "Typing still works when it is off.", "cg_hudChat"),
-            C("Weapon Bar", "", "cg_weaponBar", {{"Off", "0"}, {"Bottom", "1"}, {"Left", "2"}, {"Right", "3"}}, "!ui_hud=1"),
-            C("Speedometer", "", "cg_speedometer", {{"Off", "0"}, {"Number", "1"}, {"Graph", "2"}}),
+            C("Weapon Bar", "", "cg_weaponBar", {{"Off", "0"}, {"Bottom", "1"}, {"Left", "2"}, {"Right", "3"}}, "!ui_hud=1&cg_hudStyle"),
+            C("Speedometer", "", "cg_speedometer", {{"Off", "0"}, {"Number", "1"}, {"Graph", "2"}}, "cg_hudStyle"),
             C("Network Graph", "", "cg_lagometer", {{"Off", "0"}, {"Text", "1"}, {"Graph", "2"}}),
             T("FPS Counter", "", "cg_drawFPS"),
-            T("Local Time", "", "cg_drawClock"),
+            T("Local Time", "", "cg_drawClock", "cg_hudStyle"),
             C("Key Overlay", "Useful for looking at your strafes again.", "cg_drawInputCmds",
-                {{"Off", "0"}, {"On", "1"}, {"Spectating", "2"}}),
+                {{"Off", "0"}, {"On", "1"}, {"Spectating", "2"}}, "cg_hudStyle"),
             C("Match Timer", "Time left needs a match with a time limit.", "cg_levelTimerDirection", {{"Countdown", "1"}, {"Elapsed", "0"}}),
-            N("Key Overlay Size", "", "cg_drawInputCmdsSize", 10, 60, 1, "%.0f", "cg_drawInputCmds"),
-            N("Key Overlay X", "", "cg_drawInputCmdsX", 0, 640, 5, "%.0f", "cg_drawInputCmds"),
-            N("Key Overlay Y", "", "cg_drawInputCmdsY", 20, 480, 5, "%.0f", "cg_drawInputCmds")
+            N("Key Overlay Size", "", "cg_drawInputCmdsSize", 10, 60, 1, "%.0f", "cg_drawInputCmds&cg_hudStyle"),
+            N("Key Overlay X", "", "cg_drawInputCmdsX", 0, 640, 5, "%.0f", "cg_drawInputCmds&cg_hudStyle"),
+            N("Key Overlay Y", "", "cg_drawInputCmdsY", 20, 480, 5, "%.0f", "cg_drawInputCmds&cg_hudStyle")
         },
         {
             H("Output"),
+            S{S::Style, "Audio Preset", "Sets every volume at once. Your hit and kill sounds stay as you picked them.", "ui_sound"},
             N("Master Volume", "", "s_volume", 0, 1, 0.02f, "%.2f"),
             C("Audio Output",
                 "Headphones adds the tiny delays and dullness your ears use to tell left from right, front " "from back and above from below.", "s_headphones", {{"Speakers", "0"}, {"Headphones", "1"}}),
@@ -347,7 +326,9 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             T("Weapon Prediction",
             "Your rail beams, rockets, plasma and grenades appear when you fire, not one ping later.",
             "cg_predictWeapons"), C("Command Rate", "How often your movement is sent, whatever your frame rate.",
-            "cl_cmdrate", {{"125", "125"}, {"250", "250"}}), H("Connection Quality"),
+            "cl_cmdrate", {{"125", "125"}, {"250", "250"}}), H("Updates"),
+            T("Check for Updates", "Asks GitHub once at the start. A button appears in the menu when there is a new version.", "cl_checkUpdates"),
+            H("Connection Quality"),
             N("Packet Duplication", "Repeats recent commands. Raise it if packets get lost.", "cl_packetdup", 0, 5, 1,
             "%.0f"), N("Extra Interpolation", "Delays enemies to hide an unsteady connection. Keep it at 0 if you can.",
             "cl_extraDelay", 0, 60, 1, "%.0f ms") },
@@ -362,13 +343,8 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
     g = { N("Sensitivity", "In percent of your normal one. It changes the moment you pick the weapon.", k + "sens", 25,
         200, 1, "%.0f%%"), N("Field of View", "", k + "fov", 59, 130, 1, "59=Same|%.0f"),
         N("Zoom FOV", "", k + "zoom", 9, 90, 1, "9=Same|%.0f"),
-        C("Crosshair", "Design one under Crosshair, then Use it to give it to this weapon.", k + "crosshair", {
-        {"Same", ""},
-        {"Dot", crosshairCode(kCrosshairs[0].second)},
-        {"Cross", crosshairCode(kCrosshairs[2].second)},
-        {"T", crosshairCode(kCrosshairs[6].second)},
-        {"Ring", crosshairCode(kCrosshairs[7].second)}
-    }) };
+        C("Crosshair Style", "A shape of its own for this weapon, in your normal size and colour.", k + "crosshair",
+            {{"Same", ""}, {"Dot", "30"}, {"Square", "31"}, {"Cross", "32"}, {"T", "33"}, {"Circle", "35"}}) };
     auto add = [&](std::initializer_list<S> l) { g.insert(g.end(), l); };
     if (weapon_ == WP_LIGHTNING)
         add({
@@ -412,6 +388,79 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
     return g;
 }
 
+const std::vector<Menu::Setting>& Menu::easySettings(int t) {
+    static std::map<int, std::vector<Setting>> all;
+    if (all.empty()) {
+        static const std::pair<int, std::vector<const char*>> pages[] = {
+            {World, {"ui_look", "r_brightness", "r_shadowLift", "r_worldSaturation"}},
+            {Enemies, {"cg_forceEnemyModel", "cg_enemyUpperColor", "cg_enemyOutline", "cg_enemyOutlineColor", "cg_deadBodies"}},
+            {Weapons, {"cg_drawGun", "cg_beam", "cg_beamColor", "cg_beamOpacity", "cg_beamHit", "cg_lightningImpact"}},
+            {Crosshairs, {"cg_drawCrosshair", "cg_crosshairSize", "cg_crosshairRGB", "cg_crosshairHitStyle", "cg_crosshairHitRGB"}},
+            {Hud, {"cg_hudStyle", "cg_drawFPS", "cg_lagometer", "cg_damagePlum", "cg_hudChat"}},
+            {Sound, {"ui_sound", "s_volume", "cg_hitVolume", "s_headphones"}},
+            {Mouse, {"sensitivity", "cg_fov", "cg_zoomfov", "cg_zoomToggle", "cl_mouseAccel"}},
+            {Video, {"r_fullscreen", "com_maxfps", "r_msaa", "r_vsync"}}
+        };
+        const int was = weapon_;
+        weapon_ = WP_LIGHTNING;
+        for (auto& [tab_, vars] : pages)
+            for (auto* v : vars)
+                for (int k = 0; k < TabCount; k++) {
+                    auto& l = tabSettings(k);
+                    const auto i = std::find_if(l.begin(), l.end(), [&](auto& s) { return s.var == v && s.type != Setting::Header; });
+                    if (i == l.end()) continue;
+                    Setting s = *i;
+                    if (s.var == "cg_enemyUpperColor") {
+                        s.label = "Enemy Colour";
+                        s.help = "Head, body and legs in one bright colour.";
+                        s.also = {"cg_enemyHeadColor", "cg_enemyLowerColor"};
+                    }
+                    if (s.var == "cg_forceEnemyModel") s.label = "Enemy Model";
+                    if (s.var == "cg_beam") s.label = "Lightning Beam";
+                    if (s.var == "cg_drawGun") s.label = "Show Your Weapon";
+                    if (s.var == "cg_lagometer") { s.type = Setting::Toggle; s.label = "Connection Graph"; }
+                    all[tab_].push_back(std::move(s));
+                    break;
+                }
+        weapon_ = was;
+    }
+    return all[t];
+}
+
+static const std::vector<MapStyle>& styles(const std::string& v) { return v == "ui_sound" ? kSoundStyles : kMapStyles; }
+
+std::string Menu::styleNow(const Setting& s) const {
+    for (auto& m : styles(s.var)) {
+        if (s.var != "ui_sound") { if (var(s.var) == m.name) return m.name; continue; }
+        bool same = true;   // by what is set, not by what it was called
+        for (size_t i = 0; same && m.commands[i];) {
+            const std::string all = m.commands;
+            const size_t e = std::min(all.find(';', i), all.size());
+            const auto a = Console::split(all.substr(i, e - i));
+            if (a.size() > 1 && sh.con->find(a[0]) && std::fabs(sh.con->find(a[0])->f - float(atof(a[1].c_str()))) > 0.001f) same = false;
+            i = e + (e < all.size());
+        }
+        if (same) return m.name;
+    }
+    return "";
+}
+
+void Menu::pickStyle(const Setting& s, int k) {
+    auto& l = styles(s.var);
+    k = std::clamp(k, 0, int(l.size()) - 1);
+    if (s.var == "ui_sound") {
+        sh.con->exec(l[size_t(k)].commands);
+        if (k && var("cg_hitBeep") == "0") sh.con->set("cg_hitBeep", "1");   // all of these are about hearing your hits
+    } else
+        useStyle(*sh.con, l[size_t(k)].commands);
+    set(s.var, l[size_t(k)].name);
+}
+
+bool Menu::sectionOpen(int t, const std::string& n, bool first) const {   // the first one of a page is open until you close it
+    const std::string k = std::to_string(t) + n;
+    return first ? !folded_.count(k) : opened_.count(k) > 0;
+}
+
 // A name alone means "set and not zero".
 bool Menu::shown(const Setting& s) const {
     size_t i = 0;
@@ -422,10 +471,11 @@ bool Menu::shown(const Setting& s) const {
         i = e + 1;
         const bool no = p[0] == '!';
         if (no) p = p.substr(1);
-        const size_t eq = p.find('=');
+        const size_t eq = p.find_first_of("=>");
         Cvar* c = sh.con->find(p.substr(0, eq));
         const bool yes = c && (eq == p.npos ? !c->value.empty() && c->value != "0"
-            && (c->f != 0 || !isdigit(u8(c->value[0]))) : c->value == p.substr(eq + 1));
+            && (c->f != 0 || !isdigit(u8(c->value[0]))) : p[eq] == '>' ? c->f > float(atof(p.c_str() + eq + 1))
+            : c->value == p.substr(eq + 1));
         if (yes == no) return false;
     }
     return true;
@@ -469,13 +519,15 @@ void Menu::forceModel(const std::string& v, const std::string& m) {   // a skin 
     set(v, m.empty() || old.find('/') == old.npos ? m : m + old.substr(old.find('/')));
 }
 
-static constexpr int kModelCols = 10;
+static constexpr int kModelCols = 10, kShapeCols = 10;
 
 float Menu::rowHeight(const Setting& s) const {
-    if (s.type == Setting::Header) return 52;
-    if (colorVar_ != s.var) return 40;
-    if (s.type == Setting::Colour) return 232;
-    return s.type == Setting::Model ? 52 + std::ceil(float(models_.size() + 1) / kModelCols) * 92 : 40;
+    if (s.type == Setting::Header) return 58;
+    if (s.type == Setting::Shape) return kRow + 4 * 58 + 12;
+    if (s.type == Setting::Style) return kRow - 6 + float(styles(s.var).size()) * kStyleRow + 14;
+    if (colorVar_ != s.var) return kRow;
+    if (s.type == Setting::Colour) return kRow + 244;
+    return s.type == Setting::Model ? kRow + 12 + std::ceil(float(models_.size() + 1) / kModelCols) * 92 : kRow;
 }
 
 void Menu::adjust(const Setting& s, int dir) {   // from the keyboard
@@ -487,7 +539,11 @@ void Menu::adjust(const Setting& s, int dir) {   // from the keyboard
         set(s.var, n <= off ? "0" : trimmed(n));
     } else if (s.type == Setting::Toggle)
         set(s.var, dir > 0 ? "1" : "0");
-    else if (s.type == Setting::Choice) {
+    else if (s.type == Setting::Shape) {   // in the order they are shown
+        const auto& l = crosshairOrder();
+        const int k = int(std::find(l.begin(), l.end(), c->i) - l.begin());
+        set(s.var, std::to_string(l[size_t(std::clamp(k + dir, 0, int(l.size()) - 1))]));
+    } else if (s.type == Setting::Choice) {
         int k = 0;
         for (size_t i = 0; i < s.opt.size(); i++) if (iequals(c->value, s.opt[i].second)) k = int(i);
         set(s.var, s.opt[size_t(std::clamp(k + dir, 0, int(s.opt.size()) - 1))].second);
@@ -498,50 +554,46 @@ void Menu::adjust(const Setting& s, int dir) {   // from the keyboard
         if (n != now) forceModel(s.var, n ? m[size_t(n - 1)] : "");
     } else if (s.type == Setting::Style) {
         int k = -1;
-        for (size_t i = 0; i < kMapStyles.size(); i++) if (c->value == kMapStyles[i].name) k = int(i);
-        k = std::clamp(k + dir, 0, int(kMapStyles.size()) - 1);
-        useStyle(*sh.con, kMapStyles[size_t(k)].commands);
-        set(s.var, kMapStyles[size_t(k)].name);
+        const std::string now = styleNow(s);
+        for (size_t i = 0; i < styles(s.var).size(); i++) if (now == styles(s.var)[i].name) k = int(i);
+        pickStyle(s, k + dir);
     }
 }
 
+// A name on the left, its control at the right edge. Nothing has a frame until you point at it.
 float Menu::settingRow(Rect q, const Setting& s) {
-    if (s.type == Setting::Header) { ui.text(Font::Title, 21, q.x + 12, q.y + 20, s.label, hi); return 52; }
     const bool open = (s.type == Setting::Colour || s.type == Setting::Model) && colorVar_ == s.var;
-    const float h = rowHeight(s), cx = q.x + 268, cw = q.w - 268 - 78, y = q.y + 4;
+    const float h = rowHeight(s), right = q.x + q.w - 16, cw = 316, y = q.y + 9;
     const Rect b{q.x, q.y, q.w, h};
     if (ui.moved && ui.hot(b)) focus_ = &s;
     const bool on = focus_ == &s;
-    if (on) ui.box(b, {25, 26, 28, 255});
-    auto from = foundIn_.find(&s);
-    ui.textFit(Font::Strong, 18, q.x + 12, q.y + (from == foundIn_.end() ? 10 : 2), 250, s.label, on ? hi : dim);
-    if (changed(s)) ui.box({q.x, q.y + 6, 3, 28}, accent);
-    if (from != foundIn_.end()) ui.textFit(Font::Body, 14, q.x + 12, q.y + 22, 250, from->second, mute);
+    if (on) ui.box({q.x, q.y + 1, q.w, h - 2}, {21, 23, 26, 255}, theme::round);
     Cvar* c = sh.con->find(s.var);
     if (!c) return h;
+    auto from = foundIn_.find(&s);
+    const bool two = from != foundIn_.end(), off = changed(s);
+    ui.textFit(Font::Strong, 19, q.x + 16, q.y + (two ? 5 : 14), q.w - cw - 40, s.label, on ? hi : dim);
+    if (two) ui.textFit(Font::Body, 15, q.x + 16, q.y + 27, q.w - cw - 40, from->second, mute);
+    if (advanced() && off) ui.box({q.x + 4, q.y + 21, 5, 5}, accent, 2.5f);
     const int i = (ui.id(s.var) & 0x3fffff) * 64 + (1 << 28);
-    if (s.type == Setting::Toggle) {
+    if (s.type == Setting::Shape)
+        crosshairGrid({q.x + 16, q.y + kRow - 2, q.w - 32, 4 * 58});
+    else if (s.type == Setting::Toggle) {
         const bool v = !c->value.empty() && c->value != "0";
-        if (ui.choice(cx, y, {"Off", "On"}, v) >= 0) set(s.var, v ? "0" : "1");
+        if (ui.toggle(right, q.y + 12, v)) put(s, v ? "0" : "1");
     } else if (s.type == Setting::Slider) {
-        const float off = offAt(s.fmt);
-        float v = c->f == 0 && off > 0 ? off : c->f;
+        const float same = offAt(s.fmt);
+        float v = c->f == 0 && same > 0 ? same : c->f;
         std::string word, fmt = s.fmt;
-        if (off > 0) {
+        if (same > 0) {
             const size_t e = fmt.find('='), p = fmt.find('|');
             word = fmt.substr(e + 1, p - e - 1);
-            fmt = v <= off ? word : fmt.substr(p + 1);
+            fmt = v <= same ? word : fmt.substr(p + 1);
         }
-        if (ui.slider({cx, y, cw, 32}, v, s.lo, s.hi, s.step, i + 4, fmt.c_str()))
-            set(s.var, v <= off ? "0" : trimmed(v));
-    } else if (s.type == Setting::Choice || s.type == Setting::Style) {
+        if (ui.slider({right - cw, y, cw, 32}, v, s.lo, s.hi, s.step, i + 4, fmt.c_str())) put(s, v <= same ? "0" : trimmed(v));
+    } else if (s.type == Setting::Choice) {
         std::vector<std::string> n;
         int sel = -1;
-        if (s.type == Setting::Style)
-            for (size_t k = 0; k < kMapStyles.size(); k++) {
-                n.push_back(kMapStyles[k].name);
-                if (c->value == kMapStyles[k].name) sel = int(k);
-            }
         for (size_t k = 0; k < s.opt.size(); k++) {
             n.push_back(s.opt[k].first);
             if (iequals(c->value, s.opt[k].second)) sel = int(k);
@@ -551,12 +603,22 @@ float Menu::settingRow(Rect q, const Setting& s) {
                 if (!s.opt[k].second.empty() && !c->value.empty() && (isdigit(u8(c->value[0])) || c->value[0] == '-')
                     && atof(s.opt[k].second.c_str()) == double(c->f))
                     sel = int(k);
-        if (const int r = ui.choice(cx, y, n, sel, cw + 70); r >= 0) {
-            if (s.type == Setting::Style) {
-                useStyle(*sh.con, kMapStyles[size_t(r)].commands);
-                set(s.var, kMapStyles[size_t(r)].name);
-            } else
-                set(s.var, s.opt[size_t(r)].second);
+        const float w = ui.choiceWidth(n);
+        if (w <= cw + 40) {   // few and short: side by side
+            if (const int r = ui.choice(right - w + 4, y, n, sel, w); r >= 0) put(s, s.opt[size_t(r)].second);
+        } else if (const int d = ui.stepper(right, y, 264, sel < 0 ? c->value : n[size_t(sel)]))
+            put(s, s.opt[size_t(std::clamp(sel + d, 0, int(s.opt.size()) - 1))].second);
+    } else if (s.type == Setting::Style) {
+        const std::string now = styleNow(s);
+        if (now.empty()) ui.text(Font::Body, 17, right, q.y + 15, "Your own", mute, 2);
+        for (size_t k = 0; k < styles(s.var).size(); k++) {
+            auto& m = styles(s.var)[k];
+            const Rect t{q.x + 10, q.y + kRow - 6 + float(k) * kStyleRow, q.w - 20, kStyleRow - 4};
+            const bool sel = now == m.name;
+            ui.box(t, sel ? pick : ui.hot(t) ? hover : panel, theme::round);
+            ui.text(Font::Strong, 19, t.x + 14, t.y + 6, m.name, sel ? hi : dim);
+            ui.textFit(Font::Body, 16, t.x + 14, t.y + 29, t.w - 28, m.about, mute);
+            if (ui.clicked(t)) pickStyle(s, int(k));
         }
     } else if (s.type == Setting::Model) {
         auto& all = playerModels();
@@ -564,25 +626,25 @@ float Menu::settingRow(Rect q, const Setting& s) {
         auto icon = [&](const std::string& m) {
             return ui.r.registerMaterial("models/players/" + m + "/icon_default", Surface::Ui);
         };
-        const Rect cur{cx, y, 200, 32};
-        ui.box(cur, open || ui.hot(cur) ? hover : panel);
-        if (!now.empty() && ui.r.imageReady(icon(now)))
-            ui.image({cx + 2, y + 2, 28, 28}, icon(now), {255, 255, 255, 255});
-        ui.textFit(Font::Strong, 18, cx + (now.empty() ? 12 : 40), y + 6, 130, modelName(now), hi);
-        ui.text(Font::Body, 14, cx + 188, y + 9, open ? "\u25B2" : "\u25BC", mute, 2);
+        const float nw = ui.width(Font::Strong, 19, modelName(now));
+        const Rect cur{right - nw - 78, y - 2, nw + 84, 36};
+        if (open || ui.hot(cur)) ui.box(cur, hover, theme::round);
+        if (!now.empty() && ui.r.imageReady(icon(now))) ui.image({cur.x + 6, y + 1, 30, 30}, icon(now), {255, 255, 255, 255});
+        ui.text(Font::Strong, 19, right - 32, y + 5, modelName(now), hi, 2);
+        ui.icon(open ? "\uE70E" : "\uE70D", 13, right - 10, y + 16, dim);
         if (ui.clicked(cur)) colorVar_ = open ? "" : s.var;
         const float w = (q.w - 24) / kModelCols;
         for (size_t k = 0; open && k <= all.size(); k++) {
             const std::string m = k ? all[k - 1] : "";
-            const Rect t{q.x + 12 + float(k % kModelCols) * w, q.y + 46 + float(k / kModelCols) * 92, w - 4, 88};
+            const Rect t{q.x + 12 + float(k % kModelCols) * w, q.y + kRow + 4 + float(k / kModelCols) * 92, w - 4, 88};
             const bool sel = m == now;
-            ui.box(t, sel ? hi : ui.hot(t) ? hover : panel);
-            const Rect pic{t.x + (t.w - 58) / 2, t.y + 5, 58, 58};
+            ui.box(t, sel ? pick : ui.hot(t) ? hover : panel, theme::round);
+            const Rect pic{t.x + (t.w - 54) / 2, t.y + 6, 54, 54};
             if (!k)
-                ui.text(Font::Title, 30, t.x + t.w / 2, t.y + 18, "?", sel ? ink : mute, 1);
+                ui.text(Font::Title, 28, t.x + t.w / 2, t.y + 18, "?", sel ? hi : mute, 1);
             else if (ui.r.imageReady(icon(m)))
                 ui.image(pic, icon(m), {255, 255, 255, 255});
-            ui.textFit(Font::Strong, 14, t.x + t.w / 2, t.y + 69, t.w - 4, modelName(m), sel ? ink : dim, 1);
+            ui.textFit(Font::Strong, 14, t.x + t.w / 2, t.y + 67, t.w - 4, k ? modelName(m) : "Theirs", sel ? hi : dim, 1);
             if (ui.clicked(t)) forceModel(s.var, m);
         }
     } else {
@@ -590,45 +652,46 @@ float Menu::settingRow(Rect q, const Setting& s) {
         u32 v = parseColor(c->value, 0xffffffff);
         if (none) {   // left empty it follows an older setting or another colour; show which one that is
             const Color k = s.var == "cg_crosshairRGB" ? crosshairFromSettings(*sh.con).color
-                : s.var == "cg_crosshairHitRGB" ? reactionFromSettings(*sh.con).hit
-                : s.var == "cg_chDotRGB" ? crosshairFromSettings(*sh.con).color : s.var == "cg_hudColor" ? hi
+                : s.var == "cg_crosshairHitRGB" ? crosshairFromSettings(*sh.con).hit : s.var == "cg_hudColor" ? hi
                 : s.var == "cg_hudAccent" ? accent : s.var == "cg_hudHealthColor" ? hi : s.var == "cg_hudArmorColor" ? good : Color{0, 0, 0, 0};
             v = k.a ? u32(k.r) << 24 | u32(k.g) << 16 | u32(k.b) << 8 | 255 : 0;
         }
         const bool seen = v != 0 || !none;
-        const Rect sw{cx, y, 78, 32}, hx{cx + 94, y, 112, 32};
-        ui.box(sw, !seen ? panel : Color{u8(v >> 24), u8(v >> 16), u8(v >> 8), 255}, 0, ui.hot(sw) || open ? hi : hair);
-        if (!seen) ui.text(Font::Strong, 16, sw.x + 39, y + 7, s.var == "cg_crosshairKillRGB" ? "Off" : "Auto", dim, 1);
+        const Rect sw{right - 64, y + 2, 64, 28};
+        ui.box(sw, !seen ? panel : Color{u8(v >> 24), u8(v >> 16), u8(v >> 8), 255}, theme::round, ui.hot(sw) || open ? hi : hair, open ? 2.0f : 1.0f);
+        if (!seen) ui.text(Font::Body, 16, sw.x + 32, y + 7, "Auto", dim, 1);
         if (ui.clicked(sw)) colorVar_ = open ? "" : s.var;
-        if (hexVar_ != s.var || ui.editing != &hex_) {
-            const bool ho = ui.hot(hx);
-            ui.box(hx, ho ? hover : panel);
-            ui.text(Font::Mono, 16, hx.x + 12, y + 8, !seen ? "" : strf("%06X", v >> 8), none ? mute : hi);
-            if (ui.clicked(hx)) {
-                hexVar_ = s.var;
-                hex_ = !seen ? "" : strf("%06X", v >> 8);
-                ui.editing = &hex_;
+        if (open) {
+            u32 n = v;
+            if (ui.colorPicker({q.x + 16, q.y + kRow + 6, q.w - 32, 176}, n, i + 4)) put(s, strf("0x%08x", n));
+            const Rect hx{q.x + 16, q.y + kRow + 192, 130, 34};   // the number, for a colour from somewhere else
+            if (hexVar_ != s.var || ui.editing != &hex_) {
+                ui.box(hx, ui.hot(hx) ? hover : panel, theme::round);
+                ui.text(Font::Mono, 16, hx.x + 14, hx.y + 8, !seen ? "" : strf("%06X", v >> 8), dim);
+                if (ui.clicked(hx)) {
+                    hexVar_ = s.var;
+                    hex_ = !seen ? "" : strf("%06X", v >> 8);
+                    ui.editing = &hex_;
+                }
+            } else if (ui.field(hx, hex_, "") && hex_.size() >= 6) {
+                const std::string t = hex_[0] == '#' ? hex_.substr(1) : hex_;
+                put(s, "0x" + lower(t.substr(0, 6)) + "ff");
+                ui.editing = nullptr;
             }
-        } else if (ui.field(hx, hex_, "") && hex_.size() >= 6) {
-            const std::string t = hex_[0] == '#' ? hex_.substr(1) : hex_;
-            set(s.var, "0x" + lower(t.substr(0, 6)) + "ff");
-            ui.editing = nullptr;
-        }
-        if (s.clearable && !none) {
-            float lx = hx.x + hx.w + 16;
-            if (ui.link(lx, y + 6, s.var == "cg_crosshairKillRGB" ? "Off" : "Automatic", false, 16)) {
-                set(s.var, "");
+            float lx = right;
+            if (s.clearable && !none && ui.link(lx, hx.y + 8, "Automatic", true)) {
+                put(s, "");
                 colorVar_.clear();
             }
         }
-        if (open) {
-            u32 n = v;
-            if (ui.colorPicker({cx, q.y + 44, 360, 176}, n, i + 4)) set(s.var, strf("0x%08x", n));
-        }
     }
-    if (on && changed(s) && s.type != Setting::Choice) {
-        float rx = q.x + q.w - 12;
-        if (ui.link(rx, q.y + 11, "Reset", true, 16)) { set(s.var, c->def); colorVar_.clear(); }
+    if (on && off && s.type != Setting::Style && s.type != Setting::Shape && !(s.type == Setting::Choice)) {   // back to normal, only where you are
+        const float used = s.type == Setting::Slider ? cw : s.type == Setting::Toggle ? 46 : s.type == Setting::Colour ? 64 : 230;
+        const Rect u{right - used - 42, y + 2, 28, 28};
+        const bool ho = ui.hot(u);
+        ui.icon("\uE7A7", 14, u.x + 14, u.y + 14, ho ? hi : mute);
+        if (ho) ui.tooltip("Back to normal");
+        if (ui.clicked(u)) { put(s, c->def); colorVar_.clear(); }
     }
     return h;
 }
@@ -655,7 +718,7 @@ float Menu::rows(Rect q, const std::vector<const Setting*>& l, int scrollId, flo
             for (int n = k + step; n >= 0 && n < int(l.size()); n += step)
                 if (l[size_t(n)]->type != Setting::Header) { k = n; break; }
             focus_ = l[size_t(k)];
-            ui.reveal(scrollId, k ? at[size_t(k)] - 52 : 0, at[size_t(k)] + 44, q.h);
+            ui.reveal(scrollId, k ? at[size_t(k)] - 58 : 0, at[size_t(k)] + kRow + 4, q.h);
         }
         if (ui.key == "LEFTARROW") adjust(*focus_, -1);
         if (ui.key == "RIGHTARROW") adjust(*focus_, 1);
@@ -666,27 +729,40 @@ float Menu::rows(Rect q, const std::vector<const Setting*>& l, int scrollId, flo
     const float off = ui.scroll({q.x, q.y, q.w + 14, q.h}, total + 12, scrollId);
     ui.clip({q.x, q.y, q.w, q.h});
     for (size_t i = 0; i < l.size(); i++)
-        if (at[i] - off < q.h && at[i] - off > -rowHeight(*l[i])) settingRow({q.x, q.y + at[i] - off, q.w, 0}, *l[i]);
+        if (at[i] - off < q.h && at[i] - off > -rowHeight(*l[i])) {
+            const Rect b{q.x, q.y + at[i] - off, q.w, 0};
+            if (l[i]->type != Setting::Header) { settingRow(b, *l[i]); continue; }
+            // a section: its name folds it open and shut
+            const bool first = std::none_of(l.begin(), l.begin() + long(i), [](auto* s) { return s->type == Setting::Header; }),
+                open = sectionOpen(tab, l[i]->label, first);
+            const Rect h{b.x, b.y + 12, b.w, 42};
+            const bool ho = ui.hot(h);
+            ui.text(Font::Title, 23, h.x + 16, h.y + 8, l[i]->label, ho || open ? hi : dim);
+            ui.icon(open ? "\uE70E" : "\uE70D", 13, h.x + h.w - 26, h.y + 21, ho ? hi : mute);
+            if (!open) ui.box({h.x + 16, h.y + 45, h.w - 32, 1}, {30, 32, 36, 255});
+            if (ui.clicked(h)) {
+                auto& set = first ? folded_ : opened_;
+                const std::string k = std::to_string(tab) + l[i]->label;
+                if (!set.erase(k)) set.insert(k);
+            }
+        }
     ui.unclip();
     return off;
 }
 
-void Menu::helpText(Rect q) {
+void Menu::helpText(Rect q) {   // one sentence about where you are
     ui.box(q, bg);
-    ui.rule(q.x, q.y, q.w);
     if (!focus_) return;
-    ui.text(Font::Title, 20, q.x + 20, q.y + 14, focus_->label, hi);
-    ui.text(Font::Mono, 15, q.x + q.w - 20, q.y + 17, focus_->var, mute, 2);
     std::string h = focus_->help;
-    if (focus_->type == Setting::Style) for (auto& m : kMapStyles) if (var("ui_look") == m.name) h = m.about;
     if (focus_->var.ends_with("_sens") && focus_->var.starts_with("w_"))
         h += strf(" Now %.2f.", double(sh.con->find("sensitivity")->f * sh.con->find(focus_->var)->f / 100));
-    ui.paragraph(Font::Body, 17, q.x + 20, q.y + 44, q.w - 40, h, dim);
+    ui.paragraph(Font::Body, 18, q.x + 24, q.y + 18, q.w - (advanced() ? 300 : 72), h.empty() ? focus_->label : h, dim);
+    if (advanced()) ui.text(Font::Mono, 15, q.x + q.w - 48, q.y + 21, focus_->var, mute, 2);
 }
 
 Rect Menu::window() const {
     if (page != Settings || !find_.empty() || onlyChanged_ || (tab != Presets && (tab < Video || tab > Hud))) return {};
-    return {kPaneX - 20, 65, ui.W - kPaneX + 20, ui.H - 65 - kHelpH};
+    return {kPaneX, kBar, ui.W - kPaneX, ui.H - kBar - kHelpH};
 }
 
 ClientGame::Preview Menu::preview() const {
@@ -695,53 +771,56 @@ ClientGame::Preview Menu::preview() const {
 }
 
 void Menu::settingsPage(Rect q) {
-    // sections, with a search over all of them on top
-    ui.field({q.x, q.y, 190, 36}, find_, "Search settings");
-    float y = q.y + 50;
-    int to = -1, jump = -1;
-    {
-        const Rect b{q.x, y, 190, 30};
-        if (onlyChanged_ || ui.hot(b)) ui.box(b, onlyChanged_ ? hi : panel);
-        ui.box({q.x + 12, y + 8, 3, 14}, accent);
-        ui.text(Font::Strong, 17, q.x + 24, y + 5, "Modified Settings", onlyChanged_ ? ink : ui.hot(b) ? hi : dim);
-        if (ui.clicked(b)) { onlyChanged_ = !onlyChanged_; find_.clear(); ui.editing = nullptr; focus_ = nullptr; }
-        y += 38;
+    const bool all = advanced();
+    std::vector<std::pair<int, const char*>> tabs = kEasyTabs;
+    if (all) {
+        tabs.clear();
+        for (int i = 0; i < TabCount; i++) tabs.push_back({i, kTabs[i]});
+    } else if (std::none_of(tabs.begin(), tabs.end(), [&](auto& t) { return t.first == tab; }) && tab != Player && tab != Configs)
+        tab = Presets;
+    const float cw = 216;
+    float y = q.y;
+    if (const int m = ui.segments({q.x, y, cw, 40}, {"Easy", "Advanced"}, all); m >= 0) {
+        sh.con->set("ui_advanced", std::to_string(m));
+        onlyChanged_ = false;
+        find_.clear();
+        focus_ = nullptr;
+        colorVar_.clear();
+        return;
+    }
+    y += 58;
+    int to = -1;
+    if (all) {
+        ui.field({q.x, y, cw, 38}, find_, "Search");
+        y += 52;
+    } else {
+        find_.clear();
+        onlyChanged_ = false;
     }
     if (!find_.empty()) onlyChanged_ = false;
-    for (int i = 0; i < TabCount; i++) {
-        const Rect b{q.x, y, 190, 36};
+    const float rh = all ? 38.0f : 44.0f;
+    for (auto& [i, name] : tabs) {
+        const Rect b{q.x, y, cw, rh - 2};
         const bool on = tab == i && find_.empty() && !onlyChanged_;
-        if (on || ui.hot(b)) ui.box(b, on ? hi : panel);
-        ui.text(Font::Strong, 19, q.x + 12, y + 7, kTabs[i], on ? ink : ui.hot(b) ? hi : dim);
+        ui.row(b, on, ui.hot(b));
+        ui.text(Font::Strong, all ? 19.0f : 21.0f, q.x + 14, y + rh / 2 - (all ? 12 : 14), name, on || ui.hot(b) ? hi : dim);
         if (ui.clicked(b)) to = i;
-        y += 36;
-        if (!on) continue;
-        int k = 0;
-        for (auto& s : tabSettings(i)) {   // the sections of this page, to jump to
-            if (s.type == Setting::Header && shown(s)) {
-                const Rect h{q.x + 14, y, 176, 25};
-                ui.textFit(Font::Body, 16, h.x + 12, y + 3, 158, s.label, ui.hot(h) ? hi : mute);
-                ui.box({h.x, y, 1, 25}, ui.hot(h) ? hi : hair);
-                if (ui.clicked(h)) jump = k;
-                y += 25;
-            }
-            k++;
-        }
-        y += 4;
+        y += rh;
     }
-    if (jump >= 0) {
-        float at = 0;
-        int k = 0;
-        for (auto& s : tabSettings(tab)) {
-            if (k++ == jump) break;
-            if (shown(s)) at += rowHeight(s);
-        }
-        ui.scrollTo(530 + tab * 10, at);
+    y += 14;
+    if (all) {
+        const Rect b{q.x, y, cw, rh - 2};
+        ui.row(b, onlyChanged_, ui.hot(b));
+        ui.text(Font::Strong, 19, q.x + 14, y + rh / 2 - 12, "Modified Settings", onlyChanged_ || ui.hot(b) ? hi : dim);
+        if (ui.clicked(b)) { onlyChanged_ = !onlyChanged_; find_.clear(); ui.editing = nullptr; focus_ = nullptr; }
     }
     if (!ui.editing && !ask_.go && capture_.empty()) {
-        if (ui.key == "PGDN") to = (tab + 1) % TabCount;
-        if (ui.key == "PGUP") to = (tab + TabCount - 1) % TabCount;
-        if (ui.key == "/") ui.editing = &find_;
+        const int n = int(tabs.size());
+        int at = 0;
+        for (int k = 0; k < n; k++) if (tabs[size_t(k)].first == tab) at = k;
+        if (ui.key == "PGDN") to = tabs[size_t((at + 1) % n)].first;
+        if (ui.key == "PGUP") to = tabs[size_t((at + n - 1) % n)].first;
+        if (ui.key == "/" && all) ui.editing = &find_;
     }
     if (to >= 0) {
         tab = to;
@@ -754,27 +833,13 @@ void Menu::settingsPage(Rect q) {
         focus_ = nullptr;
         ui.key.clear();
     }
-    if (onlyChanged_)
-        hints({{"\u2191 \u2193", "setting"}, {"Backspace", "reset"}, {"PgUp PgDn", "section"}});
-    else if (find_.empty() && tab == Presets)
-        hints({{"\u2191 \u2193 \u2190 \u2192", "try another one"}, {"Home", "your own look"}, {"PgUp PgDn", "section"}});
-    else if (find_.empty() && !onlyChanged_ && (tab == Keys || tab == Configs || tab == Player))
-        hints({{"PgUp PgDn", "section"}, {"/", "find"}});
-    else
-        hints({
-            {"\u2191 \u2193", "setting"},
-            {"\u2190 \u2192", "change"},
-            {"Backspace", "reset"},
-            {"PgUp PgDn", "section"},
-            {"/", "find"}
-        });
-    const Rect left{kRowsX, q.y, kRowsW, q.h}, pane{kPaneX, q.y, ui.W - 48 - kPaneX, ui.H - kHelpH - q.y - 16},
-        help{kPaneX - 20, ui.H - kHelpH, ui.W - kPaneX + 20, kHelpH};
+    hints({{"\u2191 \u2193", "setting"}, {"\u2190 \u2192", "change"}, {"Backspace", "reset"}, {"PgUp PgDn", "section"}, {"/", "find"}});
+    const Rect left{kRowsX, q.y, kRowsW, q.h}, pane{kPaneX + 24, q.y, ui.W - 72 - kPaneX, ui.H - kHelpH - q.y - 16},
+        help{kPaneX, ui.H - kHelpH, ui.W - kPaneX, kHelpH};
     if (find_.empty() && !onlyChanged_) {
         if (tab == Keys) { keysTab({kRowsX, q.y, ui.W - 48 - kRowsX, q.h}); return; }
         if (tab == Configs) { configsTab(left, {kPaneX, q.y, ui.W - 48 - kPaneX, q.h}); return; }
         if (tab == Presets) {
-            ui.box({kPaneX - 20, 65, 1, ui.H - 65}, hair);
             presetsTab(left, help);
             return;
         }
@@ -783,11 +848,18 @@ void Menu::settingsPage(Rect q) {
     std::vector<const Setting*> l;
     foundIn_.clear();
     if (find_.empty() && !onlyChanged_) {
-        for (auto& s : tabSettings(tab)) if (shown(s)) l.push_back(&s);
-        if (window().w > 0) ui.box({kPaneX - 20, 65, 1, ui.H - 65}, hair);
+        bool open = true;
+        for (auto& s : all ? tabSettings(tab) : easySettings(tab)) {
+            if (s.type == Setting::Header) {
+                if (!l.empty() && l.back()->type == Setting::Header && open) l.pop_back();   // nothing of it is shown right now
+                open = sectionOpen(tab, s.label, std::none_of(l.begin(), l.end(), [](auto* x) { return x->type == Setting::Header; }));
+                l.push_back(&s);
+            } else if (open && shown(s))
+                l.push_back(&s);
+        }
+        if (l.size() > 1 && l.back()->type == Setting::Header && open) l.pop_back();
         float top = 0;
-        if (tab == Weapons) top = weaponTop(left, q.y);
-        if (tab == Crosshairs) top = crosshairTop(left, q.y);
+        if (tab == Weapons && all) top = weaponTop(left, q.y);
         rows({left.x, left.y + top, left.w, left.h - top}, l, 530 + tab * 10);
         if (tab == Mouse) mousePane(pane);
         if (tab == Sound) soundPane(pane);
@@ -836,15 +908,14 @@ float Menu::weaponTop(Rect q, float y) {
     for (int k : kTuned) {
         const Rect b{x, y, w, 62};
         const bool on = weapon_ == k;
-        ui.box(b, on || ui.hot(b) ? hover : panel);
-        if (on) ui.box({x, y + 37, w, 25}, hi);
+        if (on || ui.hot(b)) ui.box({b.x + 1, b.y, b.w - 2, b.h}, on ? pick : panel, theme::round);
         ui.image({x + w / 2 - 14, y + 4, 28, 28}, sh.game->weaponIcon(k), {255, 255, 255, 255});
         bool own = false;   // a mark on the ones that differ from the normal settings
         for (auto n : {"sens", "fov", "zoom", "crosshair"}) {
             const Cvar* c = sh.con->find(std::string("w_") + kWeaponKeys[k] + "_" + n);
             own |= c && c->value != c->def;
         }
-        ui.text(Font::Strong, 15, x + w / 2, y + 39, Console::upper(kWeaponKeys[k]), on ? ink : own ? accent : dim, 1);
+        ui.text(Font::Strong, 15, x + w / 2, y + 39, Console::upper(kWeaponKeys[k]), on ? hi : own ? accent : dim, 1);
         if (ui.clicked(b)) {
             weapon_ = k;
             focus_ = nullptr;
@@ -857,76 +928,59 @@ float Menu::weaponTop(Rect q, float y) {
 }
 
 // ---- crosshair ---------------------------------------------------------------------------------------------------
-float Menu::crosshairTop(Rect q, float y) {   // shapes to start from; your colours stay
-    const float w = q.w / float(kCrosshairs.size());
+const std::vector<int>& Menu::crosshairOrder() {   // off, the drawn ones, the pictures
+    static const std::vector<int> l = [] {
+        std::vector<int> v{CROSS_NONE};
+        for (int i = CROSS_DOT; i < CROSS_END; i++) v.push_back(i);
+        for (int i = 1; i <= CROSS_PICTURES; i++) v.push_back(i);
+        return v;
+    }();
+    return l;
+}
+
+void Menu::crosshairGrid(Rect q) {
     const Crosshair mine = crosshairFromSettings(*sh.con);
-    const std::string now = crosshairCode(mine);
-    for (size_t i = 0; i < kCrosshairs.size(); i++) {
-        const Rect b{q.x + float(i) * w, y, w, 56};
-        Crosshair c = kCrosshairs[i].second;
-        c.color = mine.color;
-        c.opacity = mine.opacity;
-        c.dotColor = mine.dotColor;
-        c.dark = mine.dark;
-        const bool on = now == crosshairCode(c);
-        ui.box(b, ui.hot(b) ? hover : panel, 0, on ? hi : clear, 2);
-        Crosshair show = c;   // a black one would be lost on this background
-        if (int(c.color.r) + c.color.g + c.color.b < 200) show.color = hi;
-        drawCrosshairAt(ui.r, show, {}, {}, (b.x + w / 2) * ui.s, (b.y + 28) * ui.s, 0.9f);
-        if (ui.hot(b)) ui.tooltip(kCrosshairs[i].first);
-        if (ui.clicked(b)) { crosshairToSettings(*sh.con, c); sh.apply(); }
+    const float w = q.w / kShapeCols, h = q.h / 4;
+    const auto& l = crosshairOrder();
+    for (size_t i = 0; i < l.size(); i++) {
+        const Rect b{q.x + float(i % kShapeCols) * w, q.y + float(i / kShapeCols) * h, w - 3, h - 3};
+        const bool on = l[i] == mine.shape;
+        ui.box(b, on || ui.hot(b) ? hover : panel, 0, on ? hi : clear, 2);
+        Crosshair c = mine;
+        c.shape = l[i];
+        if (int(c.color.r) + c.color.g + c.color.b < 200) c.color = hi;   // a black one would be lost on this background
+        c.size = l[i] < CROSS_DOT ? 17 : 34;   // all alike, so only the shapes differ
+        c.marker = 0;
+        c.thick = std::min(c.thick, 4.0f);
+        c.gap = std::min(c.gap, 7.0f);
+        if (l[i])
+            drawCrosshairAt(ui.r, c, {}, (b.x + b.w / 2) * ui.s + ui.ox, (b.y + b.h / 2) * ui.s + ui.oy);
+        else
+            ui.text(Font::Strong, 16, b.x + b.w / 2, b.y + b.h / 2 - 11, "Off", dim, 1);
+        if (ui.hot(b)) ui.tooltip(l[i] && l[i] < CROSS_DOT ? strf("Quake Live %d", l[i]) : crosshairName(l[i]));
+        if (ui.clicked(b)) set("cg_drawCrosshair", std::to_string(l[i]));
     }
-    return 68;
 }
 
 void Menu::crosshairPane(Rect o) {
-    const Crosshair now = crosshairFromSettings(*sh.con);
     // At rest as long as you change its shape. On a setting about hits it shows a short fight over and over: on target,
     // slipping off, a kill.
-    bool hits = false;
-    if (focus_)
-        for (auto n : {"Hit", "hitMarker", "Kill", "Pulse"}) hits |= focus_->var.find(n) != std::string::npos;
+    const bool hits = focus_ && lower(focus_->var).find("hit") != std::string::npos;
     const double t = nsToMs(nowNs()), ph = std::fmod(t, 4300.0), t0 = t - ph;
     CrosshairState s;
     s.t = t;
     s.live = hits;
     if (ph < 1900) {
         int k = int(ph / 50);
-        s.streak = 1 + k % 23;
         while (k % 6 == 4) k--;
         s.hitAt = t0 + k * 50;
     } else {
         s.hitAt = ph < 2900 ? t0 + 1850 : t0 + 2900;
-        s.streak = ph < 2900 ? 18 : 1;
         if (ph >= 2900) s.killAt = t0 + 2900;
     }
-    s.damage = ph > 2850 ? 80 : 6;
-    drawCrosshairAt(ui.r, now, reactionFromSettings(*sh.con), s, (o.x + o.w / 2) * ui.s, (o.y + o.h * 0.5f) * ui.s,
-        zoomCross_ ? 4.0f : 1.0f);
+    drawCrosshairAt(ui.r, crosshairFromSettings(*sh.con), s, (o.x + o.w / 2) * ui.s, (o.y + o.h * 0.5f) * ui.s, zoomCross_ ? 4.0f : 1.0f);
     const Rect strip{o.x, o.y + o.h - 52, o.w, 52};
-    ui.box(strip, bg);
-    if (const int c = ui.choice(o.x + 20, strip.y + 10, {"Real size", "4x"}, zoomCross_); c >= 0) zoomCross_ = c;
-    ui.text(Font::Body, 17, o.x + 180, strip.y + 17, hits ? "While you hit" : "At rest", mute);
-    float x = ui.W - 48;
-    const std::string code = crosshairCode(now);
-    if (ui.link(x, strip.y + 16, "Copy code", true)) { sh.copy(code); ui.toast("Crosshair code copied"); }
-    const float fw = std::min(o.w * 0.34f, 260.0f), fx = x - fw - 8;
-    if (ui.field({fx, strip.y + 10, fw, 32}, crossCode_, "Paste a code, then Enter")) {
-        Crosshair c;
-        if (crosshairFromCode(crossCode_, c)) {
-            crosshairToSettings(*sh.con, c);
-            sh.apply();
-            crossCode_.clear();
-            ui.editing = nullptr;
-        } else
-            ui.toast("That is not a crosshair code", bad);
-    }
-    const std::string v = std::string("w_") + kWeaponKeys[weapon_] + "_crosshair";
-    x = fx - 20;
-    if (o.w > 800 && ui.link(x, strip.y + 16, strf("Use for %s", Console::upper(kWeaponKeys[weapon_]).c_str()), true)) {
-        set(v, code);
-        ui.toast(std::string("Only used with the ") + kWeaponNames[weapon_] + " now");
-    }
+    if (const int c = ui.segments({strip.x + strip.w - 208, strip.y, 184, 36}, {"Real Size", "4x"}, zoomCross_); c >= 0) zoomCross_ = c;
 }
 
 // ---- mouse -------------------------------------------------------------------------------------------------------
@@ -995,8 +1049,8 @@ void Menu::soundPane(Rect q) {
     for (size_t i = 0; i < it.size(); i++) {
         const Rect b{q.x, lv.y + float(i) * 34 - off, q.w - 10, 34};
         const bool on = cur == it[i].second;
-        if (on || ui.hot(b)) ui.box(b, on ? hi : panel);
-        ui.textFit(Font::Strong, 18, b.x + 12, b.y + 7, b.w - 24, it[i].first, on ? ink : hi);
+        ui.row(b, on, ui.hot(b));
+        ui.textFit(Font::Strong, 18, b.x + 12, b.y + 7, b.w - 24, it[i].first, on ? hi : hi);
         if (ui.clicked(b)) {
             set(v, it[i].second);
             if (var(sw) == "0" || var(sw).empty()) set(sw, "1");
@@ -1121,8 +1175,7 @@ void Menu::keysTab(Rect q) {
             {"Toggle Audio Isolation", "toggle cg_isolate"}
         }}
     };
-    ui.text(Font::Body, 18, q.x, q.y,
-        "Click an action, then press a key or mouse button. Delete clears it, Escape cancels.", dim);
+    ui.text(Font::Body, 18, q.x + 12, q.y + 4, "Click an action, then press a key. Delete clears it.", mute);
     const float cw = (q.w - 80) / 3;
     for (size_t c = 0; c < g.size(); c++) {
         const float x = q.x + float(c) * (cw + 40);
@@ -1132,10 +1185,10 @@ void Menu::keysTab(Rect q) {
         for (auto& [l, cmd] : g[c].second) {
             const Rect b{x, y, cw, 36};
             const bool cap = capture_ == cmd;
-            if (cap || ui.hot(b)) ui.box(b, cap ? hi : panel);
-            ui.text(Font::Strong, 18, x + 12, y + 8, l, cap ? ink : dim);
+            ui.row(b, cap, ui.hot(b));
+            ui.text(Font::Strong, 18, x + 12, y + 8, l, cap ? hi : dim);
             if (cap)
-                ui.text(Font::Strong, 18, x + cw - 12, y + 8, "Press a key", ink, 2);
+                ui.text(Font::Strong, 18, x + cw - 12, y + 8, "Press a key", accent, 2);
             else {
                 std::string keys;
                 int n = 0;
@@ -1225,10 +1278,10 @@ void Menu::playerTab(Rect q, Rect p) {
         const Rect b{lv.x + float(i % size_t(cols)) * w, lv.y + float(i / size_t(cols)) * h - off, w - 4, h - 4};
         if (b.y > lv.y + lv.h || b.y + b.h < lv.y) continue;
         const bool on = models_[i] == base;
-        ui.box(b, on ? hi : ui.hot(b) ? hover : panel);
+        ui.box(b, on ? theme::pick : ui.hot(b) ? hover : panel, theme::round);
         const int ic = ui.r.registerMaterial("models/players/" + models_[i] + "/icon_default", Surface::Ui);
         if (ui.r.imageReady(ic)) ui.image({b.x + 2, b.y + 2, b.w - 4, b.w - 4}, ic, {255, 255, 255, 255});
-        ui.textFit(Font::Strong, 15, b.x + b.w / 2, b.y + b.w - 1, b.w - 6, models_[i], on ? ink : dim, 1);
+        ui.textFit(Font::Strong, 15, b.x + b.w / 2, b.y + b.w - 1, b.w - 6, models_[i], on ? hi : dim, 1);
         if (ui.clicked(b)) pick(models_[i], skin);
     }
     ui.unclip();
@@ -1270,10 +1323,10 @@ void Menu::saveConfigRow(Rect q) {
 
 void Menu::configsTab(Rect q, Rect p) {
     if (!configsRead_) { configsRead_ = true; findAll(); }
-    ui.text(Font::Body, 18, q.x + 12, q.y + 8, "Every change is saved by itself. Quake Live configs work here too.", dim);
+    ui.text(Font::Title, 23, q.x + 12, q.y + 4, "Configs", hi);
     float lx = q.x + q.w;
-    if (ui.link(lx, q.y + 8, "Open the folder", true)) sh.openFolder(sh.home);
-    if (ui.link(lx, q.y + 8, "Open a file", true)) if (std::string f = sh.pickFile(); !f.empty()) offerConfig(f);
+    if (ui.link(lx, q.y + 8, "Folder", true)) sh.openFolder(sh.home);
+    if (ui.link(lx, q.y + 8, "Open File", true)) if (std::string f = sh.pickFile(); !f.empty()) offerConfig(f);
     if (configSel_.empty() && !configs_.empty()) configSel_ = configs_[0].path;
     const Rect lv{q.x, q.y + 44, q.w, q.h - 100};
     int si = 0;
@@ -1285,11 +1338,11 @@ void Menu::configsTab(Rect q, Rect p) {
         auto& c = configs_[i];
         const Rect b{q.x, lv.y + float(i) * 40 - off, q.w - 10, 40};
         const bool on = int(i) == si;
-        if (on || ui.hot(b)) ui.box(b, on ? hi : panel);
-        ui.textFit(Font::Strong, 19, b.x + 12, b.y + 9, q.w * 0.55f, c.name, on ? ink : hi);
+        ui.row(b, on, ui.hot(b));
+        ui.textFit(Font::Strong, 19, b.x + 12, b.y + 9, q.w * 0.55f, c.name, on ? hi : hi);
         const i64 d = (i64(::time(nullptr)) - c.time) / 86400;
         ui.text(Font::Body, 17, b.x + b.w - 12, b.y + 10, c.owner + (d < 1 ? ", today" : strf(", %d days ago", int(d))),
-            on ? ink : mute, 2);
+            on ? hi : mute, 2);
         if (ui.clicked(b)) configSel_ = c.path;
     }
     if (configs_.empty())
@@ -1316,7 +1369,8 @@ void Menu::configsTab(Rect q, Rect p) {
     fact("Enemy", c.get("cg_forceenemymodel").empty() ? "their own model"
         : c.get("cg_forceenemymodel") + (c.get("cg_forceenemyskin").empty() ? "" : ", " + c.get("cg_forceenemyskin")));
     if (!c.get("cg_drawcrosshair").empty())
-        fact("Crosshair", "number " + num("cg_drawcrosshair") + ", size " + num("cg_crosshairsize"));
+        fact("Crosshair", (atoi(num("cg_drawcrosshair").c_str()) > CROSS_PICTURES ? crosshairName(atoi(num("cg_drawcrosshair").c_str()))
+            : "number " + num("cg_drawcrosshair")) + ", size " + num("cg_crosshairsize"));
     y += 20;
     ui.text(Font::Title, 21, p.x, y, "Take over", hi);
     y += 36;
@@ -1331,7 +1385,7 @@ void Menu::configsTab(Rect q, Rect p) {
             for (auto& [k, v] : c.data.vars)
                 if (settingPart(k) == t.part && (ours || fromQuakeLive(k))) { Cvar* x = sh.con->find(k); n += x && x->known; }
         const bool on = (parts & t.part) && n;
-        if (ui.choice(p.x, y, {"No", "Yes"}, on, 120) >= 0 && n) parts ^= t.part;
+        if (ui.toggle(p.x + 58, y + 3, on) && n) parts ^= t.part;
         const float w = ui.text(Font::Strong, 18, p.x + 134, y + 6, t.title, n ? hi : mute);
         ui.textFit(Font::Body, 17, p.x + 146 + w, y + 7, p.w - 152 - w, n ? t.about : "not in this config", mute);
         y += 40;

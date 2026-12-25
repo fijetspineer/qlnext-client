@@ -49,7 +49,7 @@ struct View {
 };
 
 // Typefaces used by the interface. All ship with Windows.
-enum class Font : u8 { Display, Title, Body, Strong, Number, Icon, Mono, Count };
+enum class Font : u8 { Display, Title, Body, Strong, Number, Icon, Mono, Classic, Count };
 // fill fades to fill2
 struct Box {
     Color fill, fill2, border;
@@ -149,8 +149,10 @@ public:
     float label(Font f, float px, float x, float y, std::string_view s, Color c, int align = 0, float tracking = 0);
     float labelWidth(Font f, float px, std::string_view s, float tracking = 0) const;
     std::string ellipsize(Font f, float px, std::string_view s, float maxWidth) const;
+    float baseline(Font f, float px) const;   // from the top of a line to where its letters stand, in pixels
     void clip(float x, float y, float w, float h);
     void unclip();
+    int addPicture(int w, int h, const u8* rgba);   // one that is not a file of the game; returns its material
     bool imageReady(int material) const;   // false while its texture is still loading
     void endFrame();   // resolve, 2D, present
     bool lost = false;   // the graphics driver was restarted: only a new start helps

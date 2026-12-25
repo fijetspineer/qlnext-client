@@ -5,6 +5,7 @@
 
 struct MapStyle { const char *name, *about, *commands; };
 extern const std::vector<MapStyle> kMapStyles;
+extern const std::vector<MapStyle> kSoundStyles;   // what you hear; your hit and kill sounds stay
 
 void registerLookVars(Console& con);
 std::vector<std::string> lookVars();   // the names of all map and picture settings

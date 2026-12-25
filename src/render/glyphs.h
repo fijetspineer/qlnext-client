@@ -40,6 +40,11 @@ public:
         if (dc_) DeleteDC(dc_);
     }
 
+    int ascent(Font f, int size) {
+        if (!dc_) dc_ = CreateCompatibleDC(nullptr);
+        return face(f, size).ascent;
+    }
+
     const Glyph& get(Font f, int size, u32 cp) {
         if (cp >= 128) {
             const u64 key = u64(f) << 56 | u64(u32(size)) << 32 | cp;
@@ -161,7 +166,8 @@ private:
             {L"Bahnschrift SemiBold SemiCondensed", FW_SEMIBOLD},
             {L"Bahnschrift SemiBold Condensed", FW_SEMIBOLD},
             {L"Segoe Fluent Icons", FW_NORMAL},
-            {L"Consolas", FW_NORMAL}
+            {L"Consolas", FW_NORMAL},
+            {L"Tempus Sans ITC", FW_NORMAL}
         };
         auto make = [&](const wchar_t* n, int w) {
             return CreateFontW(-size, 0, 0, 0, w, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, 0, ANTIALIASED_QUALITY, 0,
@@ -170,6 +176,12 @@ private:
         auto& n = names[int(f)];
         Face c;
         c.h[0] = make(n.name, n.weight);
+        if (f == Font::Classic) {   // comes with Office; without it something as round and as light
+            wchar_t is[64] = {};
+            SelectObject(dc_, c.h[0]);
+            GetTextFaceW(dc_, 64, is);
+            if (wcscmp(is, n.name)) { DeleteObject(c.h[0]); c.h[0] = make(L"Segoe Print", FW_NORMAL); }
+        }
         if (f == Font::Icon)
             c.h[1] = make(L"Segoe MDL2 Assets", FW_NORMAL);
         else {

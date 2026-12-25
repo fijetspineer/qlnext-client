@@ -118,10 +118,10 @@ void registerGameVars(Console& con) {
         {"cg_zoomfov", "30", "field of view while zoomed"},
         {"cg_zoomScaling", "1", "smooth the zoom transition"},
         {"cg_drawGun", "1", "show the held weapon"},
-        {"cg_drawCrosshair", "2", "crosshair style 1-29, 0 hides it"},
+        {"cg_drawCrosshair", "2", "0 off, 1-29 the game's, 30 dot, 31 square, 32 cross, 33 T, 34 X, 35 circle, 36 box, 37 corners, 38 diamond"},
         {"cg_crosshairSize", "32", ""},
         {"cg_crosshairColor", "25", "1-26, 25 is white"},
-        {"cg_crosshairHitStyle", "2", "0 off, 1 one colour, 2 by damage, 3 by streak"},
+        {"cg_crosshairHitStyle", "1", "0 off, 1 another colour, 2 grows, 3 both"},
         {"cg_crosshairHitTime", "200", "ms"},
         {"cg_crosshairHitColor", "1", ""},
         {"cg_simpleItems", "0", "flat icons instead of item models"},
@@ -227,30 +227,13 @@ void registerGameVars(Console& con) {
         {"cg_railStyle", "0", "0 classic, 1 plain line"},
         {"cg_railWidth", "6", ""},
         {"cg_damageDirection", "0", "shows where damage came from"},
-        {"cg_crosshairType", "0", "0 one of the game's, 1 your own"},
         {"cg_crosshairRGB", "", "any colour; empty uses cg_crosshairColor"},
-        {"cg_crosshairOpacity", "1", ""},
-        {"cg_crosshairPulse", "0", "grows when you hit"},
+        {"cg_crosshairThickness", "2", "of the lines, from shape 32 on"},
+        {"cg_crosshairGap", "4", "free space in the middle, shapes 32 to 34"},
+        {"cg_crosshairDot", "0", "a dot in the middle, from shape 32 on"},
+        {"cg_crosshairOutline", "1", "black edge, from shape 30 on"},
         {"cg_crosshairHitRGB", "", "hit colour; empty uses cg_crosshairHitColor"},
-        {"cg_crosshairHitRGB2", "0xffeb3cff", "colour of big hits or a long streak"},
-        {"cg_crosshairHitFade", "1", "fade back smoothly"},
-        {"cg_crosshairHitPart", "0", "0 whole crosshair, 1 dot, 2 lines, 3 outline"},
-        {"cg_crosshairKillRGB", "", "colour after a kill; empty is off"},
-        {"cg_chLength", "8", ""},
-        {"cg_chGap", "4", ""},
-        {"cg_chThickness", "2", ""},
-        {"cg_chDot", "1", "dot size, 0 off"},
-        {"cg_chCircle", "0", "circle radius, 0 off"},
-        {"cg_chOutline", "1", ""},
-        {"cg_chTop", "1", "draw the upper line"},
-        {"cg_chRotate", "0", "degrees"},
         {"cg_hitMarker", "0", "0 off, 1 hits, 2 kills only"},
-        {"cg_hitMarkerColor", "0xffffffff", ""},
-        {"cg_hitMarkerSize", "1", "0.5-2.5"},
-        {"cg_chSquare", "0", "half the side of a square, 0 off"},
-        {"cg_chSquareOpen", "0", "how much of each side is left out, 0-0.9"},
-        {"cg_chDotRGB", "", "empty uses the crosshair colour"},
-        {"cg_chOutlineRGB", "0x000000ff", ""},
         {"cg_hudColor", "", "numbers and names on the HUD, empty for the standard"},
         {"cg_hudAccent", "", "your own numbers on the HUD, empty for orange"},
         {"cg_damagePlumMode", "0", "0 one number per hit, 1 one running total"},
@@ -258,6 +241,7 @@ void registerGameVars(Console& con) {
         {"cg_damagePlumColor", "", "empty colours by damage"},
         {"cg_streakCounter", "0", "count consecutive lightning hits next to the crosshair"},
         {"cg_hudOpacity", "0.84", ""},
+        {"cg_hudStyle", "0", "0 simple, 1 full"},
         {"cg_hudVitals", "0", "0 bars, 1 numbers only, 2 rings around the crosshair, 3 hidden"},
         {"cg_hudRise", "0", "move health and armour up"},
         {"cg_hudHealthColor", "", "health bar, empty for white with blue above 100"},
@@ -300,7 +284,7 @@ void registerGameVars(Console& con) {
         con.cvar("w_" + k + "_sens", "100", "sensitivity with this weapon, in percent");
         con.cvar("w_" + k + "_fov", "0", "field of view with this weapon, 0 = the normal one");
         con.cvar("w_" + k + "_zoom", "0", "zoomed field of view with this weapon, 0 = the normal one");
-        con.cvar("w_" + k + "_crosshair", "", "crosshair code for this weapon, empty = the normal one");
+        con.cvar("w_" + k + "_crosshair", "", "shape for this weapon like cg_drawCrosshair, empty = the normal one");
         con.cvar("cg_weaponConfig_" + k, "", "commands run when you change to this weapon");
     }
 }
@@ -451,10 +435,13 @@ void ClientGame::setGamestate(const Gamestate& gs) {
     std::vector<std::string> voices;
     for (int i = 0; i < 64; i++)
         if (clients_[size_t(i)].valid) {
-            modelFor(i, false);
-            for (auto& n : voiceOf(i)) voices.push_back(n);
+            for (asIf_ = 1; asIf_ >= 0; asIf_--) {
+                modelFor(i, false);
+                for (auto& n : voiceOf(i)) voices.push_back(n);
+            }
         }
     audio_.preload(voices);
+    playerModel("sarge", "", "default");
     loadVoices();
     resetMatch(true);
     std::string sv = infoValue(gs_.cs[0], "sv_hostname");
@@ -512,6 +499,8 @@ void ClientGame::parseClient(int n) {
     c.team = atoi(infoValue(s, "t").c_str());
     c.c1 = atoi(infoValue(s, "c1").c_str());
     c.c2 = atoi(infoValue(s, "c2").c_str());
+    c.steam = strtoull(infoValue(s, "st").c_str(), nullptr, 10);
+    if (pictureOf) pictureOf(c.steam, false);   // so it is there when the scoreboard opens
 }
 
 void ClientGame::serverCommand(const std::string& cmd) {
@@ -535,8 +524,10 @@ void ClientGame::serverCommand(const std::string& cmd) {
             const bool was = clients_[size_t(n)].valid;
             parseClient(n);
             if (clients_[size_t(n)].valid) {   // now, not when they come around the corner
-                modelFor(n, false);
-                audio_.preloadLater(voiceOf(n));
+                for (asIf_ = 1; asIf_ >= 0; asIf_--) {
+                    modelFor(n, false);
+                    audio_.preloadLater(voiceOf(n));
+                }
             }
             // from the queue into the game
             attention |= was && haveState_ && n == snaps_.back().ps.clientNum && team == TEAM_SPEC
@@ -788,7 +779,7 @@ std::string ClientGame::playerSound(int client, const char* n) {
     if (client >= 0 && client < 64 && clients_[size_t(client)].valid) {
         m = clients_[size_t(client)].model;
         // whoever looks like Keel sounds like Keel
-        if (cur_ && client != cur_->ps.clientNum)
+        if ((cur_ && client != cur_->ps.clientNum) || asIf_ >= 0)
             if (const std::string f = lower(con_.find(isEnemy(client) ? "cg_forceEnemyModel" : "cg_forceTeamModel")->value); !f.empty()) m = f;
         m = m.substr(0, m.find('/'));
     }
@@ -899,6 +890,7 @@ Color ClientGame::weaponColor(int c) {
 }
 
 bool ClientGame::isEnemy(int c) const {
+    if (asIf_ >= 0) return asIf_;
     if (previewing_) return c == 63;
     if (!cur_ || c < 0 || c > 63 || c == cur_->ps.clientNum) return false;
     int me = clients_[size_t(cur_->ps.clientNum & 63)].team, him = clients_[size_t(c)].team;
@@ -955,7 +947,16 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
     case 6: S("sound/player/land1", CHAN_AUTO, 1, SND_STEPS); break;
     case 7: S(playerSound(cl, "pain100_1"), CHAN_VOICE); break;
     case 8: S(playerSound(cl, "fall1"), CHAN_AUTO); break;
-    case 9: S("sound/world/jumppad", CHAN_ITEM); S(playerSound(cl, "jump1"), CHAN_VOICE); break;
+    case 9: {   // once per contact, even when the server or a dropped update makes it look like several
+        double& last = padHeard_[size_t(cl & 63)];
+        const bool again = t >= last && t - last < 250;
+        last = t;
+        if (again) break;
+        predictStats.padHeard++;
+        S("sound/world/jumppad", CHAN_ITEM);
+        S(playerSound(cl, "jump1"), CHAN_VOICE);
+        break;
+    }
     case 10: S(playerSound(cl, "jump1"), CHAN_VOICE); break;
     case 11: S("sound/player/watr_in"); break;
     case 12: S("sound/player/watr_out"); break;
@@ -1329,16 +1330,18 @@ void ClientGame::predict(double t) {
 void ClientGame::touchPads(PlayerState& ps, const Pmove& pm) const {
     if (ps.pm_type != PM_NORMAL || ps.stats[STAT_HEALTH] <= 0) return;
     int pad = 0;
+    bool still = false;   // some maps have pads that overlap: touching both is one contact, not a new one every time
     for (auto& e : snaps_.back().entities) {
         if (e.eType != ET_PUSH_TRIGGER || e.solid != 0xffffff || !e.modelindex) continue;
         Trace k;
         map_.trace(k, ps.origin, ps.origin, pm.mins, pm.maxs, ~0u, e.modelindex);
         if (!k.startsolid) continue;
         pad = e.number;
-        if (ps.jumppad_ent != pad) const_cast<Pmove&>(pm).add(EV_JUMP_PAD);
+        still |= ps.jumppad_ent == pad;
         ps.velocity = e.origin2;
     }
-    ps.jumppad_ent = pad;
+    if (pad && !still) const_cast<Pmove&>(pm).add(EV_JUMP_PAD);
+    if (!still) ps.jumppad_ent = pad;
 }
 
 // Plays what the player just did. Each command counts once, however often it is replayed.
@@ -2640,11 +2643,9 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
         CrosshairState s;
         s.t = t;
         if (std::fmod(t, 900.0) < 450) s.hitAt = t - std::fmod(t, 50.0);   // as often as a beam hits
-        s.streak = 1 + int(std::fmod(t, 900.0) / 50);
         s.live = pv == Preview::Fight;
         if (project(pvAim_ + Vec3{0, 0, 6}, x, y, d))
-            drawCrosshairAt(r_, crosshairFromSettings(con_), s.live ? reactionFromSettings(con_) : CrosshairReaction{},
-                s, x, y);
+            drawCrosshairAt(r_, crosshairFromSettings(con_), s, x, y);
     }
     if (inGame) {
         clients_[63] = keep;

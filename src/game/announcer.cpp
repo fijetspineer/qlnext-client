@@ -3,7 +3,7 @@
 #include "game/cgame.h"
 using namespace theme;
 
-enum { CS_VOTE_TIME = 8, CS_VOTE_STRING, CS_VOTE_YES, CS_VOTE_NO, CS_INTERMISSION = 14, CS_ROUND_START = 662,
+enum { CS_INTERMISSION = 14, CS_ROUND_START = 662,
     CS_PAUSE = 669, CS_PAUSE_END = 670 };
 enum { GT_DUEL = 1, GT_RACE = 2, GT_TDM = 3, GT_FREEZE = 9, GT_ATTACK = 11 };
 
@@ -267,6 +267,22 @@ void ClientGame::teamEvent(int k) {
 std::string ClientGame::keyFor(const char* cmd) const {
     for (auto& [k, v] : con_.binds) if (iequals(v, cmd)) return k;
     return "";
+}
+
+std::string ClientGame::voteLine(double t) {
+    const int at = number(gs_.cs[CS_VOTE_TIME]), left = 30 - int(t - at) / 1000;
+    if (at <= 0 || left < 0 || left > 30 || gs_.cs[CS_VOTE_STRING].empty()) return "";
+    const std::string yes = keyFor("vote yes"), no = keyFor("vote no");
+    return strf("Vote (%d): %s   yes%s %d   no%s %d", left, gs_.cs[CS_VOTE_STRING].c_str(), yes.empty() ? "" : (" [" + yes + "]").c_str(),
+        number(gs_.cs[CS_VOTE_YES]), no.empty() ? "" : (" [" + no + "]").c_str(), number(gs_.cs[CS_VOTE_NO]));
+}
+
+std::string ClientGame::noticeLine(double t) {
+    auto& m = match_;
+    if (m.pause) return m.resume > int(t) ? strf("The match goes on in %d", int((m.resume - t + 1000) / 1000)) : "The match is paused";
+    if (m.warm > int(t))
+        return strf(rounds(m.gametype) && m.round > 0 ? "Round begins in %d" : "Starts in %d", int((m.warm - t + 1000) / 1000));
+    return m.warm < 0 && con_.find("cg_drawPregameMessages")->i ? "Warmup" : "";
 }
 
 void ClientGame::hudNotices(double t) {

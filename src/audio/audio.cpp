@@ -611,6 +611,7 @@ void Audio::move(int ent, Vec3 pos) {
         mc.at = now;
     }
     std::lock_guard k(d->cmdM);
+    if (d->pendingCmds.size() > 4096) d->pendingCmds.clear();   // no sound device takes them right now
     d->pendingCmds.push_back({Impl::Cmd::Move, -1, ent, 0, 0, pos, 1, 1, now, d->renderFrameNo});
 }
 
@@ -666,12 +667,14 @@ void Audio::play(int s, Vec3 pos, int ent, int ch, float vol, int group) {
     if (s < 0 || !(d->run || d->offline) || groups[group] <= 0) return;
     const i64 now = nowNs();
     std::lock_guard k(d->cmdM);
+    if (d->pendingCmds.size() > 4096) d->pendingCmds.clear();   // no sound device takes them right now
     d->pendingCmds.push_back({Impl::Cmd::Play, s, ent, ch, group, pos, vol, 1, now, d->renderFrameNo});
 }
 
 void Audio::playLocal(int s, float vol, int group, float pitch) {
     if (s < 0 || !(d->run || d->offline) || groups[group] <= 0) return;
     std::lock_guard k(d->cmdM);
+    if (d->pendingCmds.size() > 4096) d->pendingCmds.clear();   // no sound device takes them right now
     d->pendingCmds.push_back({Impl::Cmd::PlayLocal, s, -1, 0, group, {}, vol, std::clamp(pitch, 0.25f, 4.0f), nowNs(), d->renderFrameNo});
 }
 
@@ -693,6 +696,7 @@ void Audio::loop(int s, Vec3 pos, int ent, float vol, int group) {
         if (slot) *slot = {ent, s, pos, vol, now};
     }
     std::lock_guard k(d->cmdM);
+    if (d->pendingCmds.size() > 4096) d->pendingCmds.clear();   // no sound device takes them right now
     d->pendingCmds.push_back({Impl::Cmd::Loop, s, ent, 0, group, pos, vol, 1, now, d->renderFrameNo});
 }
 
@@ -714,6 +718,7 @@ void Audio::frame(Vec3 e, const Axis& a, int self) {
 void Audio::stopAll() {
     for (auto& lc : d->loopCache) lc.at = 0;
     std::lock_guard k(d->cmdM);
+    if (d->pendingCmds.size() > 4096) d->pendingCmds.clear();   // no sound device takes them right now
     d->pendingCmds.push_back({Impl::Cmd::StopAll});
 }
 

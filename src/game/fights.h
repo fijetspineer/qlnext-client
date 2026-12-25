@@ -3,6 +3,7 @@
 #pragma once
 #include "core/base.h"
 #include <deque>
+#include <future>
 
 struct LgFight {
     i64 when = 0;
@@ -32,6 +33,7 @@ class FightTracker {
 public:
     std::string path;   // history file; empty keeps results in memory only
     void load();
+    void saved() { if (saving_.valid()) saving_.get(); }   // waits until the last fight is in the file
     void remove(size_t index);
     void clear();
     void restore(std::vector<LgFight> all);   // these rewrite the file
@@ -62,6 +64,7 @@ public:
     std::deque<u8> recent;   // last 40 shots, 1 = hit
 private:
     void rewrite();
+    std::future<void> saving_;
     void finish(int time, int result, bool record);
     struct Side { int dir = 0, at = 0; std::vector<int> gaps; } mine_, theirs_;
     int turnsSeen_ = 0, answers_ = 0;

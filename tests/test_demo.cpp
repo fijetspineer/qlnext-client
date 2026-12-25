@@ -120,6 +120,7 @@ int main(int argc, char** argv) {
     if (!cfg.empty()) {
         ConfigFile file;
         readConfig(cfg, file);
+        upgradeConfig(file, 0.5625f);
         for (auto& [k, v] : file.data.vars) con.set(k, v);
         for (auto& [k, v] : over) con.set(k, v);
         const int aa = con.find("r_msaa") ? con.find("r_msaa")->i : 4;

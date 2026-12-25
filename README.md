@@ -10,19 +10,25 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 - saves your LG fights: accuracy of both sides, damage, who won, how you aimed and dodged
 - keeps a match as a demo afterwards, even if you weren't recording
 - during a fight you can hear only your opponent
-- white, dark or plain walls, enemy colours, custom crosshairs and hit sounds
+- a plain HUD with just your health, or a full one with bars, accuracy and a kill feed
+- Easy settings with a handful of choices per page, Advanced with everything
+- white, dark or plain walls, enemy colours, sharp crosshairs and hit sounds
 - 25 ready-made looks without beams, and one click back to your own
-- a health bar that shows what you won and lost over the last second
+- audio presets, for example only footsteps, pain and your hit sound
+- Steam pictures in the scoreboard, profiles of the people you play with, and your friends' servers
 - announcer, votes, countdowns and medals like in Quake Live, with your own settings for them
 - outlines on players and map corners, maps that fade into the distance, every player model
 - takes over your Quake Live config and binds
+- updates itself from here when you press the button
 
 | | |
 |---|---|
-| ![Dark walls](docs/images/close.jpg) | ![Settings for one weapon](docs/images/weapons.jpg) |
-| ![Enemy colours](docs/images/enemies.jpg) | ![Crosshair settings](docs/images/crosshair.jpg) |
+| ![The simple HUD](docs/images/hud.jpg) | ![Server list](docs/images/play.jpg) |
+| ![Sound settings](docs/images/sound.jpg) | ![Crosshair settings](docs/images/crosshair.jpg) |
 
 ![Some of the looks](docs/images/looks.jpg)
+
+![Dark walls](docs/images/close.jpg)
 
 ## Install
 

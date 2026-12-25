@@ -200,9 +200,15 @@ void Input::run() {
                     if (m.usButtonFlags & q.up) key(q.n, false, q.vk);
                 }
                 if ((m.usButtonFlags & RI_MOUSE_WHEEL) && focus) {
-                    const char* n = i16(m.usButtonData) > 0 ? "MWHEELUP" : "MWHEELDOWN";
-                    key(n, true, 0);
-                    key(n, false, 0);
+                    // fine wheels report parts of a notch
+                    static int turned = 0;
+                    const int by = i16(m.usButtonData);
+                    if ((by > 0) != (turned > 0)) turned = 0;
+                    for (turned += by; std::abs(turned) >= 120; turned -= turned > 0 ? 120 : -120) {
+                        const char* n = turned > 0 ? "MWHEELUP" : "MWHEELDOWN";
+                        key(n, true, 0);
+                        key(n, false, 0);
+                    }
                 }
             }
         } else if (r.header.dwType == RIM_TYPEKEYBOARD) {

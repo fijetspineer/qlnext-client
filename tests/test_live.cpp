@@ -1,11 +1,14 @@
 // Connects to a server with the full client, plays a scripted run and reports how well it went.
-//   test_live <ip:port> <seconds> [out.png] [fps]     run against a local test server
+//   test_live <ip:port> <seconds> [pictures|-] [fps] [viewAhead] [setting=value ...]     run against a local test server
+//   With pictures it looks at the nearest player and saves up to four, <pictures>0.png and on.
 //   test_live practice:<folder> <seconds> ...          start the client's own practice server and check its rules
 //   test_live practice-all:<folder> <seconds> ...      the same with every weapon, changing between them
 // QLNEXT_VIA=<ip:port> in the environment connects through a relay that adds delay, to see how prediction holds up.
 #include "game/cgame.h"
 #include "net/live.h"
 #include "app/practice.h"
+#include "game/looks.h"
+#include "core/settings.h"
 #include <filesystem>
 #include <map>
 
@@ -21,7 +24,8 @@ struct Feed : MessageSink {
         g->serverCommand(s);
     }
 
-    void onSnapshot(const Snapshot& s) override { g->addSnapshot(s); snaps++; }
+    void onSnapshot(const Snapshot& s) override { g->addSnapshot(s); snaps++; now = s; }
+    Snapshot now;
 };
 
 int main(int argc, char** argv) {
@@ -45,7 +49,23 @@ int main(int argc, char** argv) {
     LiveClient c;
     c.setPaks(crc);
     std::mutex im;
-    Vec3 ang;
+    Vec3 ang, look;
+    const std::string pictures = argc > 3 && std::string(argv[3]) != "-" ? argv[3] : "";
+    int taken = 0;
+    double takenAt = 0;
+    for (int i = 6; i < argc; i++) {   // cfg=<file> takes over a whole settings file
+        const std::string a = argv[i], k = a.substr(0, a.find('=')), v = a.substr(std::min(a.find('=') + 1, a.size()));
+        if (ConfigFile own; k == "cfg" && readConfig(v, own)) {
+            upgradeConfig(own, 0.5625f);
+            for (auto& [n, x] : own.data.vars) con.set(n, x);
+            const int aa = atoi(own.get("r_msaa", "4").c_str());
+            r.set.cmaa = aa == 0;
+            r.set.msaa = std::max(aa, 1);
+            r.applySettings();
+        } else
+            con.set(k, v);
+    }
+    applyLook(con, r.set);
     i64 t0 = nowNs();
     // stands in for the input thread
     auto sample = [&](i64 now) {
@@ -73,6 +93,7 @@ int main(int argc, char** argv) {
             s.weapon = WP_LIGHTNING;
             s.buttons = std::fmod(t, 2.0) < 1.8 ? BUTTON_ATTACK : 0;
             ang.x = 0;
+            if (!pictures.empty()) ang = look;
             s.angles = ang;
         }
         return s;
@@ -166,6 +187,21 @@ int main(int argc, char** argv) {
                 u.weapon = s.weapon;
             }
             g.input.predict = true;
+            bool take = false;
+            if (!pictures.empty()) {
+                const auto& p = f.now.ps;
+                const EntityState* best = nullptr;
+                float near = 1e9f;
+                for (auto& e : f.now.entities)
+                    if (const float d = length(e.pos.trBase - p.origin); e.eType == ET_PLAYER && !(e.eFlags & 1) && d < near) { near = d; best = &e; }
+                if (best) {
+                    const Vec3 a = vecToAngles(best->pos.trBase + Vec3{0, 0, 8} - p.origin - Vec3{0, 0, 26});
+                    std::lock_guard l(im);
+                    for (int i = 0; i < 2; i++) look[i] = std::remainder(a[i] - shortToAngle(i16(p.delta_angles[i])), 360.0f);
+                }
+                take = best && near < 700 && p.pm_type == 0 && p.stats[0] > 0 && t - takenAt > 1200 && taken < 4 && frames > 300;
+                if (take) takenAt = t;
+            }
             auto st = c.stats();
             g.net.live = true;
             g.net.ping = st.ping;
@@ -175,6 +211,7 @@ int main(int argc, char** argv) {
             g.net.lead = st.rewind;
             g.render(t, 1000 / fps);
             r.endFrame();
+            if (take) r.capture(pictures + std::to_string(taken++) + ".png");
             frames++;
             {
                 // flicker watch: aim must only ever turn as fast as the scripted mouse, and the camera must never step
@@ -272,8 +309,7 @@ int main(int argc, char** argv) {
         logf("%s own projectiles: %d fired, %d taken over from the server, shown %.0f ms earlier than it "
             "sends them, at most %.1f " "units apart at that moment (the rest hit a wall before the server sent them); %d rail beams at " "once; %d jump pads", q.taken >= 3 && q.off < 60 && q.rails > 0 ? "ok  " : "FAIL", q.shots, q.taken, q.taken ? double(q.ahead) / q.taken : 0.0, double(q.off), q.rails, q.padUsed);
     }
-    if (argc > 3 && std::string(argv[3]) != "-") r.capture(argv[3]);
-    bool good = f.snaps > secs * 20 && dist > 300 && aimJumps <= 2 && shakes == 0 && board;
+    bool good = f.snaps > secs * 20 && dist > 300 && (!pictures.empty() || (aimJumps <= 2 && shakes == 0)) && board;
     {
         bool named = false;
         for (auto& p : rs) named |= stripColors(p.name) == "renamed";

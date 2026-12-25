@@ -4,6 +4,7 @@
 #pragma once
 #include "ui/ui.h"
 #include "game/cgame.h"
+#include "net/people.h"
 #include "net/steam.h"
 #include "core/settings.h"
 #include <map>
@@ -33,6 +34,11 @@ struct Shell {
     LiveClient* live = nullptr;
     ServerBrowser* browser = nullptr;
     Steam* steam = nullptr;
+    SteamPeople* people = nullptr;
+    std::function<int(u64 id, bool large)> picture;   // a material, below 0 while there is none
+    std::function<void(u64 id, bool addFriend)> steamPage;
+    // what the update button says, empty while there is nothing new; true when it can be pressed
+    std::function<bool(std::string& label, bool pressed)> update;
     const Vfs* fs = nullptr;
     std::string ql, home, exeDir;   // home: settings, stats, demos
     bool inGame = false, isLive = false;
@@ -57,7 +63,7 @@ std::map<std::string, std::string> presetValues(const Preset& p, int parts, cons
 
 class Menu {
 public:
-    enum Page { Play, Match, Stats, Demos, Settings, PageCount };
+    enum Page { Play, Match, Stats, Demos, Settings, PageCount, Profile = PageCount };   // the last one is behind your name
     enum Tab {
         Presets, Player, Mouse, Video, World, Enemies, Weapons, Crosshairs, Hud, Sound, Network, Keys, Configs, TabCount
     };
@@ -76,16 +82,18 @@ public:
     Rect window() const;   // where the live picture shows through, in units
 private:
     struct Setting {
-        enum T { Toggle, Slider, Choice, Colour, Style, Model, Header } type;
+        enum T { Toggle, Slider, Choice, Colour, Style, Model, Shape, Header } type;
         std::string label, help, var;
         std::vector<std::pair<std::string, std::string>> opt;
         float lo = 0, hi = 1, step = 1;
         const char* fmt = "%.0f";
-        std::string need;   // "a&!b&c=3": only shown while every part holds
+        std::string need;   // "a&!b&c=3&d>4": only shown while every part holds
         bool clearable = false;
+        std::vector<std::string> also;   // settings that follow this one
     };
     struct Ask { std::string title, text, yes; std::function<void()> go; std::string* field = nullptr; };
     struct Hint { std::string key, what; };
+    static constexpr float kBar = 76;   // height of the bar on top
 
     void topBar();
     void hints(std::initializer_list<Hint> h);
@@ -96,6 +104,10 @@ private:
     void statsPage(Rect q);
     void demosPage(Rect q);
     void settingsPage(Rect q);
+    struct Person { u64 id = 0; std::string name, model; int client = -1; std::string server; };
+    void profilePage(Rect q);
+    void profilePane(Rect q, const Person& who);
+    void face(Rect q, u64 id, const std::string& model, bool large);
     void helpText(Rect q);
     float rows(Rect q, const std::vector<const Setting*>& l, int scrollId, float above = 0);
     float settingRow(Rect q, const Setting& s);
@@ -106,12 +118,19 @@ private:
     bool shown(const Setting& s) const;
     bool changed(const Setting& s) const;
     const std::vector<Setting>& tabSettings(int t);
+    const std::vector<Setting>& easySettings(int t);
+    bool advanced() const { return var("ui_advanced") == "1"; }
+    std::string styleNow(const Setting& s) const;   // the ready-made style in use, empty when it was changed
+    void pickStyle(const Setting& s, int index);
+    void put(const Setting& s, const std::string& v) { for (auto& n : s.also) sh.con->set(n, v); set(s.var, v); }
+    bool sectionOpen(int t, const std::string& name, bool first) const;
     void playerTab(Rect left, Rect right);
     void mousePane(Rect q);
     void soundPane(Rect q);
     void networkPane(Rect q);
     void crosshairPane(Rect q);
-    float crosshairTop(Rect q, float y);
+    void crosshairGrid(Rect q);
+    static const std::vector<int>& crosshairOrder();
     float weaponTop(Rect q, float y);
     void keysTab(Rect q);
     void configsTab(Rect left, Rect right);
@@ -149,13 +168,17 @@ private:
     int filter_ = 0, sort_ = 0;
     bool sortDown_ = false, scanned_ = false, stateRead_ = false;
     std::set<std::string> favs_;
-    bool practice_ = false, lgOnly_ = true;
+    bool practice_ = false, lgOnly_ = true, showEmpty_ = false;
     std::string practiceMap_ = "thunderstruck";
     int practiceSkill_ = 2, practiceBots_ = 3;
     std::map<std::string, int> shots_;
     // match
     std::string voteMap_;
+    bool callVote_ = false;
+    int person_ = -1;   // whose profile is open next to the list
     std::vector<std::string> maps_;
+    // profile
+    u64 friend_ = 0;
     // stats
     bool byOpponent_ = false;
     std::vector<LgFight> deleted_;
@@ -173,9 +196,10 @@ private:
     // settings
     std::map<const Setting*, std::string> foundIn_;   // the page of each search result
     std::string password_;
-    std::string find_, openShown_, colorVar_, hex_, hexVar_, focusVar_, capture_, crossCode_, name_, senseText_, saveName_,
+    std::string find_, openShown_, colorVar_, hex_, hexVar_, focusVar_, capture_, name_, senseText_, saveName_,
         configSel_;
     const Setting* focus_ = nullptr;
+    std::set<std::string> folded_, opened_;   // sections, by page and name
     bool onlyChanged_ = false;   // the page with everything that is not at its default
     int weapon_ = WP_LIGHTNING, senseGame_ = 0, parts_ = PART_ALL & ~PART_PLAYER, oursParts_ = PART_ALL & ~PART_PLAYER;
     bool killSound_ = false, zoomCross_ = false, configsRead_ = false, canUndo_ = false;

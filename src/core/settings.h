@@ -17,7 +17,7 @@ bool fromQuakeLive(const std::string& name);   // false where the old engine mea
 bool onlyHere(const std::string& name);   // settings the original does not have
 const char* wheelColor(int index);   // the original's 26 colours, "rrggbb"
 
-constexpr int kConfigVersion = 8;
+constexpr int kConfigVersion = 9;
 
 struct ConfigFile {
     std::string path, name, owner;

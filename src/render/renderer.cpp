@@ -3339,6 +3339,39 @@ void Renderer::image(float x, float y, float w, float h, int m, Color c, float r
         r > 0 ? h / 2 : 0, r, 0, 0);
 }
 
+int Renderer::addPicture(int w, int h, const u8* rgba) {
+    MipChain m;
+    m.w = w;
+    m.h = h;
+    m.levels.emplace_back(rgba, rgba + size_t(w) * size_t(h) * 4);
+    for (int x = w, y = h; x > 8 && y > 8;) {   // half the size each time, or it would sparkle when shown small
+        const Bytes& in = m.levels.back();
+        const int nx = x / 2, ny = y / 2;
+        Bytes o(size_t(nx) * size_t(ny) * 4);
+        for (int b = 0; b < ny; b++)
+            for (int a = 0; a < nx; a++)
+                for (int c = 0; c < 4; c++) {
+                    const size_t p = (size_t(b * 2) * size_t(x) + size_t(a * 2)) * 4 + size_t(c), row = size_t(x) * 4;
+                    o[(size_t(b) * size_t(nx) + size_t(a)) * 4 + size_t(c)] = u8((in[p] + in[p + 4] + in[p + row] + in[p + row + 4] + 2) / 4);
+                }
+        m.levels.push_back(std::move(o));
+        x = nx;
+        y = ny;
+    }
+    GpuMaterial g;
+    g.kind = Surface::Ui;
+    g.m.name = "picture";
+    g.m.stages.emplace_back();
+    GpuStage s;
+    s.tex.push_back(int(d->textures.size()));
+    d->textures.push_back({d->upload(m), {}});   // nothing in the world uses it, so nothing there has to be made again
+    g.stages.push_back(std::move(s));
+    d->mats.push_back(std::move(g));
+    return int(d->mats.size()) - 1;
+}
+
+float Renderer::baseline(Font f, float px) const { return float(d->glyphs.ascent(f, int(px + 0.5f))); }
+
 bool Renderer::imageReady(int m) const {
     if (m < 0 || size_t(m) >= d->mats.size() || d->mats[size_t(m)].stages.empty()) return false;
     int t = d->mats[size_t(m)].stages[0].tex[0];

@@ -182,7 +182,7 @@ Values presetValues(const Preset& p, int parts, const Console& con) {
     if (parts & PRESET_CROSS) {
         v["cg_crosshairRGB"] = hex(p.cross);
         v["cg_crosshairHitStyle"] = "1";   // without a beam this is how you see a hit
-        v["cg_crosshairHitRGB"] = v["cg_crosshairHitRGB2"] = hex(p.hit);
+        v["cg_crosshairHitRGB"] = hex(p.hit);
     }
     return v;
 }
@@ -281,7 +281,8 @@ void Menu::presetsTab(Rect q, Rect help) {
     const Preset* now = presetNamed(var("ui_preset"));
     const int parts = sh.con->find("ui_presetParts")->i & PRESET_ALL;
     // which parts to take over
-    float x = q.x + 12 + ui.text(Font::Body, 18, q.x + 12, q.y + 6, "Take over", dim) + 16;
+    const bool all = advanced();   // choosing single parts is for those who asked for everything
+    float x = all ? q.x + 12 + ui.text(Font::Body, 18, q.x + 12, q.y + 6, "Take over", dim) + 16 : 0;
     static const std::pair<int, const char*> kParts[] = {
         {PRESET_MAP, "Map"},
         {PRESET_ENEMY, "Players"},
@@ -289,10 +290,11 @@ void Menu::presetsTab(Rect q, Rect help) {
         {PRESET_CROSS, "Crosshair colours"}
     };
     for (auto& [bit, label] : kParts) {
+        if (!all) break;
         const Rect b{x, q.y, ui.width(Font::Strong, 18, label) + 28, 32};
         const bool on = parts & bit;
-        ui.box(b, on ? hi : ui.hot(b) ? hover : panel);
-        ui.text(Font::Strong, 18, b.x + b.w / 2, b.y + 6, label, on ? ink : dim, 1);
+        ui.box(b, on ? pick : ui.hot(b) ? hover : panel, theme::round);
+        ui.text(Font::Strong, 18, b.x + b.w / 2, b.y + 6, label, on ? hi : dim, 1);
         if (ui.hot(b)) ui.tooltip(on ? "Comes from the preset" : "Stays as you set it up");
         if (ui.clicked(b)) { togglePresetPart(bit); return; }
         x += b.w + 6;
@@ -313,8 +315,8 @@ void Menu::presetsTab(Rect q, Rect help) {
         if (ui.key == "HOME") to = 0;
         if (ui.key == "END") to = n - 1;
     }
-    const float rh = 58, cw = std::floor((q.w - 14) / 2);
-    const Rect lv{q.x, q.y + 46, q.w, q.h - 46};
+    const float rh = 62, cw = std::floor((q.w - 14) / 2), above = all ? 50 : 0;
+    const Rect lv{q.x, q.y + above, q.w, q.h - above};
     const float total = float((n + 1) / 2) * rh;
     if (to != sel) {
         to = std::clamp(to, 0, n - 1);
@@ -339,32 +341,30 @@ void Menu::presetsTab(Rect q, Rect help) {
         const Rect b{q.x + float(i & 1) * (cw + 4), lv.y + float(i / 2) * rh - off, cw, rh - 4};
         if (b.y > lv.y + lv.h || b.y + rh < lv.y) continue;
         const bool on = i == sel;
-        if (on || ui.hot(b)) ui.box(b, on ? hi : panel);
+        ui.row(b, on, ui.hot(b));
         stamp(ui, {b.x + 7, b.y + 6, 92, 42}, i ? stamps[size_t(i - 1)] : stampOf([&](const std::string& k) {
             auto o = sh.con->own.find(lower(k));
             return (now || gone) && o != sh.con->own.end() ? o->second : var(k);
         }));
         const Preset* p = i ? &kPresets[size_t(i - 1)] : nullptr;
-        ui.text(Font::Strong, 19, b.x + 110, b.y + 6, p ? p->name : "Your own look", on ? ink : hi);
+        ui.text(Font::Strong, 19, b.x + 110, b.y + 6, p ? p->name : "Your own look", on ? hi : hi);
         ui.textFit(Font::Body, 16, b.x + 110, b.y + 28, b.w - 118,
-            on && edited ? "Changed by you" : p ? p->about : "Everything as you set it up", on ? ink : mute);
+            on && edited ? "Changed by you" : p ? p->about : "Everything as you set it up", on ? hi : mute);
         if (ui.clicked(b) && !on) hit = i;
     }
     ui.unclip();
     if (hit >= 0) { pick(hit); return; }
     // what is picked, in a sentence
     ui.box(help, bg);
-    ui.rule(help.x, help.y, help.w);
-    ui.text(Font::Title, 20, help.x + 20, help.y + 14, now ? now->name : gone ? "Pick a look" : "Your own look", hi);
     std::string t = now ? now->why : "Pick a preset to try it. This look is kept and one click brings it back.";
     if (gone) t = var("ui_preset") + " is no longer in the list. Pick another one, or go back to your own look.";
     if (edited) t = "You changed this preset. Picking another one drops the changes, unless you keep them.";
     if (now && !parts) t = "Nothing is taken over. Switch on a part above the list.";
-    ui.paragraph(Font::Body, 17, help.x + 20, help.y + 44, help.w - 40, t, dim);
+    ui.paragraph(Font::Body, 18, help.x + 24, help.y + 18, help.w - (edited ? 340 : 72), t, dim);
     if (edited) {
-        float lx = help.x + help.w - 20;
-        if (ui.link(lx, help.y + 14, "Reset", true)) usePreset(now);
-        if (ui.link(lx, help.y + 14, "Keep as my own look", true)) {
+        float lx = help.x + help.w - 48;
+        if (ui.link(lx, help.y + 20, "Reset", true)) usePreset(now);
+        if (ui.link(lx, help.y + 20, "Keep as my own look", true)) {
             keepOwnLook(parts);
             set("ui_preset", "");
             ui.toast("This is your own look now");

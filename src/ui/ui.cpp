@@ -56,8 +56,8 @@ bool Ui::button(Rect q, std::string_view label, Kind k, bool enabled) {
         fg = mute;
     } else if (h)
         fill = k == Primary ? mix(accent, {255, 255, 255, 255}, down ? 0.1f : 0.25f) : down ? theme::hair : hover;
-    box(q, fill);
-    const float size = std::clamp(q.h * 0.42f, 16.0f, 24.0f);
+    box(q, fill, theme::round);
+    const float size = std::clamp(q.h * 0.42f, 17.0f, 22.0f);
     textFit(Font::Title, size, q.x + q.w / 2, q.y + q.h / 2 - size * 0.56f, q.w - 12, label, fg, 1);
     return h && pressed;
 }
@@ -69,15 +69,58 @@ bool Ui::link(float& x, float y, std::string_view label, bool right, float size)
     const bool h = hot(q);
     if (h) cursorHand = true;
     text(Font::Strong, size, x, y, label, h ? hi : dim);
-    box({x, y + size + 3, w, 1}, h ? hi : theme::hair);
     x += right ? -24 : w + 24;
     return h && pressed;
 }
 
+bool Ui::toggle(float right, float y, bool on) {
+    const Rect q{right - 46, y, 46, 26};
+    const bool h = hot({q.x - 8, q.y - 8, q.w + 16, q.h + 16});
+    if (h) cursorHand = true;
+    const float k = anim(id("switch", int(q.x) * 4096 + int(q.y)), on ? 1.0f : 0.0f, 45);
+    box(q, mix(h ? theme::hair : pick, accent, k), 13);
+    const float kx = q.x + 3 + k * 20;
+    box({kx, q.y + 3, 20, 20}, mix(dim, {255, 255, 255, 255}, k), 10);
+    return h && pressed;
+}
+
+int Ui::segments(Rect q, const std::vector<std::string>& opt, int sel) {
+    int out = -1;
+    box(q, panel, theme::round);
+    const float w = (q.w - 6) / float(opt.size());
+    for (size_t n = 0; n < opt.size(); n++) {
+        const Rect c{q.x + 3 + float(n) * w, q.y + 3, w, q.h - 6};
+        const bool on = int(n) == sel, ho = hot(c);
+        if (ho) cursorHand = true;
+        if (on) box(c, {64, 68, 76, 255}, theme::round - 1);
+        text(Font::Strong, 18, c.x + w / 2, c.y + c.h / 2 - 11, opt[n], on || ho ? hi : dim, 1);
+        if (ho && pressed && !on) out = int(n);
+    }
+    return out;
+}
+
+int Ui::stepper(float right, float y, float w, const std::string& now) {
+    int out = 0;
+    for (int k : {-1, 1}) {
+        const Rect b{k < 0 ? right - w : right - 30, y, 30, 32};
+        const bool h = hot(b);
+        if (h) { cursorHand = true; box(b, hover, theme::round); }
+        icon(k < 0 ? "\uE76B" : "\uE76C", 13, b.x + 15, y + 16, h ? hi : dim);
+        if (h && pressed) out = k;
+    }
+    textFit(Font::Strong, 19, right - w / 2, y + 5, w - 64, now, hi, 1);
+    return out;
+}
+
+float Ui::choiceWidth(const std::vector<std::string>& opt) const {
+    float w = 0;
+    for (auto& o : opt) w += width(Font::Strong, 18, o) + 24;
+    return w;
+}
+
 int Ui::choice(float x, float y, const std::vector<std::string>& opt, int sel, float maxW, float h) {
-    float need = 0, pad = 13, size = 18;
-    for (auto& o : opt) need += width(Font::Strong, size, o) + pad * 2;
-    if (need > maxW) {   // tight rows give up padding first, then size
+    float pad = 12, size = 18;
+    if (const float need = choiceWidth(opt); need > maxW) {   // tight rows give up padding first, then size
         pad = std::max(pad - (need - maxW) / (2 * float(opt.size())), 5.0f);
         float w = 0;
         for (auto& o : opt) w += width(Font::Strong, size, o) + pad * 2;
@@ -89,8 +132,8 @@ int Ui::choice(float x, float y, const std::vector<std::string>& opt, int sel, f
         const Rect c{x, y, w, h};
         const bool on = int(n) == sel, ho = hot(c);
         if (ho) cursorHand = true;
-        box(c, on ? hi : ho ? hover : panel);
-        text(Font::Strong, size, x + w / 2, y + h / 2 - size * 0.58f, opt[n], on ? ink : ho ? hi : dim, 1);
+        if (on) box(c, pick, theme::round);
+        text(Font::Strong, size, x + w / 2, y + h / 2 - size * 0.58f, opt[n], on || ho ? hi : mute, 1);
         if (ho && pressed && !on) out = int(n);
         x += w;
     }
@@ -98,8 +141,8 @@ int Ui::choice(float x, float y, const std::vector<std::string>& opt, int sel, f
 }
 
 bool Ui::slider(Rect q, float& v, float lo, float top, float step, int i, const char* fmt) {
-    const float vw = 78, tx = q.x + vw + 16, tw = q.w - vw - 16, cy = q.y + q.h / 2;
-    const Rect val{q.x, cy - 16, vw, 32}, area{tx - 8, q.y, tw + 16, q.h};
+    const float vw = 72, tx = q.x + 8, tw = q.w - vw - 24, cy = q.y + q.h / 2;
+    const Rect val{q.x + q.w - vw, cy - 16, vw, 32}, area{tx - 8, q.y, tw + 16, q.h};
     bool ch = false;
     if (typingId_ == i && editing != &typing_) typingId_ = 0;
     const bool typing = typingId_ == i;
@@ -126,14 +169,14 @@ bool Ui::slider(Rect q, float& v, float lo, float top, float step, int i, const 
         if (n != v) { v = std::clamp(n, lo, top); ch = true; }
     } else if (h && wheel != 0 && key == "CTRLWHEEL") { v = std::clamp(v + (wheel > 0 ? step : -step), lo, top); ch = true; }
     const float k = std::clamp((v - lo) / (top - lo), 0.0f, 1.0f);
-    box(val, typing ? bg : hot(val) ? hover : panel, 0, typing ? hi : clear);
+    if (typing || hot(val)) box(val, typing ? bg : hover, theme::round, typing ? hi : clear);
     if (typing)
-        text(Font::Number, 19, q.x + vw / 2, cy - 11, typing_ + (caretOn() ? "|" : " "), hi, 1);
+        text(Font::Strong, 19, q.x + q.w - 8, cy - 11, typing_ + (caretOn() ? "|" : " "), hi, 2);
     else
-        text(Font::Number, 19, q.x + vw / 2, cy - 11, strf(fmt, double(v)), hi, 1);   // NOLINT: from the settings table
-    box({tx, cy - 1, tw, 2}, theme::hair);
-    box({tx, cy - 1, tw * k, 2}, dim);
-    box({tx + tw * k - 3, cy - 11, 6, 22}, h || d ? Color{255, 255, 255, 255} : hi);
+        text(Font::Strong, 19, q.x + q.w - 8, cy - 11, strf(fmt, double(v)), hi, 2);   // NOLINT: from the settings table
+    box({tx, cy - 2, tw, 4}, theme::hair, 2);
+    box({tx, cy - 2, tw * k, 4}, h || d ? hi : dim, 2);
+    box({tx + tw * k - 8, cy - 8, 16, 16}, h || d ? Color{255, 255, 255, 255} : hi, 8);
     return ch;
 }
 
@@ -147,7 +190,7 @@ bool Ui::field(Rect q, std::string& v, std::string_view hint) {
         } else if (e) { editing = nullptr; e = false; }
     }
     if (h) cursorHand = true;
-    box(q, e ? bg : h ? hover : panel, 0, e ? hi : clear);
+    box(q, e ? bg : h ? hover : panel, theme::round, e ? theme::hair : clear, 2);
     clip({q.x + 12, q.y, q.w - 22, q.h});
     const float sz = 18, y = q.y + q.h / 2 - 11, mw = q.w - 28, w = width(Font::Body, sz, v),
         off = e && w > mw ? w - mw : 0;
@@ -182,7 +225,7 @@ float Ui::scroll(Rect v, float content, int i) {
     if (drag_ == i && down) to = std::clamp((at().y - grab_ - v.y) / (v.h - th), 0.0f, 1.0f) * mx;
     to = std::clamp(to, 0.0f, mx);
     const float p = anim(i + 8, to, 45);
-    box({bx, v.y + (v.h - th) * (p / mx), 4, th}, h || drag_ == i ? hi : theme::hair);
+    box({bx, v.y + (v.h - th) * (p / mx), 4, th}, h || drag_ == i ? dim : theme::hair, 2);
     return std::round(p * s) / s;
 }
 
@@ -191,8 +234,8 @@ void Ui::drawTooltip() {
     const float w = width(Font::Body, 16, tip) + 20;
     const Vec2 m = at();
     const float x = std::min(m.x + 14, W - w - 8), y = m.y + 22 + 30 > H ? m.y - 40 : m.y + 22;
-    box({x, y, w, 30}, hi);
-    text(Font::Body, 16, x + 10, y + 6, tip, ink);
+    box({x, y, w, 30}, {56, 60, 68, 255}, theme::round);
+    text(Font::Body, 16, x + 10, y + 6, tip, hi);
 }
 
 void Ui::drawToasts() {
@@ -204,7 +247,7 @@ void Ui::drawToasts() {
         if (k <= 0) continue;
         const float w = width(Font::Strong, 19, t.t) + 40;
         y -= 48;
-        box({W / 2 - w / 2, y, w, 40}, a(panel, int(250 * k)), 0, a(theme::hair, int(255 * k)));
+        box({W / 2 - w / 2, y, w, 40}, a({40, 43, 49, 255}, int(250 * k)), 8);
         text(Font::Strong, 19, W / 2, y + 9, t.t, a(t.c, int(255 * k)), 1);
     }
     std::erase_if(toasts_, [](auto& t) { return t.age > 4600; });

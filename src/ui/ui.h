@@ -1,15 +1,17 @@
 // Interface toolkit: one set of colours, sizes and controls used by every screen.
 // Layout is written for a 1080-unit-high canvas and scaled to whole pixels.
 //
-// The rules: flat and square, nothing is boxed that is not a control. What is selected is inverted, light with dark
-// text. Orange means one thing: the main action, or the player's own numbers. Green, yellow and red only judge a value.
+// The rules: two levels and never more, a place and what is in it. Nothing gets a box that is not selected or pressed.
+// Three sizes of writing: titles, text and notes. Orange means one thing: the main action, or the player's own numbers.
+// Green, yellow and red only judge a value.
 #pragma once
 #include "render/renderer.h"
 #include <deque>
 
 namespace theme {
-    constexpr Color bg{17, 18, 19, 255}, panel{31, 32, 34, 255}, hover{43, 44, 47, 255}, hair{54, 55, 58, 255};
-    constexpr Color hi{238, 234, 226, 255}, dim{180, 176, 169, 255}, mute{140, 136, 130, 255};
+    constexpr Color bg{14, 15, 17, 255}, panel{24, 26, 29, 255}, hover{34, 36, 40, 255}, hair{44, 47, 52, 255}, pick{43, 46, 52, 255};
+    constexpr Color hi{240, 240, 242, 255}, dim{172, 174, 180, 255}, mute{118, 121, 129, 255};
+    constexpr float round = 6;   // corners of everything that can be clicked
     constexpr Color accent{255, 106, 43, 255}, ink{20, 16, 14, 255};
     constexpr Color good{120, 204, 128, 255}, warn{238, 194, 74, 255}, bad{242, 78, 92, 255}, blue{108, 160, 250, 255},
         clear{0, 0, 0, 0};
@@ -97,9 +99,11 @@ public:
         r.label(Font::Icon, size * s, cx * s + ox, (cy - size / 2) * s + oy, g, c, 1);
     }
 
-    void image(Rect q, int mat, Color c, float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1) {
-        r.image(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), mat, c, 0, u0, v0, u1, v1);
+    void image(Rect q, int mat, Color c, float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1, float rad = 0) {
+        r.image(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), mat, c, rad * s, u0, v0, u1, v1);
     }
+
+    void row(Rect q, bool on, bool warm) { if (on || warm) box(q, on ? theme::pick : theme::panel, theme::round); }   // a line of a list
 
     void line(float x0, float y0, float x1, float y1, float w, Color c) {
         r.line(x0 * s + ox, y0 * s + oy, x1 * s + ox, y1 * s + oy, std::max(w * s, 1.0f), c);
@@ -153,7 +157,11 @@ public:
     bool button(Rect q, std::string_view label, Kind k = Secondary, bool enabled = true);
     // plain text button; moves x past it
     bool link(float& x, float y, std::string_view label, bool rightAligned = false, float size = 18);
-    // options side by side, the chosen one inverted; returns the clicked one or -1
+    bool toggle(float right, float y, bool on);   // a switch, by its right edge; true when clicked
+    int segments(Rect q, const std::vector<std::string>& opt, int sel);   // two or three ways to see a page
+    int stepper(float right, float y, float w, const std::string& now);   // one of many: -1 and 1 for the arrows
+    float choiceWidth(const std::vector<std::string>& opt) const;
+    // options side by side as plain words, the chosen one marked; returns the clicked one or -1
     int choice(float x, float y, const std::vector<std::string>& opt, int sel, float maxW = 1e6f, float h = 32);
     // value box, which can be typed into, then a track
     bool slider(Rect q, float& v, float lo, float hi, float step, int i, const char* fmt);

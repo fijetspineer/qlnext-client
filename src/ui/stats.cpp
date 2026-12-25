@@ -164,8 +164,8 @@ void Menu::statsPage(Rect q) {
             auto& x = f[N - 1 - k];
             const Rect b{q.x, ry, lw - 10, 34};
             const bool on = int(k) == si;
-            if (on || ui.hot(b)) ui.box(b, on ? hi : panel);
-            const Color c1 = on ? ink : hi, c2 = on ? ink : dim;
+            ui.row(b, on, ui.hot(b));
+            const Color c1 = on ? hi : hi, c2 = on ? hi : dim;
             ui.textFit(Font::Strong, 18, q.x + 12, ry + 7, lw * 0.30f, on ? stripColors(x.opponent) : x.opponent, c1);
             ui.text(Font::Number, 18, c[0], ry + 7, x.theirShots > 0 ? strf("%.0f / %.0f%%", double(x.accuracy()), double(x.theirAccuracy()))
                 : strf("%.0f%%", double(x.accuracy())), c1, 2);
@@ -174,7 +174,7 @@ void Menu::statsPage(Rect q) {
             ui.text(Font::Body, 18, c[3], ry + 7, !x.aimed ? "" : std::fabs(x.behind) < 0.5f ? "on it"
                 : strf("%.0f %s", double(std::fabs(x.behind)), x.behind > 0 ? "behind" : "ahead"), c2, 2);
             ui.text(Font::Strong, 18, c[4], ry + 7, x.won > 0 ? "Won" : x.won < 0 ? "Lost" : "Broke off",
-                on ? ink : x.won > 0 ? good : x.won < 0 ? bad : mute, 2);
+                on ? hi : x.won > 0 ? good : x.won < 0 ? bad : mute, 2);
             if (ui.clicked(b)) fightSel_ = int(k);
         }
         ui.unclip();

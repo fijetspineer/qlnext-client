@@ -24,7 +24,7 @@ enum Weapon {
     WP_GRAPPLE, WP_NAILGUN, WP_PROX, WP_CHAINGUN, WP_HMG, WP_COUNT
 };
 enum Team { TEAM_FREE, TEAM_RED, TEAM_BLUE, TEAM_SPEC };
-enum ConfigIndex { CS_SERVERINFO = 0, CS_SYSTEMINFO = 1, CS_WARMUP = 5, CS_SCORES1 = 6, CS_SCORES2 = 7,
+enum ConfigIndex { CS_SERVERINFO = 0, CS_SYSTEMINFO = 1, CS_WARMUP = 5, CS_SCORES1 = 6, CS_SCORES2 = 7, CS_VOTE_TIME = 8, CS_VOTE_STRING, CS_VOTE_YES, CS_VOTE_NO,
     CS_LEVEL_START = 13, CS_MODELS = 17, CS_SOUNDS = 274, CS_PLAYERS = 529, CS_LOCATIONS = 593, CS_ROUND = 661,
     CS_PMOVE = 681 };
 constexpr u32 EF_DEAD = 1, EF_TELEPORT = 4, EF_NODRAW = 0x80, EF_FIRING = 0x100;
@@ -40,6 +40,8 @@ struct RosterLine {
     std::string name;
     int team = 0, score = 0, ping = -1;
     bool self = false;
+    u64 steam = 0;
+    std::string model;
 };
 struct ScoreLine {
     int client = -1, score = 0, ping = 0, time = 0, kills = 0, deaths = 0, accuracy = 0, damage = 0;
@@ -104,6 +106,7 @@ public:
     struct { int right = 0, wrong = 0, missed = 0; double lead = 0; } guessStats;
     bool showAcc = false;
     bool hidden = false;   // keep playing, but let the preview draw this frame
+    std::function<int(u64 steam, bool large)> pictureOf;   // a material with somebody's Steam picture, below 0 while there is none
     bool attention = false;   // a match is starting, it is your turn, or somebody said your name
     void loadBackdrop(const std::string& map);
     bool hasMap() const { return mapLoaded_; }
@@ -133,7 +136,7 @@ public:
     float lastError = 0;
     // where client and server disagreed
     struct {
-        int checked = 0, weapon = 0, steps = 0, ammo = 0, padUsed = 0, shots = 0, taken = 0, rails = 0;
+        int checked = 0, weapon = 0, steps = 0, ammo = 0, padUsed = 0, padHeard = 0, shots = 0, taken = 0, rails = 0;
         float off = 0, ahead = 0;
     } predictStats;
     // What the player set for the weapon in hand.
@@ -182,6 +185,7 @@ private:
         bool valid = false;
         std::string name, model, head;
         int team = 0, c1 = 7, c2 = 7;
+        u64 steam = 0;
     };
     struct Fx {
         int mat;
@@ -256,12 +260,15 @@ private:
     void drawMissile(int weapon, int num, Vec3 p, Vec3 dir, Vec3 angles, double t);
     void touchPads(PlayerState& ps, const Pmove& pm) const;
     void ownEvents(const Pmove& pm, int cmdTime, double t);
+    std::array<double, 64> padHeard_ = [] { std::array<double, 64> a; a.fill(-1e9); return a; }();
     int eventCmd_ = 0;
     void puff(int mat, Vec3 p, Vec3 v, float ms, float r0, float r1, Color a, Color b, float grav = 0);
     void beamPoly(int mat, Vec3 a, Vec3 b, float w, Color c, float texScale);
     void sprite(int mat, Vec3 p, float r, Color c, float rot = 0, double time = 0);
     Color weaponColor(int client);
     bool isEnemy(int client) const;
+    int asIf_ = -1;   // while loading: every model as an enemy (1) and as a teammate (0)
+    void face(Rect q, int client);
     void predictFire(double t);
     void viewWeapon(double t);
     void beamOnWall(Vec3 p, double t);
@@ -324,7 +331,15 @@ private:
     void hudFight(double t);
     void hudScores(double t);
     void hudMessages(double t);
-    void hudPerf(double t, double ms);
+    void hudPerf();
+    void perfStep(double ms);
+    void hudPlums(double t);
+    void hudSimple(double t, bool playing);
+    void hudSimpleName(double t);
+    void hudSimpleMessages(double t);
+    std::string noticeLine(double t), voteLine(double t);
+    double fps_ = 0, hurtByAt_ = -1e9;
+    int hurtBy_ = -1, hurtEvent_ = 0, hudLimit_ = 0;
     void hudNames(double t);
     void hudTeam(double t);
     void hudItems(double t);

@@ -4,6 +4,7 @@
 // values that matter mid-fight are thick bars that can be read without looking away from the target.
 #include "game/cgame.h"
 #include <ctime>
+#include <utility>
 using namespace theme;
 
 static Color fade(Color c, double k) { c.a = u8(std::clamp(double(c.a) * k, 0.0, 255.0)); return c; }
@@ -37,20 +38,18 @@ void ClientGame::hudCrosshair(double t) {
     if (pred_.stats[STAT_HEALTH] <= 0) return;
     auto& u = u_;
     const float cx = u.W / 2, cy = u.H / 2;
-    const CrosshairState st{t, hitTime_, killAt_, hitDamage_, std::max(soundStreak_, fights.streak), true};
+    const CrosshairState st{t, hitTime_, killAt_, true};
     static u64 chRev = ~0ull;
     static int chWeap = -1;
     static Crosshair chCached{};
-    static CrosshairReaction rxCached{};
     const int curWeap = weaponInHand();
     if (chRev != con_.revision || chWeap != curWeap) {
         chRev = con_.revision;
         chWeap = curWeap;
         chCached = crosshairFromSettings(con_);
-        if (const std::string own = tune().crosshair; !own.empty()) crosshairFromCode(own, chCached);
-        rxCached = reactionFromSettings(con_);
+        if (const std::string own = tune().crosshair; !own.empty()) chCached.shape = std::clamp(atoi(own.c_str()), 0, CROSS_END - 1);
     }
-    drawCrosshairAt(r_, chCached, rxCached, st, float(r_.width()) / 2, float(r_.height()) / 2);
+    drawCrosshairAt(r_, chCached, st, float(r_.width()) / 2, float(r_.height()) / 2);
     if (con_.find("cg_streakCounter")->i && fights.streak >= 3 && t - streakAt_ >= 0 && t - streakAt_ < 500) {
         const float k = std::min(float(fights.streak) / 18, 1.0f), sz = std::round((20 + 16 * k) * 0.5f) * 2.0f;
         const std::string n = std::to_string(fights.streak);
@@ -303,6 +302,8 @@ void ClientGame::syncHudCs() {
     const std::string wt = infoValue(wu, "time");
     hudWarmup_ = wt.empty() ? atoi(wu.c_str()) : atoi(wt.c_str());
     hudLevelStart_ = atoi(gs_.cs[CS_LEVEL_START].c_str());
+    for (auto k : {hudGametype_ == 4 ? "roundlimit" : "fraglimit", "fraglimit", "scorelimit", "capturelimit", "roundlimit"})
+        if ((hudLimit_ = atoi(infoValue(gs_.cs[CS_SERVERINFO], k).c_str())) > 0) break;
 }
 
 void ClientGame::hudMatch(double t) {
@@ -496,6 +497,10 @@ void ClientGame::hudMessages(double t) {
             cy -= 28;
             shown++;
         }
+}
+
+void ClientGame::hudPlums(double t) {
+    auto& u = u_;
     for (auto& q : plums_) {
         const float k = float((t - q.start) / 900);
         if (k < 0) continue;
@@ -509,8 +514,7 @@ void ClientGame::hudMessages(double t) {
             u.text(Font::Number, sz, x / u.s + 1.5f, yy / u.s + 1.5f, val, fade({0, 0, 0, 220}, 1 - k * k), 1);
             u.text(Font::Number, sz, x / u.s, yy / u.s, val, fade(q.c, 1 - k * k), 1);
         }
-    }
-}
+    }}
 
 void ClientGame::hudNames(double t) {
     if (!cur_) return;
@@ -536,7 +540,7 @@ void ClientGame::hudNames(double t) {
     }
     const int me = clients_[size_t(pred_.clientNum & 63)].team;
     const double q = t - crossTime_;
-    if (crossClient_ >= 0 && q >= 0 && q < 500) {
+    if (crossClient_ >= 0 && q >= 0 && q < 500 && con_.find("cg_hudStyle")->i) {
         const bool en = isEnemy(crossClient_);
         if (!en || con_.find("cg_enemyCrosshairNames")->i) {
             const double k = std::min(1.0, (500 - q) / 250);
@@ -572,6 +576,8 @@ std::vector<RosterLine> ClientGame::roster() const {
         l.client = i;
         l.name = c.name;
         l.team = c.team;
+        l.steam = c.steam;
+        l.model = c.model;
         l.self = haveState_ && i == pred_.clientNum;
         for (auto& s : scores_) if (s.client == i) { l.score = s.score; l.ping = s.ping; }
         v.push_back(l);
@@ -580,6 +586,17 @@ std::vector<RosterLine> ClientGame::roster() const {
         return x.team != y.team ? x.team < y.team : x.score != y.score ? x.score > y.score : x.client < y.client;
     });
     return v;
+}
+
+// Somebody's Steam picture. Bots, and people whose picture is still on its way, get the icon of their model.
+void ClientGame::face(Rect q, int client) {
+    const Client& c = clients_[size_t(client)];
+    int m = pictureOf ? pictureOf(c.steam, false) : -1;
+    if (m < 0 && !c.model.empty()) {
+        m = r_.registerMaterial("models/players/" + c.model.substr(0, c.model.find('/')) + "/icon_default", Surface::Ui);
+        if (!r_.imageReady(m)) m = -1;
+    }
+    if (m >= 0) u_.image(q, m, {255, 255, 255, 255});
 }
 
 void ClientGame::hudScores(double) {
@@ -600,7 +617,7 @@ void ClientGame::hudScores(double) {
     const float w = teams ? 1400 : 900, rh = n0 > 14 ? 30 : 36, x0 = (u.W - w) / 2,
         tot = 100 + (teams ? 54 : 0) + 34 + float(std::max(n0, 1)) * rh + (count[TEAM_SPEC] ? 52 : 16),
         y0 = std::max((u.H - tot) * 0.38f, 84.0f);
-    u.box({x0, y0, w, tot}, {17, 18, 19, 244});
+    u.box({x0, y0, w, tot}, {14, 15, 17, 246}, 8);
     const std::string map = gs_.cs[3].empty() ? mapName : gs_.cs[3];
     u.textFit(Font::Display, 36, x0 + 24, y0 + 14, w - 240, map, kText);
     u.textFit(Font::Body, 18, x0 + 24, y0 + 58, w - 240, infoValue(gs_.cs[0], "sv_hostname"), dim);
@@ -626,12 +643,13 @@ void ClientGame::hudScores(double) {
             auto& ci = clients_[size_t(s.client)];
             if (!ci.valid || ci.team != team) continue;
             const bool me = s.client == pred_.clientNum;
-            const Color k = me ? ink : s.alive ? kText : mute, k2 = me ? ink : s.alive ? dim : mute;
-            if (me) u.box({x + 12, y, cw - 24, rh}, kText);
+            const Color k = me || s.alive ? theme::hi : mute, k2 = me ? theme::hi : s.alive ? dim : mute;
+            if (me) u.box({x + 12, y, cw - 24, rh - 2}, pick, 5);
             const float ty = y + (rh - 24) / 2;
-            u.textFit(Font::Strong, 19, x + 24, ty, cw - 490, me || !s.alive ? stripColors(ci.name) : ci.name, k);
+            face({x + 20, y + 4, rh - 8, rh - 8}, s.client);
+            u.textFit(Font::Strong, 19, x + 20 + rh, ty, cw - 486 - rh, me || !s.alive ? stripColors(ci.name) : ci.name, k);
             u.text(Font::Number, 19, x + c[0], ty, s.ping < 0 ? "-" : std::to_string(s.ping),
-                me ? ink : s.ping > 120 ? bad : s.ping > 80 ? warn : k2, 2);
+                s.ping > 120 ? bad : s.ping > 80 ? warn : k2, 2);
             u.text(Font::Number, 19, x + c[1], ty, std::to_string(s.time), k2, 2);
             u.text(Font::Number, 19, x + c[2], ty, s.accuracy ? strf("%d%%", s.accuracy) : "-", k2, 2);
             u.text(Font::Number, 19, x + c[3], ty, s.kills || s.deaths ? strf("%d / %d", s.kills, s.deaths) : "-", k2,
@@ -644,11 +662,16 @@ void ClientGame::hudScores(double) {
     };
     const float y = teams ? std::max(column(TEAM_RED, x0, w / 2), column(TEAM_BLUE, x0 + w / 2, w / 2))
         : column(TEAM_FREE, x0, w);
-    std::string sp;
-    for (auto& c : clients_) if (c.valid && c.team == TEAM_SPEC) sp += (sp.empty() ? "" : "^7,  ") + c.name;
-    if (!sp.empty()) {
-        const float l = u.text(Font::Body, 18, x0 + 24, y + 16, "Watching", mute);
-        u.textFit(Font::Body, 18, x0 + 40 + l, y + 16, w - 64 - l, sp, dim);
+    if (count[TEAM_SPEC]) {
+        float sx = x0 + 24 + u.text(Font::Body, 18, x0 + 24, y + 16, "Watching", mute) + 16;
+        for (int i = 0; i < 64; i++) {
+            const Client& c = clients_[size_t(i)];
+            if (!c.valid || c.team != TEAM_SPEC) continue;
+            const float nw = u.width(Font::Body, 18, c.name);
+            if (sx + 30 + nw > x0 + w - 24) { u.text(Font::Body, 18, sx, y + 16, "...", mute); break; }
+            face({sx, y + 15, 24, 24}, i);
+            sx += 30 + u.text(Font::Body, 18, sx + 30, y + 16, c.name, dim) + 18;
+        }
     }
 }
 
@@ -671,40 +694,53 @@ void ClientGame::hudAccuracy(double t) {
 }
 
 // ---- performance, speed, keys --------------------------------------------------------------------------------------
-void ClientGame::hudPerf(double, double ms) {
-    auto& u = u_;
-    const float cx = u.W / 2;
-    static double acc = 0, shown = 0, low = 0;
-    static int n = 0, clkH = 0, clkM = -1;
+// Frames per second and the last twelve seconds of the connection, counted whatever is shown.
+static double g_low = 0;
+void ClientGame::perfStep(double ms) {
+    static double acc = 0;
+    static int n = 0;
     static std::vector<float> win;
-    static std::string cachedLine;
-    static u64 cachedKey = ~0ull;
-    const bool drawClk = con_.find("cg_drawClock")->i != 0;
-    const bool drawFps = con_.find("cg_drawFPS")->i != 0;
-    const int lag = con_.find("cg_lagometer")->i;
     acc += ms;
     if (win.capacity() < 8192) win.reserve(8192);
     if (win.size() < 16384) win.push_back(float(ms));
     n++;
-    if (acc >= 250 || (drawClk && clkM < 0)) {
-        if (acc >= 250) {
-            shown = n * 1000 / acc;
-            if (!win.empty()) {
-                const size_t k = win.size() - std::max<size_t>(1, win.size() / 100);
-                std::nth_element(win.begin(), win.begin() + long(k), win.end());
-                double sum = 0;
-                for (size_t i = k; i < win.size(); i++) sum += win[i];
-                const double avg1 = sum / double(win.size() - k);
-                low = avg1 > 0 ? 1000.0 / avg1 : shown;
-            }
-            win.clear();
-            acc = 0;
-            n = 0;
+    if (acc >= 250) {
+        fps_ = n * 1000 / acc;
+        if (!win.empty()) {
+            const size_t k = win.size() - std::max<size_t>(1, win.size() / 100);
+            std::nth_element(win.begin(), win.begin() + long(k), win.end());
+            double sum = 0;
+            for (size_t i = k; i < win.size(); i++) sum += win[i];
+            const double avg1 = sum / double(win.size() - k);
+            g_low = avg1 > 0 ? 1000.0 / avg1 : fps_;
         }
-        if (drawClk) {
-            const time_t now = ::time(nullptr);
-            if (const tm* c = localtime(&now)) { clkH = c->tm_hour; clkM = c->tm_min; }
-        }
+        win.clear();
+        acc = 0;
+        n = 0;
+    }
+    if (net.live && now_ - lagAt_ > 100) {
+        lagAt_ = now_;
+        lag_.push_back({net.ping, net.loss});
+        if (lag_.size() > 118) lag_.pop_front();
+    }
+    if (now_ < lagAt_) lagAt_ = now_;
+}
+
+void ClientGame::hudPerf() {
+    auto& u = u_;
+    const float cx = u.W / 2;
+    static int clkH = 0, clkM = -1;
+    static i64 clkAt = 0;
+    static std::string cachedLine;
+    static u64 cachedKey = ~0ull;
+    const double shown = fps_, low = g_low;
+    const bool drawClk = con_.find("cg_drawClock")->i != 0;
+    const bool drawFps = con_.find("cg_drawFPS")->i != 0;
+    const int lag = con_.find("cg_lagometer")->i;
+    if (const i64 at = nowNs(); drawClk && at - clkAt > 250000000LL) {
+        clkAt = at;
+        const time_t now = ::time(nullptr);
+        if (const tm* c = localtime(&now)) { clkH = c->tm_hour; clkM = c->tm_min; }
     }
     const bool trouble = net.live && (net.loss > 0.5f || net.ping > 120);
     const int iShown = int(shown + 0.5), iLow = int(low + 0.5), iLoss = int(net.loss * 10.0f + 0.5f);
@@ -725,12 +761,6 @@ void ClientGame::hudPerf(double, double ms) {
         u.box({u.W - w, u.H - 27, w, 27}, kPanel);
         u.text(Font::Number, 17, u.W - 12, u.H - 23, cachedLine, trouble ? bad : dim, 2);
     }
-    if (net.live && now_ - lagAt_ > 100) {
-        lagAt_ = now_;
-        lag_.push_back({net.ping, net.loss});
-        if (lag_.size() > 118) lag_.pop_front();
-    }
-    if (now_ < lagAt_) lagAt_ = now_;
     if (lag > 1 && net.live) {   // the last twelve seconds: ping, red where something got lost
         const float gw = 236, gh = 40, x = u.W - gw, y = u.H - 27 - gh;
         u.box({x, y, gw, gh}, kPanel);
@@ -791,6 +821,22 @@ void ClientGame::hud(double t, double ms) {
     }
     const bool board = pred_.pm_type == PM_INTERMISSION || showScores,
         playing = pred_.pm_type != PM_SPECTATOR || (pred_.pm_flags & PMF_FOLLOW);
+    perfStep(ms);
+    if (!con_.find("cg_hudStyle")->i) {
+        if (!board) {
+            hudItems(t);
+            hudNames(t);
+            hudSimpleName(t);
+            if (playing) hudCrosshair(t);
+            hudSimple(t, playing);
+            hudTeam(t);
+            hudAccuracy(t);
+        }
+        hudPlums(t);
+        hudSimpleMessages(t);
+        if (board) hudScores(t);
+        return;
+    }
     if (!board) {
         hudItems(t);
         hudNames(t);
@@ -804,8 +850,9 @@ void ClientGame::hud(double t, double ms) {
         hudNotices(t);
         hudAccuracy(t);
     }
+    hudPlums(t);
     hudMessages(t);
-    hudPerf(t, ms);
+    hudPerf();
     if (board) hudScores(t);
 }
 
@@ -884,21 +931,45 @@ void ClientGame::hudPreview(Rect px) {
     const float scale = std::clamp(con_.find("cg_hudScale")->f, 0.5f, 2.0f);
     u_.r.clip(px.x, px.y, px.w, px.h);
     u_.window(px, px.w / 1240 * scale);
-    if (con_.find("cg_hudVitals")->i < 3) hudVitals(t);
-    if (con_.find("cg_hudTop")->i) hudMatch(t);
-    hudFight(t);
+    const bool simple = !con_.find("cg_hudStyle")->i;
+    if (simple) {
+        const auto lag = lag_;
+        const auto limits = match_;
+        lag_.clear();
+        for (int i = 0; i < 54; i++) lag_.push_back({i < 34 ? 24 + i * 2 : 92 - (i - 34) * 2, 0});
+        net.live = true;
+        const int ping = std::exchange(net.ping, 42);
+        match_.fraglimit = 50;
+        match_.timelimit = 0;
+        hurtBy_ = 1;
+        hurtByAt_ = t;
+        hurtEvent_ = pred_.damageEvent;
+        const Client other = std::exchange(clients_[1], clients_[0]);
+        clients_[1].name = "Rival";
+        hudSimple(t, true);
+        clients_[1] = other;
+        hurtBy_ = -1;
+        net.ping = ping;
+        match_ = limits;
+        lag_ = lag;
+        net.live = false;
+    } else {
+        if (con_.find("cg_hudVitals")->i < 3) hudVitals(t);
+        if (con_.find("cg_hudTop")->i) hudMatch(t);
+        hudFight(t);
+    }
     const auto lines = lines_;
     lines_ = {{"^2Rival^7: gg", t - 1000, true}};
     const auto plums = std::move(plums_);
     plums_.clear();
     const std::string center = std::move(center_);
     center_.clear();
-    hudMessages(t);
+    if (simple) hudSimpleMessages(t); else hudMessages(t);
     lines_ = lines;
     plums_ = plums;
     center_ = center;
-    hudPerf(t, 0.4);
-    if (con_.find("cg_streakCounter")->i)
+    if (!simple) hudPerf();
+    if (con_.find("cg_streakCounter")->i && !simple)
         u_.text(Font::Number, 28, u_.W / 2 + 40, u_.H / 2 - 16, "9", mix(kText, kAccent, 0.5f));
     u_.r.unclip();
     u_.window({0, 0, float(r_.width()), float(r_.height())}, u_.s);

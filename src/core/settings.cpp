@@ -34,7 +34,8 @@ int settingPart(const std::string& n0) {
     if (among(n, {"com_maxfps", "rate", "r_fullscreen", "r_vsync", "r_swapinterval", "r_mode", "r_msaa",
         "r_renderscale", "r_lowlatency"}) || n.starts_with("cl_"))
         return PART_SYSTEM;
-    if (n.starts_with("s_") || n.starts_with("cg_announcer") || among(n, {"cg_hitbeep", "cg_killbeep", "cg_hitsound", "cg_hitvolume", "cg_hitpitch",
+    if (n == "ui_advanced") return PART_STATE;
+    if (n.starts_with("s_") || n == "ui_sound" || n.starts_with("cg_announcer") || among(n, {"cg_hitbeep", "cg_killbeep", "cg_hitsound", "cg_hitvolume", "cg_hitpitch",
         "cg_hittune", "cg_killsound", "cg_killvolume", "cg_killtune", "cg_buzzersound", "cg_isolate",
         "cg_lowammowarningsound", "cg_lowammowarningpercentile", "cg_chatbeep", "cg_teamchatbeep"}))
         return PART_SOUND;
@@ -46,17 +47,15 @@ int settingPart(const std::string& n0) {
 // Settings the original does not have. Old configs contain some of these names from other mods, with another meaning.
 static const std::set<std::string> kOnlyHere = {
     "cg_isolate", "cg_beam", "cg_beamcolor", "cg_beamhit", "cg_beamhitcolor", "cg_beamopacity", "cg_beamstart", "cg_beamwidth",
-    "cg_brightitems", "cg_chcircle", "cg_chdot", "cg_chdotrgb", "cg_chgap", "cg_chlength", "cg_choutline",
-    "cg_choutlinergb", "cg_chrotate", "cg_chsquare", "cg_chsquareopen", "cg_chthickness", "cg_chtop",
-    "cg_crosshairhitfade", "cg_crosshairhitpart", "cg_crosshairhitrgb", "cg_crosshairhitrgb2",
-    "cg_crosshairkillrgb", "cg_crosshairopacity", "cg_crosshairrgb", "cg_crosshairtype", "cg_damagedirection",
+    "cg_brightitems", "cg_crosshairdot", "cg_crosshairgap", "cg_crosshairhitrgb", "cg_crosshairoutline", "cg_crosshairrgb",
+    "cg_crosshairthickness", "cg_damagedirection",
     "cg_damageplumcolor", "cg_damageplummode", "cg_damageplumsize", "cg_deadbodies", "cg_drawclock", "cg_enemybeam",
     "cg_enemybeamcolor", "cg_enemybeamwidth", "cg_enemydetail", "cg_enemygun", "cg_enemyhitflash", "cg_enemyoutline",
     "cg_enemyoutlinecolor",
     "cg_enemystyle", "cg_explosionsize", "cg_gibs", "cg_gunbob", "cg_gunsize", "cg_hitboxcolor", "cg_hitmarker",
-    "cg_hitmarkercolor", "cg_hitmarkersize", "cg_hitpitch", "cg_hitsound", "cg_hittiming", "cg_hittune",
+    "cg_hitpitch", "cg_hitsound", "cg_hittiming", "cg_hittune",
     "cg_hitvolume", "cg_hudaccent", "cg_hudarmorcolor", "cg_hudchat", "cg_hudcolor", "cg_hudhealthcolor",
-    "cg_hudkillfeed", "cg_hudopacity", "cg_hudrise", "cg_hudscale", "cg_hudtop", "cg_hudvitals", "cg_killsound",
+    "cg_hudkillfeed", "cg_hudopacity", "cg_hudrise", "cg_hudscale", "cg_hudstyle", "cg_hudtop", "cg_hudvitals", "cg_killsound",
     "cg_killtune", "cg_killvolume", "cg_lgpanel", "cg_lgrecap", "cg_predictweapons", "cg_projectilecolor",
     "cg_railwidth", "cg_showhitbox", "cg_streakcounter", "cg_teamdetail", "cg_teamgun", "cg_teamoutline",
     "cg_teamoutlinecolor", "cg_teamstyle", "cg_weaponlight", "r_aspect", "r_bloom",
@@ -65,7 +64,7 @@ static const std::set<std::string> kOnlyHere = {
     "r_gridcolor", "r_gridsize", "r_gridstrength", "r_gridstyle", "r_gridwidth", "r_lowlatency", "r_megaatlas", "r_saturation", "r_shadowlift",
     "r_sharpen", "r_sky", "r_skycolor", "r_specular", "r_texturequality", "r_wallcolor", "r_walltint",
     "r_worldbrightness", "r_worldsaturation", "s_beamhum", "s_enemyweapons", "s_headphones", "s_items", "s_other",
-    "s_steps", "s_voices", "s_weapons", "ui_dpi", "ui_hud", "ui_look", "ui_preset", "ui_presetparts"
+    "s_steps", "s_voices", "s_weapons", "ui_dpi", "ui_hud", "ui_advanced", "ui_look", "ui_preset", "ui_presetparts", "ui_sound"
 };
 bool onlyHere(const std::string& n) { return kOnlyHere.count(lower(n)) || lower(n).starts_with("w_"); }
 
@@ -91,9 +90,7 @@ bool translateConfig(ConfigFile& c) {
     std::erase_if(v, [](auto& x) { return onlyHere(x.first); });
     v.erase("cg_crosshairpulse");   // there it means item pickups
     if (const int s = num("cg_crosshairhitstyle", -1); s >= 0) {
-        static const char* to[] = {"0", "2", "1", "0", "2", "1", "0", "2", "1"};
-        v["cg_crosshairhitstyle"] = to[std::min(s, 8)];
-        v["cg_crosshairpulse"] = s >= 3 ? "0.5" : "0";
+        v["cg_crosshairhitstyle"] = std::to_string((s % 3 ? 1 : 0) | (s >= 3 ? 2 : 0));   // three with a colour, twice more with a pulse
     }
     if (auto b = v.find("cg_crosshairbrightness"); b != v.end() && atof(b->second.c_str()) < 0.995) {
         const u32 k = u32(strtoul(wheelColor(num("cg_crosshaircolor", 25)), nullptr, 16));
@@ -197,6 +194,71 @@ bool saveConfig(const Console& con, const std::string& path) {
     return writeWhole(path, configText(s, con.names(), false));
 }
 
+// Until 0.18 a crosshair of your own was put together from thirteen numbers. It becomes the shape it looked like, as large as
+// it was.
+static void simplerCrosshair(ConfigFile& c) {
+    struct Old { float length = 8, gap = 4, thick = 2, dot = 1, circle = 0, rotate = 0, square = 0, open = 0, outline = 1; bool top = true; };
+    auto shapeOf = [](const Old& o, float& size) {
+        const float box = o.square > 0 ? o.square * 2 + o.thick : 0;
+        const bool turned = o.rotate > 20 && o.rotate < 70;
+        float wide = 0, each = 1;
+        int s = 0;
+        auto is = [&](int shape, float w, float e) { s = shape; wide = w; each = e; };
+        if (o.length <= 0 && o.circle <= 0 && o.dot > 0 && o.dot >= box - 1) is(box > 0 ? 31 : 30, std::max(o.dot, box), 0.2f);
+        else if (o.length > 0) is(turned ? 34 : o.top ? 32 : 33, (o.gap + o.length) * 2, 0.75f);
+        else if (box > 0) { if (turned) is(38, box * 1.4142f, 0.6f); else if (o.open > 0) is(37, box, 0.75f); else is(36, box, 0.5f); }
+        else if (o.circle > 0) is(35, o.circle * 2 + o.thick, 0.9f);
+        size = std::clamp(std::round(wide / each), 4.0f, 100.0f);
+        return s;
+    };
+    auto& v = c.data.vars;
+    auto num = [&](const char* n, float none) { auto i = v.find(n); return i == v.end() ? none : float(atof(i->second.c_str())); };
+    float size = 0;
+    if (num("cg_crosshairtype", 0) != 0) {
+        const Old o{num("cg_chlength", 8), num("cg_chgap", 4), num("cg_chthickness", 2), num("cg_chdot", 1), num("cg_chcircle", 0),
+            num("cg_chrotate", 0), num("cg_chsquare", 0), num("cg_chsquareopen", 0), num("cg_choutline", 1), num("cg_chtop", 1) != 0};
+        const int s = shapeOf(o, size);
+        v["cg_drawcrosshair"] = std::to_string(s);
+        if (s) v["cg_crosshairsize"] = strf("%.0f", double(size));
+        v["cg_crosshairthickness"] = strf("%.0f", double(std::clamp(o.thick, 1.0f, 8.0f)));
+        v["cg_crosshairgap"] = strf("%.0f", double(std::clamp(o.gap, 0.0f, 20.0f)));
+        v["cg_crosshairdot"] = s > 31 && o.dot > 0 ? "1" : "0";
+        v["cg_crosshairoutline"] = o.outline > 0 ? "1" : "0";
+    }
+    for (auto& [k, code] : v) {   // weapons had theirs written like "QX1 L8 G4 T2"
+        if (!k.starts_with("w_") || !k.ends_with("_crosshair") || !code.starts_with("QX1")) continue;
+        Old o;
+        int picture = 0;
+        for (auto& p : Console::split(code)) {
+            const float x = float(atof(p.c_str() + 1));
+            switch (p[0]) {
+            case 'I': picture = std::clamp(int(x), 0, 29); break;
+            case 'L': o.length = x; break;
+            case 'G': o.gap = x; break;
+            case 'T': o.thick = x; break;
+            case 'D': o.dot = x; break;
+            case 'C': o.circle = x; break;
+            case 'R': o.rotate = x; break;
+            case 'U': o.top = x != 0; break;
+            case 'Q': if (p != "QX1") o.square = x; break;
+            case 'K': o.open = x; break;
+            default: break;
+            }
+        }
+        code = std::to_string(picture ? picture : shapeOf(o, size));
+    }
+    const bool pulse = num("cg_crosshairpulse", 0) > 0;
+    for (auto* m : {&v, &c.data.own}) {
+        if (auto i = m->find("cg_crosshairhitstyle"); i != m->end())
+            i->second = std::to_string((atoi(i->second.c_str()) ? 1 : 0) | (pulse ? 2 : 0));
+        for (auto n : {"cg_crosshairtype", "cg_crosshairopacity", "cg_crosshairpulse", "cg_crosshairhitrgb2", "cg_crosshairhitfade",
+            "cg_crosshairhitpart", "cg_crosshairkillrgb", "cg_hitmarkercolor", "cg_hitmarkersize", "cg_chlength", "cg_chgap",
+            "cg_chthickness", "cg_chdot", "cg_chcircle", "cg_choutline", "cg_chtop", "cg_chrotate", "cg_chsquare", "cg_chsquareopen",
+            "cg_chdotrgb", "cg_choutlinergb"})
+            m->erase(n);
+    }
+}
+
 void upgradeConfig(ConfigFile& c, float shape) {
     if (c.version <= 0 || c.version >= kConfigVersion) return;
     auto& v = c.data.vars;
@@ -238,6 +300,7 @@ void upgradeConfig(ConfigFile& c, float shape) {
             });
         if (c.data.vars.count("cg_railstyle")) fix("cg_railstyle", 2, 9, "0");
     }
+    if (c.version < 9) simplerCrosshair(c);
     c.version = kConfigVersion;
     v["cfg_version"] = std::to_string(kConfigVersion);
 }
@@ -316,7 +379,9 @@ bool SettingsStore::load(Console& con, ConfigFile& was) {
     names_ = con.names();
     const Stamp s = stampOf(path);
     if (s.size < 0) return false;
-    if (!readConfig(path, was)) {   // unreadable: put aside, never written over
+    bool read = readConfig(path, was);
+    for (int i = 0; !read && i < 20; i++) { Sleep(50); read = readConfig(path, was); }   // somebody else may have it open
+    if (!read) {   // unreadable: put aside, never written over
         MoveFileExA(path.c_str(), (path + ".broken").c_str(), MOVEFILE_REPLACE_EXISTING);
         return false;
     }
