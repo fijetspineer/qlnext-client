@@ -321,6 +321,12 @@ static void testFights(const std::string& dir) {
     g.load();
     check(g.log().size() == 2 && g.log()[0].hits == 20 && g.log()[0].map == "thunderstruck"
         && g.log()[0].opponent == "^2some one", "history survives a restart");
+    auto row = [](const char* name, u64 id) { LgFight r; r.when = 1; r.opponent = name; r.steam = id; r.shots = 20; return r; };
+    g.restore({row("old", 0), row("^1Old", 71), row("new", 71), row("same", 72), row("same", 73), row("same", 0), row("bot", 0)});
+    FightTracker h;
+    h.path = g.path;
+    h.load();
+    check(h.accounts() == std::vector<u64>{71, 71, 71, 72, 73, 0, 0}, "opponents are known by their account, old fights by a name only one had");
 }
 
 // Somebody strafes with random reversals and the beam follows a fixed time late. The report has to say exactly that.
@@ -984,6 +990,24 @@ int main(int argc, char** argv) {
             if (i == 1) ui.mouse = {200 * ui.s, 800 * ui.s};
             shot(strf("home%d", i));
             ui.mouse = {-50, -50};
+        }
+        return fails ? 1 : 0;
+    }
+    if (part == "gaze") {   // whoever stands on the first page follows the mouse
+        menu.open(Menu::Home);
+        frame(120);
+        const Vec2 to[] = {{0.05f, 0.1f}, {0.05f, 0.95f}, {0.5f, 0.5f}, {0.7f, 0.3f}, {0.98f, 0.1f}, {0.98f, 0.95f}};
+        for (const char* m : {"santa/bright", "tankjr", "visor", "crash"}) {   // necks differ: the far corners with others
+            con.set("model", m);
+            for (int i : {1, 4}) {
+                ui.mouse = {to[i].x * float(r.width()), to[i].y * float(r.height())};
+                shot(strf("gaze_%c%d", m[0], i));
+            }
+        }
+        con.set("model", "sarge");
+        for (int i = 0; i < 6; i++) {
+            ui.mouse = {to[i].x * float(r.width()), to[i].y * float(r.height())};
+            shot(strf("gaze%d", i));
         }
         return fails ? 1 : 0;
     }

@@ -8,6 +8,7 @@
 #include "net/steam.h"
 #include "ui/menu.h"
 #include "app/typing.h"
+#include "game/weapon_choice.h"
 #include "app/priority.h"
 #include "app/practice.h"
 #include "app/home.h"
@@ -77,7 +78,9 @@ struct App : MessageSink {
     i64 ignoreClick = 0;
     std::function<void()> pending;
     std::vector<std::string> recent;
-    int weapon = 0, lastSpawn = -1, weaponBefore = 0;
+    int weapon = 0, lastSpawn = -1, weaponBefore = 0, lastWatched = -1;
+    i64 firedAt = 0;   // for a line in the console when the trigger does nothing
+    bool saidStuck = false;
     std::map<std::string, int> heldWeapon;   // key -> the weapon to go back to when it is let go
     bool zoomOn = false;   // for cg_zoomToggle
     i64 waitAsked = 0;
@@ -972,6 +975,18 @@ struct App : MessageSink {
         weaponChanged();
     }
 
+    // Two seconds on the trigger without a shot, alive and with ammo, should not happen. If it does, the console says why.
+    void watchTrigger(const PlayerState& p) {
+        const i64 now = nowNs();
+        const bool want = input.held(ACT_ATTACK) && p.pm_type == PM_NORMAL && p.stats[STAT_HEALTH] > 0 && !(p.pm_flags & (PMF_FOLLOW | PMF_NO_ATTACK))
+            && p.weapon != WP_GAUNTLET && (p.weapon <= 0 || p.weapon >= WP_COUNT || p.ammo[p.weapon]);
+        if (!want || p.weaponstate == 3) { firedAt = now; saidStuck = false; return; }
+        if (saidStuck || now - firedAt < 2000000000LL) return;
+        saidStuck = true;
+        logf("The trigger does nothing: weapon %d, asked for %d, have %x, state %d, wait %d, flags %x, talking %d", p.weapon, cmdWeapon.load(),
+            unsigned(p.stats[STAT_WEAPONS]), p.weaponstate, p.weaponTime, unsigned(p.pm_flags), int(cmdTalk.load()));
+    }
+
     // Quake Live's per-weapon commands
     void weaponChanged() {
         for (const std::string& n : {std::string("cg_weaponConfig"),
@@ -1289,15 +1304,16 @@ struct App : MessageSink {
             if (p) {
                 for (int i = 0; i < 3; i++) delta[i] = shortToAngle(i16(p->delta_angles[i]));
                 int sp = p->persistant[PERS_SPAWN_COUNT];
-                if (sp != lastSpawn || !weapon) {
-                    lastSpawn = sp;
-                    if (weapon != p->weapon && p->weapon > 0 && p->weapon < WP_COUNT) {
-                        weapon = p->weapon;
-                        weaponChanged();
-                    }
-                    weapon = p->weapon;
-                    cmdWeapon = weapon;
+                const int watched = p->pm_flags & PMF_FOLLOW ? p->clientNum : -1;   // everybody counts their own lives
+                const int w = settleWeapon(*p, weapon, sp != lastSpawn || watched != lastWatched);
+                lastSpawn = sp;
+                lastWatched = watched;
+                if (w != weapon) {
+                    weapon = w;
+                    cmdWeapon = w;
+                    if (w > 0 && w < WP_COUNT) weaponChanged();
                 }
+                watchTrigger(*p);
                 if (const int w = std::exchange(game->wantWeapon, 0)) selectWeapon(w);
                 if (I("cg_switchOnEmpty") && weapon == p->weapon && weapon > WP_GAUNTLET && weapon < WP_COUNT
                     && p->ammo[weapon] == 0 && p->weaponTime <= 0) {

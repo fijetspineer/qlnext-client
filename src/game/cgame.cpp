@@ -2820,6 +2820,7 @@ void ClientGame::trackFight(const Snapshot& s, bool same) {
         };
     if (!fights.nameOf)
         fights.nameOf = [this](int c) { return c >= 0 && c < 64 ? clients_[size_t(c)].name : std::string(); };
+    if (!fights.steamOf) fights.steamOf = [this](int c) { return c >= 0 && c < 64 ? clients_[size_t(c)].steam : u64(0); };
     fights.step(k, net.live && !net.ownServer && !(p.pm_flags & PMF_FOLLOW));
     findRival(s, k.attacker, k.taken > 0);
 }

@@ -27,8 +27,11 @@ void ClientGame::pose(Scene& s, const std::string& who, int weapon, double t, bo
     part(s.head, "head", -1, 1);
     const float hips = aims ? -15.0f : -8.0f;
     s.legs.turn = anglesToAxis({0, yaw + hips, 0});
-    s.torso.turn = anglesToAxis({breath * 0.8f + (aims ? 1.5f : 0.0f), -hips + lean * 0.7f, 0});
-    s.head.turn = anglesToAxis({look.y - breath * 0.5f, look.x - lean * 0.7f, 0});
+    // looking to the side starts in the shoulders, the head does the rest as far as a neck goes
+    const Vec2 chest{std::clamp(look.x * 0.4f, -22.0f, 22.0f), std::clamp(look.y * 0.2f, -5.0f, 6.0f)};
+    const Vec2 neck{std::clamp(look.x - chest.x, -40.0f, 40.0f), std::clamp(look.y - chest.y, -18.0f, 22.0f)};
+    s.torso.turn = anglesToAxis({breath * 0.8f + (aims ? 1.5f : 0.0f) + chest.y, -hips + lean * 0.7f + chest.x, 0});
+    s.head.turn = anglesToAxis({neck.y - breath * 0.5f, neck.x - lean * 0.7f, 0});
     if (weapon > 0 && weapon < WP_COUNT) s.gun.model = weaponPath(weapon);
     s.size = m->bbScale;
     s.at = {0, 0, (m->bbScale - 1) * 24};

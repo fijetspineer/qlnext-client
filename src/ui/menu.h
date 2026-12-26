@@ -207,7 +207,7 @@ private:
     bool hero_ = false, staged_ = false, charging_ = false;
     float spin_ = 0;   // your fighter, turned by hand
     float shotTurn_ = 0;
-    Vec2 lookAt_;
+    Vec2 lookAt_, gaze_;   // where the mouse is on the screen, and how far your fighter turns to see it, in degrees
     u32 dice_ = 77;
     float rnd();   // 0 to 1
     double stageAt_ = 0, nextSpark_ = 0, sparkEnd_ = 0;

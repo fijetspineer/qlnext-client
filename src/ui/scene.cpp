@@ -71,9 +71,17 @@ const Scene& Menu::film(Shot to, bool hero, bool cut, std::string want, float ms
     s.panY = lookAt_.y * 0.010f;
     s.legs = {};
     if (shot_.x < 1.55f) {
-        // looks over to where the mouse is, a little
+        s.shiftX = shot_.x / std::max(wide, 0.8f) - lookAt_.x * 0.035f;
+        s.shiftY = -0.16f + shot_.y + lookAt_.y * 0.022f;
+        // Your fighter looks at the mouse, as if it hung in the air a step in front of them: from where the head is on the
+        // screen to the mouse, in units of the place they stand in. Turned away by hand, they look ahead again.
+        const float half = 150 * std::tan(deg2rad(shot_.fov) / 2), step = 45, body = std::remainder(shot_.yaw + spin_ - 180, 360.0f);
+        const float right = (mx * 2 - s.shiftX) * half * asp, down = (my * 2 + s.shiftY) * half + 12;   // the head is 12 above the lens
+        const float sees = ui.active ? std::clamp((130 - std::fabs(body)) / 40, 0.0f, 1.0f) : 0.0f;
+        near2(gaze_.x, sees * (rad2deg(std::atan(right / step)) - body), 110);
+        near2(gaze_.y, sees * rad2deg(std::atan(down / step)), 110);
         auto stand = [&](Scene& on, const std::string& who) {
-            sh.game->pose(on, who, WP_LIGHTNING, t, page == Home || page == Play, shot_.yaw + spin_, {std::clamp(-lookAt_.x * 26, -14.0f, 14.0f), std::clamp(lookAt_.y * 16, -7.0f, 8.0f)});
+            sh.game->pose(on, who, WP_LIGHTNING, t, page == Home || page == Play, shot_.yaw + spin_, gaze_);
         };
         if (const std::string who = model(); who != worn_) {   // whoever is there stays until the other one is ready
             Scene other;
@@ -85,8 +93,6 @@ const Scene& Menu::film(Shot to, bool hero, bool cut, std::string want, float ms
         s.eye = {-150, 0, 16};
         s.look = {};
         s.fov = shot_.fov;
-        s.shiftX = shot_.x / std::max(wide, 0.8f) - lookAt_.x * 0.035f;
-        s.shiftY = -0.16f + shot_.y + lookAt_.y * 0.022f;
     } else
         s.gun = {};
     // The lightning gun hums. While the mouse is on the one button that takes you into a fight, it wakes up.

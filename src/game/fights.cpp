@@ -2,17 +2,19 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <map>
 
 static constexpr int kQuietMs = 3000, kMinShots = 15;
 
 static const char* kHead =
-    "time,map,opponent,shots,hits,dealt,taken,streak,mirror,anti,seconds,won,aimed,behind,high,react,demo,at,theirhits,theirshots,turns,strafe,evenness,follow\n";
+    "time,map,opponent,shots,hits,dealt,taken,streak,mirror,anti,seconds,won,aimed,behind,high,react,demo,at,theirhits,theirshots,turns,strafe,evenness,follow,steam\n";
 
 static std::string row(const LgFight& x) {
-    return strf("%lld,%s,%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.1f,%d,%d,%.1f,%.1f,%d,%s,%d,%d,%.0f,%d,%d,%.2f,%.2f\n", static_cast<long long>(x.when),
+    return strf("%lld,%s,%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.1f,%d,%d,%.1f,%.1f,%d,%s,%d,%d,%.0f,%d,%d,%.2f,%.2f,%llu\n", static_cast<long long>(x.when),
         x.map.c_str(), x.opponent.c_str(), x.shots, x.hits, x.dealt, x.taken, x.streak, double(x.mirror),
         double(x.anti), double(x.seconds), x.won, int(x.aimed), double(x.behind), double(x.high), x.react,
-        x.demo.c_str(), x.at, x.theirHits, double(x.theirShots), x.turns, x.strafe, double(x.evenness), double(x.follow));
+        x.demo.c_str(), x.at, x.theirHits, double(x.theirShots), x.turns, x.strafe, double(x.evenness), double(x.follow),
+        static_cast<unsigned long long>(x.steam));
 }
 
 void FightTracker::rewrite() {   // written next to the old file first, so a crash cannot lose anything
@@ -80,6 +82,7 @@ void FightTracker::load() {
             x.evenness = float(atof(c[22].c_str()));
             x.follow = float(atof(c[23].c_str()));
         }
+        if (c.size() >= 25) x.steam = strtoull(c[24].c_str(), nullptr, 10);
         if (x.shots > 0 && x.hits >= 0 && x.hits <= x.shots) log_.push_back(x);
     }
 }
@@ -95,12 +98,35 @@ void FightTracker::reset() {
     turnsSeen_ = answers_ = 0;
 }
 
+// Who it is gets noted at the start: by the end they may have left, and somebody else may have their place.
+void FightTracker::meet(int client) {
+    opponent_ = client;
+    foeName_ = nameOf ? nameOf(client) : "";
+    foe_ = steamOf ? steamOf(client) : 0;
+}
+
+std::vector<u64> FightTracker::accounts() const {
+    std::map<std::string, u64> known;   // 1: several accounts had this name
+    for (auto& x : log_)
+        if (x.steam) {
+            u64& k = known[lower(stripColors(x.opponent))];
+            k = !k || k == x.steam ? x.steam : 1;
+        }
+    std::vector<u64> v;
+    v.reserve(log_.size());
+    for (auto& x : log_) {
+        const auto k = x.steam ? known.end() : known.find(lower(stripColors(x.opponent)));
+        v.push_back(x.steam ? x.steam : k != known.end() && k->second != 1 ? k->second : 0);
+    }
+    return v;
+}
+
 void FightTracker::death(int victim, int killer, int me) {
     if (victim == me) {
-        if (opponent_ < 0 && killer >= 0 && killer != me) opponent_ = killer;
+        if (opponent_ < 0 && killer >= 0 && killer != me) meet(killer);
         result_ = -1;
     } else if (killer == me && (victim == opponent_ || opponent_ < 0)) {
-        opponent_ = victim;
+        if (opponent_ != victim) meet(victim);
         result_ = 1;
     } else if (victim == opponent_)
         result_ = 2;   // somebody else finished them
@@ -152,7 +178,8 @@ void FightTracker::finish(int time, int result, bool record) {
     now.seconds = float(time - start_) / 1000;
     now.when = i64(::time(nullptr));
     now.map = map;
-    now.opponent = nameOf ? nameOf(opponent_) : "";
+    now.opponent = foeName_;
+    now.steam = foe_;
     now.mirror = moveN_ ? float(mirrorN_) / float(moveN_) : 0;
     now.anti = moveN_ ? float(antiN_) / float(moveN_) : 0;
     now.demo = demo;
@@ -210,14 +237,14 @@ void FightTracker::step(const Step& s, bool record) {
         if (otherHits_ >= 4 && !result_) {
             int next = other_;
             finish(s.time, 0, record);
-            opponent_ = next;
+            meet(next);
             start_ = touch_ = s.time;
             spray_ = 0;
         }
     } else if (hits > 0)
         otherHits_ = 0;
     if (opponent_ < 0 && contact >= 0) {
-        opponent_ = contact;
+        meet(contact);
         start_ = touch_ = s.time;
         now = {};
         now.shots = std::max(spray_ - s.shots, 0);

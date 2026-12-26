@@ -8,6 +8,7 @@
 struct LgFight {
     i64 when = 0;
     std::string opponent, map;
+    u64 steam = 0;   // their account; 0 for bots and in fights from before it was kept
     int shots = 0, hits = 0, dealt = 0, taken = 0, streak = 0;
     float mirror = 0, anti = 0, seconds = 0;
     int won = 0;
@@ -50,6 +51,8 @@ public:
         bool targetSeen = false;
     };
     std::function<std::string(int)> nameOf;
+    std::function<u64(int)> steamOf;
+    std::vector<u64> accounts() const;   // whose fight each one is; old ones by name where only one account had it
     std::string map, demo;
     std::function<void(LgFight&)> extra;   // extra: fills in the aim before a fight is stored
     void step(const Step& s, bool record);
@@ -64,6 +67,9 @@ public:
     std::deque<u8> recent;   // last 40 shots, 1 = hit
 private:
     void rewrite();
+    void meet(int client);
+    std::string foeName_;
+    u64 foe_ = 0;
     std::future<void> saving_;
     void finish(int time, int result, bool record);
     struct Side { int dir = 0, at = 0; std::vector<int> gaps; } mine_, theirs_;

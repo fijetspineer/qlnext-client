@@ -109,8 +109,10 @@ void Menu::statsPage(Rect q) {
             i64 at = 0;
         };
         std::map<std::string, Rival> all;
-        for (auto& x : f) {
-            auto& r = all[lower(stripColors(x.opponent))];
+        const auto ids = sh.game->fights.accounts();
+        for (size_t i = 0; i < N; i++) {
+            auto& x = f[i];
+            auto& r = all[ids[i] ? "#" + std::to_string(ids[i]) : lower(stripColors(x.opponent))];   // the newest name stays
             r.name = x.opponent;
             r.n++;
             r.won += x.won > 0;

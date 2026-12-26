@@ -71,12 +71,15 @@ void Menu::profilePane(Rect z, const Person& who) {
             }
         }
     }
-    if (!me) {   // your own statistics know people by their name
+    if (!me) {   // by their account; by name only where that is all there is
         int n = 0, won = 0, lost = 0, hits = 0, shots = 0, theirHits = 0;
         float theirShots = 0;
-        for (auto& f : sh.game->fights.log()) {
+        const auto& log = sh.game->fights.log();
+        const auto ids = sh.game->fights.accounts();
+        for (size_t i = 0; i < log.size(); i++) {
+            auto& f = log[i];
             const std::string o = stripColors(f.opponent);
-            if (o.empty() || (o != here && o != p.name)) continue;
+            if (real && ids[i] ? ids[i] != who.id : o.empty() || (o != here && o != p.name)) continue;
             n++;
             won += f.won > 0;
             lost += f.won < 0;
