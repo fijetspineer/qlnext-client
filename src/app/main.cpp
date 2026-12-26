@@ -7,6 +7,7 @@
 #include "net/people.h"
 #include "net/steam.h"
 #include "ui/menu.h"
+#include "app/typing.h"
 #include "app/priority.h"
 #include "app/practice.h"
 #include "app/home.h"
@@ -1095,7 +1096,7 @@ struct App : MessageSink {
             }
             if ((cmd == "toggleconsole" || e.key == "`") && overlay != ChatOv && !(overlay == MenuOv && ui.editing)) {
                 con.exec("toggleconsole");
-                eatChar = true;
+                fieldOpened(e.vk);
                 continue;
             }
             if (overlay == None && mode == Live && e.key.size() == 1 && e.key[0] >= '1' && e.key[0] <= '3' && game->mapVoteOpen()) {
@@ -1103,6 +1104,8 @@ struct App : MessageSink {
                 game->mapPick = e.key[0] - '0';
                 continue;
             }
+            if (e.vk == VK_RETURN && overlay == ChatOv) typing.rawEnter(nowNs());
+            if (e.vk == VK_RETURN && overlay == None && typing.alreadySent(nowNs())) continue;
             if (overlay != None) {
                 if (e.key == "MWHEELUP") wheel++;
                 if (e.key == "MWHEELDOWN") wheel--;
@@ -1137,19 +1140,21 @@ struct App : MessageSink {
                     if (const size_t from = part.find_first_not_of(' '); from != part.npos && part[from] != '+') con.exec(part);
                 }
             }
-            if (cmd.starts_with("messagemode")) eatChar = true;
+            if (cmd.starts_with("messagemode") && overlay == ChatOv) fieldOpened(e.vk);
         }
     }
 
-    bool eatChar = false;
+    Typing typing;
 
-    void onChar(wchar_t ch) {
-        if (eatChar) {
-            eatChar = false;
-            if (ch != 8 && ch != 13) return;
-        }
-        std::string* t = overlay == ConsoleOv || overlay == ChatOv ? &typed : overlay == MenuOv ? ui.editing : nullptr;
-        if (!t) return;
+    std::string* field() { return overlay == ConsoleOv || overlay == ChatOv ? &typed : overlay == MenuOv ? ui.editing : nullptr; }
+    void fieldOpened(int vk) {
+        for (wchar_t c : typing.opened(vk, nowNs())) if (field()) write(c);
+    }
+
+    void onChar(wchar_t ch) { if (typing.letter(ch, field() != nullptr, nowNs())) write(ch); }
+
+    void write(wchar_t ch) {
+        std::string* t = field();
         if (ch == 8) {
             while (!t->empty() && (u8(t->back()) & 0xc0) == 0x80) t->pop_back();
             if (!t->empty()) t->pop_back();
@@ -1205,6 +1210,7 @@ struct App : MessageSink {
                 if (!typed.empty()) live.command(chatCmd + " \"" + typed + "\"");
                 typed.clear();
                 overlay = None;
+                typing.sent(nowNs());
             }
             return;
         }
@@ -1860,8 +1866,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_CHAR: a->onChar(wchar_t(w)); return 0;
     case WM_DEADCHAR:   // ^ on a German keyboard opens the console; it must not turn the next letter into an accent
-        if (a->eatChar) {
-            a->eatChar = false;
+        if (!a->typing.letter(0, a->field() != nullptr, nowNs())) {
             wchar_t b[8];
             BYTE ks[256] = {};
             ToUnicode(VK_SPACE, 0x39, ks, b, 8, 0);
@@ -1883,6 +1888,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_EXITSIZEMOVE: a->readRefresh(); if (a->keep) a->windowMoved(); break;
     case WM_KEYDOWN:
+        a->typing.keyDown(int(w), l & (1 << 30));
         if ((l & (1 << 30)) && a->overlay == App::MenuOv && !a->ui.editing)   // a held arrow keeps going
             for (auto& [vk, n] : {std::pair<int, const char*>{VK_LEFT, "LEFTARROW"}, {VK_RIGHT, "RIGHTARROW"}, {VK_UP, "UPARROW"},
                 {VK_DOWN, "DOWNARROW"}})
