@@ -9,6 +9,7 @@
 #include "game/looks.h"
 #include "game/crosshair.h"
 #include "game/aim.h"
+#include "game/decals.h"
 #include "game/predict.h"
 #include "ui/ui.h"
 #include <utility>
@@ -29,6 +30,9 @@ enum ConfigIndex { CS_SERVERINFO = 0, CS_SYSTEMINFO = 1, CS_WARMUP = 5, CS_SCORE
     CS_LEVEL_START = 13, CS_MODELS = 17, CS_SOUNDS = 273, CS_PLAYERS = 529, CS_LOCATIONS = 593, CS_ROUND = 661,
     CS_PMOVE = 681 };
 constexpr u32 EF_DEAD = 1, EF_TELEPORT = 4, EF_NODRAW = 0x80, EF_FIRING = 0x100;
+// what a player wears, as bits of EntityState::powerups
+enum Worn : u32 { PW_SPAWN = 1, PW_REDFLAG = 2, PW_BLUEFLAG = 4, PW_NEUTRALFLAG = 8, PW_FLAGS = 14, PW_QUAD = 0x10, PW_SUIT = 0x20,
+    PW_HASTE = 0x40, PW_INVIS = 0x80, PW_REGEN = 0x100, PW_FLIGHT = 0x200, PW_FROZEN = 0x8000 };
 
 struct ItemDef { const char *cls, *model, *model2, *icon, *name; int type, tag; };
 extern const ItemDef kItems[];
@@ -112,6 +116,9 @@ public:
     enum class Preview { None, Beam, Enemy, Fight, Sky };   // Fight: both sides fire
     // gameTime: during a match, shown instead of it while the menu has a preview
     void renderBackdrop(double ms, Preview p, float sx, float sy, double gameTime = -1);
+    // for the scene behind the menu: "model/skin" with a weapon, either aiming or holding it to the side
+    void pose(Scene& s, const std::string& who, int weapon, double t, bool aims, float yaw, Vec2 look);
+    static std::string weaponPath(int w);
     // instant hits: agreed with the server, not confirmed, not foreseen
     struct { int right = 0, wrong = 0, missed = 0; double lead = 0; } guessStats;
     bool showAcc = false;
@@ -122,9 +129,20 @@ public:
     bool hidden = false;   // keep playing, but let the preview draw this frame
     std::function<int(u64 steam, bool large)> pictureOf;   // a material with somebody's Steam picture, below 0 while there is none
     bool attention = false;   // a match is starting, it is your turn, or somebody said your name
+    int wantWeapon = 0;   // just picked up, and cg_autoswitch asks for it
+    std::function<void(const Console::Args&)> appCommand;   // from the server, for the program and not the game
+    int lookingAt() const { return crossClient_ >= 0 && now_ >= crossTime_ && now_ - crossTime_ < 1000 ? crossClient_ : -1; }
+    int lastAttacker() const;
+    std::string nameOf(int client) const { return client >= 0 && client < 64 ? clients_[size_t(client)].name : ""; }
+    bool mutes(int client) const { return client >= 0 && client < 64 && muted_.count(chatKey(client)); }
+    std::string toggleMute(int client);   // hides what somebody writes, or shows it again; returns what it did
+    bool mapVoteOpen() const;   // at the end of a match, for the next one
+    int mapPick = 0;   // what you voted for, 1 to 3
     void loadBackdrop(const std::string& map);
     bool hasMap() const { return mapLoaded_; }
+    size_t marks() const { return marks_.size(); }
     void leaveGame();
+    void forgetMissing();   // looks again for models that were not there, after new files came in
     std::vector<RosterLine> roster() const;
     FightTracker fights;
     AimRecorder aim;
@@ -196,6 +214,13 @@ private:
         float nudge = 0;   // projectiles: ms drawn ahead, shrinking from nudgeAt on when it is the player's own
         double nudgeAt = -1;
         double soundAt = 0;   // map speakers with a pause: when the next one is due
+        double puffAt = 0;    // haste
+        double takenAt = -1e9;   // an item you just ran into, before the server says so
+        std::vector<PolyVert> shade;   // their shadow, as it was at shadeAt
+        Vec3 shadeAt;
+        i64 shadeTurn = -1;
+        double sightTime = -1e9;
+        bool inSight = false;
     };
     struct Anim { int first = 0, num = 1, loop = 0, ms = 50; bool reversed = false; };
     struct PlayerModel {
@@ -264,6 +289,7 @@ private:
     void addPlayer(CEnt& c, int num, double t, bool self);
     void addItem(CEnt& c, double t);
     void addMissile(CEnt& c, double t);
+    void addHook(CEnt& c, double t);
     void addMover(CEnt& c, double t);
     PlayerModel& modelFor(int client, bool self, std::string* skin = nullptr);
     void runAnim(const PlayerModel& m, Lerp& l, int anim, double t, float speed);
@@ -271,7 +297,18 @@ private:
         Lerp& up);
     PlayerModel& playerModel(const std::string& model, const std::string& head, const std::string& skin);
     void addFx(double t);
-    void explode(int weapon, Vec3 p, Vec3 n, double t, bool quiet = false);
+    void explode(int weapon, Vec3 p, Vec3 n, double t, bool quiet = false, Color tint = {});
+    // signs.cpp: what is on the map and on players besides their models
+    Decals decals_;
+    struct Mark { int mat; double start, end; bool clear; std::vector<PolyVert> v; };   // clear: fades out by turning transparent
+    std::deque<Mark> marks_;
+    void leaveMark(int weapon, Vec3 p, Vec3 n, double t, Color tint);
+    void addMarks(double t);
+    void addShadow(CEnt& c, Vec3 at, float yaw, double t);
+    void addSign(const EntityState& e, Vec3 at);
+    void addCarried(CEnt& c, double t);   // flags, and the smoke behind somebody with haste
+    static EntityState asEntity(const PlayerState& p);   // the watched player as others see them
+    int mSpawn_[2], mQuad_, mSuit_, mUnseen_, mRegen_, mIce_[3], mMarks_[4], mSigns_[8], mMates_[4], mFlags_[3];
     void railTrail(int client, Vec3 from, Vec3 to, double t);
     // Shots the player has fired that the server has not shown yet.
     struct Shot {
@@ -286,6 +323,11 @@ private:
     void addShots(double t);
     void drawMissile(int weapon, int num, Vec3 p, Vec3 dir, Vec3 angles, double t);
     void touchPads(PlayerState& ps, const Pmove& pm) const;
+    void touchItems(PlayerState& ps, int cmdTime, bool count, double t);
+    struct Foreseen { int item; double at; };
+    std::deque<Foreseen> foreseen_;   // pickups already heard
+    bool foreseeing_ = false, tiered_ = false, weaponsGo_ = false;   // the server's rules for armour and for weapons picked up
+    Vec3 carried(const PlayerState& ps, double from, double to) const;   // by the lift they stand on
     void ownEvents(const Pmove& pm, int cmdTime, double t);
     std::array<double, 64> padHeard_ = [] { std::array<double, 64> a; a.fill(-1e9); return a; }();
     int eventCmd_ = 0;
@@ -293,6 +335,9 @@ private:
     void beamPoly(int mat, Vec3 a, Vec3 b, float w, Color c, float texScale);
     void sprite(int mat, Vec3 p, float r, Color c, float rot = 0, double time = 0);
     Color weaponColor(int client);
+    int csModel(int index), csSound(int index);   // from the server's lists
+    std::array<int, 256> csModels_{}, csSounds_{};   // 0 not looked up yet, otherwise one more than the number
+    std::vector<int> pieces_;   // the same for the parts of the map that move
     bool isEnemy(int client) const;
     int asIf_ = -1;   // while loading: every model as an enemy (1) and as a teammate (0)
     void face(Rect q, int client);
@@ -384,6 +429,17 @@ private:
     void hudSimpleName(double t);
     void hudSimpleMessages(double t);
     std::string noticeLine(double t), voteLine(double t);
+    // hud_extra.cpp
+    void hudExtra(double t, bool playing);   // low ammunition, race times, the damage flash
+    void hudMapVote(double t);
+    std::string flagState(int team) const;   // the picture for a team's flag, empty where there are none
+    struct Race { bool on = false; int start = 0, last = 0, split = 0; double splitAt = -1e9; } race_;
+    bool mapVoteHidden_ = false;
+    std::set<u64> muted_;   // by Steam account, or by number for those without
+    u64 chatKey(int client) const { const u64 s = clients_[size_t(client & 63)].steam; return s ? s : u64(client & 63) + 1; }
+    void followKiller(double t);
+    double killerAt_ = -1;
+    int killer_ = -1;
     double fps_ = 0, hurtByAt_ = -1e9;
     int hurtBy_ = -1, hurtEvent_ = 0, hudLimit_ = 0;
     void hudNames(double t);
@@ -467,6 +523,7 @@ private:
     float stepAmount_ = 0, liveStep_ = 0;
     // how the view moves by itself
     void offsetView(Vec3& org, Vec3& ang, double t);
+    bool behind_ = false;   // dead: seen from behind, like in the original
     int duckTo_ = 26;
     float duckChange_ = 0, landChange_ = 0, land_ = 0, kickPitch_ = 0, kickRoll_ = 0, speed_ = 0, bobSin_ = 0, zoomFrom_ = 0;
     double duckAt_ = -1e9, landAt_ = -1e9, kickAt_ = -1e9, zoomAt_ = -1e9;
@@ -510,9 +567,8 @@ private:
     double hurtDirAt_ = -1e9;
     std::map<std::string, int> extra_;
     int mRocket_, mGrenade_, matPuff_, matShot_, matRocketEx_, matGrenEx_, matPlasmaEx_, matRailEx_, matBulletEx_,
-        matBfgEx_, matBolt_, matRail_, matPlasma_, matBlood_, matFlare_, matWhiteAdd_, matShadow_, matNail_,
-        crosshairs_[30];
-    std::vector<std::pair<Vec3, int>> loopers_;
+        matBfgEx_, matBolt_, matRail_, matPlasma_, matBlood_, matFlare_, matShadow_;
+    int mNail_, mProx_[2], mBfg_;
     Ui u_{r_};
     bool lgHud_ = false;
     float rise_ = 0;

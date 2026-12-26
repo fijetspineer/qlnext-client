@@ -55,6 +55,11 @@ struct Box {
     Color fill, fill2, border;
     float radius = 0, borderWidth = 0;
     bool horizontal = false;
+    float cut = 0;   // of these corners: 1 top left, 2 top right, 4 bottom right, 8 bottom left
+    int corners = 4;
+    float soft = 0, fade = 0;   // blurred edges; fades out over this much on the right, below 0 on the left
+    float lean = 0;   // how far its top is to the right of its bottom
+    float glass = 0;   // above 0: shows what is behind it, out of focus; fill lies on that
 };
 
 // Everything that restyles the world without touching the game. All colours are 0-1; the fourth value is how strong it
@@ -97,6 +102,28 @@ struct RenderSettings {
     } rim[2];
     float shadowLift = 0;
     Look look;
+};
+// What stands behind the menu, see showroom.h: a picture of a map, and somebody in front of it.
+struct Scene {
+    std::string picture, next;   // of maps, and what it is turning into
+    float turn = 0, blur = 0, light = 1, colour = 1, zoom = 1.06f, panX = 0, panY = 0;
+    struct Piece { std::string model, skin; int frame = 0, old = 0; float back = 0; Axis turn; };   // turned against the one before
+    Piece legs, torso, head, gun;   // without legs nobody is there
+    Vec3 at;
+    float size = 1, round = 1;
+    Vec3 eye;
+    Axis look;
+    float fov = 30, shiftX = 0, shiftY = 0;   // of its middle, in halves of the screen
+    struct Lamp { Vec3 from, colour; float soft = 0; } key, back[2];
+    Vec3 gunLight;   // what comes out of the gun
+    float gunReach = 60;
+    Vec3 sky, ground, tone, haze;
+    float toneK = 0, hazeK = 0, sunX = 0.7f, sunY = 0.4f, sunSize = 0.5f, dust = 0;
+    float edges = 0.5f, grain = 0.02f, bloom = 0.10f, exposure = 1;
+    float veilFrom = 0, veilTo = 0.5f, veil = 0, veilLow = 0;   // darker where the writing stands
+    struct Bolt { Vec3 from, to; float wide = 1, rough = 0.2f; Vec3 colour; u32 seed = 1; };
+    std::vector<Bolt> bolts;   // in the space of the gun: forward, left, up
+    double ms = 0;
 };
 struct FrameStats {
     double delayMs = 0;   // from the moment input may be read to the finished picture, measured on the card
@@ -141,6 +168,11 @@ public:
     void addPoly(int material, const PolyVert* v, int count, double shaderTime = 0);   // convex fan
     void addLight(Vec3 pos, float radius, Vec3 color);
     void renderView(const View& v);
+    void renderScene(const Scene& s);   // instead of a view
+    bool figureReady(const Scene& s);   // everything of it is there; loads what is not
+    void endScenes();   // gives back what they need on the card, until the next one
+    bool pictureReady(const std::string& map);   // of that map; loads it if there is one
+    int smallPicture(const std::string& map);   // the same for lists: a material, below 0 while it is loading
     // 2D, in pixels of the output.
     void quad(float x, float y, float w, float h, float s0, float t0, float s1, float t1, int material, Color c);
     void rect(float x, float y, float w, float h, Color c);
@@ -170,7 +202,10 @@ public:
     bool imageReady(int material) const;   // false while its texture is still loading
     void endFrame();   // resolve, 2D, present
     bool lost = false;   // the graphics driver was restarted: only a new start helps
-    bool capture(const std::string& png);
+    bool capture(const std::string& png);   // now, and waits for it
+    void captureNext(const std::string& png);   // the next frame, written by another thread while the game goes on
+    void finishCapture();   // waits for that one
+    void forgetMissing();   // looks again for what was not there, after new files came in
 private:
     struct Impl;
     void submitView();

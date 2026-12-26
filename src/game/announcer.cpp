@@ -67,6 +67,10 @@ void ClientGame::readMatch() {
     m.pause = number(gs_.cs[CS_PAUSE]);
     m.resume = number(gs_.cs[CS_PAUSE_END]);
     m.over = number(gs_.cs[CS_INTERMISSION]) == 1;
+    const std::string g = infoValue(si, "g_gravity");
+    setWorldGravity(g.empty() ? 800.0f : float(atof(g.c_str())));   // what grenades and dropped things fall with
+    tiered_ = number(infoValue(si, "armor_tiered"));
+    weaponsGo_ = number(infoValue(si, "g_weaponRespawn"));
 }
 
 void ClientGame::matchChanged(int i, const std::string& was) {
@@ -289,55 +293,71 @@ void ClientGame::hudNotices(double t) {
     auto& u = u_;
     auto& m = match_;
     const float cx = u.W / 2;
-    const Color back = a(bg, 214);
+    const Color back{14, 15, 17, 224};
     // a vote runs for 30 seconds
     if (const int at = number(gs_.cs[CS_VOTE_TIME]), left = 30 - int(t - at) / 1000; at > 0 && left >= 0 && left <= 30
         && !gs_.cs[CS_VOTE_STRING].empty()) {
         const std::string yes = keyFor("vote yes"), no = keyFor("vote no"), what = "Vote: " + gs_.cs[CS_VOTE_STRING];
-        const std::string y = (yes.empty() ? "Yes " : "Yes (" + yes + ") ") + std::to_string(number(gs_.cs[CS_VOTE_YES])),
-            n = (no.empty() ? "No " : "No (" + no + ") ") + std::to_string(number(gs_.cs[CS_VOTE_NO]));
-        const float w = std::max({u.width(Font::Title, 22, what) + 90, 340.0f}), top = 120;
+        const float w = std::max(u.width(Font::Title, 26, what) + 130, 400.0f), top = 116;
         part(HUD_VOTE);
-        u.box({0, top, w, 70}, back);
-        u.box({0, top, 4, 70}, warn);
-        u.text(Font::Title, 22, 18, top + 9, what, hi);
-        u.text(Font::Number, 22, w - 14, top + 9, std::to_string(left), left < 6 ? bad : dim, 2);
-        const float x = 18 + u.text(Font::Strong, 18, 18, top + 40, y, good) + 24;
-        u.text(Font::Strong, 18, x, top + 40, n, bad);
+        u.plate({0, top, w, 100}, back, 20, 4);
+        u.text(Font::Title, 26, 24, top + 14, what, hi);
+        u.text(Font::Display, 46, w - 20, top + 2, std::to_string(left), left < 6 ? bad : dim, 2);
+        float x = 24;
+        auto side = [&](const std::string& k, const char* l, const std::string& n, Color c) {
+            if (!k.empty()) {
+                const float kw = std::max(u.width(Font::Strong, 16, k) + 16, 28.0f);
+                u.cap(x + kw, top + 71, k, hi, a(hi, 130));
+                x += kw + 10;
+            }
+            x += u.text(Font::Strong, 22, x, top + 58, std::string(l) + " " + n, c) + 34;
+        };
+        side(yes, "Yes", std::to_string(number(gs_.cs[CS_VOTE_YES])), good);
+        side(no, "No", std::to_string(number(gs_.cs[CS_VOTE_NO])), bad);
     }
-    float y = u.H * 0.17f;
     part(HUD_NOTICE);
+    float y = u.H * 0.16f;
     auto line = [&](const std::string& s, float size, Color c) {
-        const float w = u.width(Font::Title, size, s) + 32, h = size * 1.5f;
-        u.box({cx - w / 2, y, w, h}, back);
-        u.text(Font::Title, size, cx, y + h * 0.13f, s, c, 1);
-        y += h + 2;
+        const float w = u.capsWidth(Font::Title, size, s, 0.04f) + 320, h = size * 1.6f;
+        u.band(cx, y, w, h, back);
+        u.caps(Font::Title, size, cx, y + h * 0.15f, s, c, 1, 0.04f);
+        y += h;
     };
     const bool playing = pred_.pm_type != PM_SPECTATOR && !(pred_.pm_flags & PMF_FOLLOW);
-    if (m.pause)
-        line(m.resume > int(t) ? strf("The match goes on in %d", int((m.resume - t + 1000) / 1000)) : "The match is paused", 27,
-            warn);
-    else if (m.warm > int(t))
-        line(strf(rounds(m.gametype) && m.round > 0 ? "Round begins in %d" : "Starts in %d", int((m.warm - t + 1000) / 1000)),
-            34, hi);
+    const int until = m.pause ? m.resume : m.warm;
+    if (until > int(t)) {   // the last five seconds are a number you cannot miss
+        const int s = int((until - t + 1000) / 1000);
+        const std::string what = m.pause ? "The match goes on" : rounds(m.gametype) && m.round > 0 ? "Round begins" : "Match starts";
+        if (s > 5) line(what + strf(" in %d", s), 30, hi);
+        else {
+            line(what, 26, dim);
+            // comes in a little larger with every second
+            const float left = float(until - t) * 0.001f, in = 1 - ease((1 - (left - std::floor(left))) * 5), size2 = std::round((150 + 26 * in) / 4) * 4;
+            u.band(cx, y, 460, 150, back);
+            u.text(Font::Display, size2, cx, y + 75 - size2 * 0.62f, std::to_string(s), hi, 1);
+        }
+    } else if (m.pause)
+        line("Paused", 30, warn);
     else if (m.warm < 0 && con_.find("cg_drawPregameMessages")->i) {
         int n[4] = {};
         for (auto& c : clients_) if (c.valid) n[c.team & 3]++;
         const bool teams = m.gametype >= GT_TDM && m.gametype != 12;
         const bool enough = teams ? n[TEAM_RED] && n[TEAM_BLUE] : n[TEAM_FREE] > 1;
-        line(enough ? "The match begins when more players are ready" : "Waiting for more players", 20, dim);
-        if (const std::string k = keyFor("readyup"); enough && playing && !k.empty()) line("Press " + k + " when you are ready", 20, hi);
+        const std::string k = keyFor("readyup");
+        if (!enough) line("Waiting for players", 24, dim);
+        else if (playing && !k.empty()) line("Press " + k + " when you are ready", 26, hi);
+        else line("Waiting until everybody is ready", 24, dim);
     }
     // medals, side by side, for three seconds
     while (!m.medals.empty() && (t - m.medals.front().at > 3000 || m.medals.front().at > t + 50)) m.medals.pop_front();
-    float x = cx - float(m.medals.size()) * 34;
+    float x = cx - float(m.medals.size()) * 38;
     part(HUD_MEDALS);
     for (auto& q : m.medals) {
         const double age = t - q.at;
         const u8 al = u8(255 * std::clamp(std::min(age / 80, (3000 - age) / 300), 0.0, 1.0));
-        u.image({x + 6, 142, 56, 56}, q.icon, {255, 255, 255, al});
-        if (q.count > 1) u.text(Font::Number, 22, x + 34, 198, std::to_string(q.count), a(hi, al), 1);
-        x += 68;
+        u.image({x + 6, 150, 64, 64}, q.icon, {255, 255, 255, al});
+        if (q.count > 1) u.text(Font::Display, 30, x + 38, 212, std::to_string(q.count), a(hi, al), 1);
+        x += 76;
     }
     part(HUD_PARTS);
 }

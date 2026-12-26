@@ -197,8 +197,7 @@ template <class T> static T rd(const u8* p) {
     return v;
 }
 
-bool Vfs::mountPk3(const std::string& path) {
-    Pak k;
+bool Vfs::openPak(const std::string& path, Pak& k, std::vector<std::pair<std::string, Entry>>& files) {
     k.path = path;
     HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
         FILE_FLAG_RANDOM_ACCESS, nullptr);
@@ -223,7 +222,6 @@ bool Vfs::mountPk3(const std::string& path) {
     }
     int n = rd<u16>(k.base + e + 10);
     size_t c = rd<u32>(k.base + e + 16);
-    int id = int(paks_.size());
     for (int i = 0; i < n; i++) {
         if (c + 46 > k.size || rd<u32>(k.base + c) != 0x02014b50) break;
         const u8* h = k.base + c;
@@ -232,22 +230,56 @@ bool Vfs::mountPk3(const std::string& path) {
         std::string name = lower({reinterpret_cast<const char*>(h + 46), nl});
         std::replace(name.begin(), name.end(), '\\', '/');
         if (!name.empty() && name.back() != '/')
-            files_[name] = {id, rd<u32>(h + 42), rd<u32>(h + 20), rd<u32>(h + 24), rd<u16>(h + 10), {}};
+            files.push_back({std::move(name), {0, rd<u32>(h + 42), rd<u32>(h + 20), rd<u32>(h + 24), rd<u16>(h + 10)}});
         c += 46 + nl + rd<u16>(h + 30) + rd<u16>(h + 32);
     }
+    return true;
+}
+
+bool Vfs::mountPk3(const std::string& path) {
+    Pak k;
+    std::vector<std::pair<std::string, Entry>> f;
+    if (!openPak(path, k, f)) return false;
+    std::unique_lock l(m_);
+    for (auto& [name, e] : f) { e.pak = int(paks_.size()); files_[std::move(name)] = e; }
     paks_.push_back(std::move(k));
     return true;
 }
 
-int Vfs::mountDir(const std::string& dir) {
+static std::vector<std::string> packsIn(const std::string& dir) {
     std::error_code ec;
     std::vector<std::string> pk;
     for (auto& e : stdfs::directory_iterator(dir, ec))
         if (e.is_regular_file(ec) && iequals(e.path().extension().string(), ".pk3")) pk.push_back(e.path().string());
     std::sort(pk.begin(), pk.end(), [](auto& a, auto& b) { return lower(a) < lower(b); });
+    return pk;
+}
+
+int Vfs::mountDir(const std::string& dir) {
     int n = 0;
-    for (auto& p : pk) n += mountPk3(p);
+    for (auto& p : packsIn(dir)) n += mountPk3(p);
     return n;
+}
+
+bool Vfs::mountMore(const std::string& dir) {
+    bool any = false;
+    for (auto& p : packsIn(dir)) {
+        std::error_code ec;
+        bool have = false;
+        {
+            std::shared_lock l(m_);
+            const auto name = stdfs::path(p).filename().string();   // asking the disk about every pack would take a while
+            for (auto& k : paks_) have |= iequals(stdfs::path(k.path).filename().string(), name) && stdfs::equivalent(k.path, p, ec);
+        }
+        Pak k;
+        std::vector<std::pair<std::string, Entry>> f;
+        if (have || !openPak(p, k, f)) continue;
+        std::unique_lock l(m_);
+        for (auto& [name, e] : f) { e.pak = int(paks_.size()); files_.try_emplace(std::move(name), e); }
+        paks_.push_back(std::move(k));
+        any = true;
+    }
+    return any;
 }
 
 void Vfs::mountGame(const std::string& install) {
@@ -261,6 +293,7 @@ void Vfs::mountGame(const std::string& install) {
 }
 
 std::vector<Bytes> Vfs::packCrcs() const {
+    std::shared_lock l(m_);
     std::vector<Bytes> r;
     for (auto& k : paks_) {
         Bytes c;
@@ -281,9 +314,10 @@ std::vector<Bytes> Vfs::packCrcs() const {
     return r;
 }
 
-bool Vfs::exists(std::string_view name) const { return files_.count(lower(name)) != 0; }
+bool Vfs::exists(std::string_view name) const { std::shared_lock l(m_); return files_.count(lower(name)) != 0; }
 
 bool Vfs::read(std::string_view name, Bytes& out) const {
+    std::shared_lock l(m_);
     auto it = files_.find(lower(name));
     if (it == files_.end()) return false;
     const Entry& e = it->second;
@@ -307,6 +341,7 @@ std::string Vfs::readText(std::string_view name) const {
 }
 
 std::vector<std::string> Vfs::list(std::string_view prefix, std::string_view ext) const {
+    std::shared_lock l(m_);
     std::vector<std::string> r;
     for (auto& [k, v] : files_) if (k.starts_with(prefix) && k.ends_with(ext)) r.push_back(k);
     std::sort(r.begin(), r.end());

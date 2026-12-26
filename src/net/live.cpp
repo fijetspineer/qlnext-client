@@ -121,8 +121,6 @@ bool LiveClient::connect(const std::string& a, const std::string& ui, AuthTicket
         inSeq_ = 0;
         fragSeq_ = 0;
         frag_.clear();
-        outFrag_.clear();
-        outFragPos_ = 0;
         parser_.reset();
         for (auto& r : reliable_) r.clear();
         reliableSeq_ = reliableAck_ = serverId_ = checksumFeed_ = 0;
@@ -138,6 +136,10 @@ bool LiveClient::connect(const std::string& a, const std::string& ui, AuthTicket
         pendingDemo_.clear();
         offsets_.clear();
         ages_.clear();
+        gaps_.clear();
+        snapMs_ = 25;
+        later_.clear();
+        flood_ = 0;
         lead_ = 5;
         clockOk_ = false;
         lastTime_ = 0;
@@ -339,7 +341,13 @@ void LiveClient::onMessage(Bytes& b, int seq, i64 at) {
     m.beginRead(b.data() + 4, int(real) - 4);
     ParserSink s;
     s.c = this;
-    if (!parser_.parse(m, seq, s)) { fail("Bad data from server: " + parser_.error); return; }
+    if (!parser_.parse(m, seq, s)) {
+        const std::string why = "Bad data from server: " + parser_.error;
+        addReliable("disconnect");   // or it would keep our place for minutes
+        for (int i = 0; i < 3; i++) writePacket(at);
+        fail(why);
+        return;
+    }
     if (!recordDir.empty() || demo_) {
         DemoRec dr;
         dr.seq = seq;
@@ -369,7 +377,6 @@ void LiveClient::onMessage(Bytes& b, int seq, i64 at) {
         cmdNum_ = 0;
         cmds_.fill({});
         for (auto& o : outs_) o.cmdNum = 0;
-        if (atoi(infoValue(parser_.gs.cs[1], "sv_pure").c_str())) sendPure();
     }
     if (s.sawSnap) {
         if (lastSnapTime_) {
@@ -415,6 +422,7 @@ void LiveClient::demoWrite(int seq, const u8* d, int n, bool gs, const std::stri
             demo_ = fopen((demoPath_ + ".tmp").c_str(), "wb");
             if (demo_) setvbuf(demo_, nullptr, _IOFBF, 256 * 1024);
             keep_ = false;
+            demoName_.clear();
         }
     }
     if (demo_) {
@@ -436,9 +444,34 @@ void LiveClient::demoClose() {
         fclose(demo_);
         demo_ = nullptr;
         const std::string part = demoPath_ + ".tmp";
+        if (!demoName_.empty()) {   // never over an older one
+            std::string to = recordDir + "\\" + demoName_;
+            for (int i = 2; GetFileAttributesA((to + ".dm_91").c_str()) != INVALID_FILE_ATTRIBUTES && i < 1000; i++)
+                to = recordDir + "\\" + demoName_ + strf("-%d", i);
+            demoPath_ = to + ".dm_91";
+        }
         if (recordAll || keep_) MoveFileExA(part.c_str(), demoPath_.c_str(), MOVEFILE_REPLACE_EXISTING);
         else DeleteFileA(part.c_str());
     }
+}
+
+bool LiveClient::keepDemo(const std::string& name) {
+    std::lock_guard l(demoM_);
+    if (!demo_) return false;
+    keep_ = true;
+    if (!name.empty()) {
+        demoName_ = name.substr(0, name.rfind(".dm_") == name.npos ? 80 : std::min(name.rfind(".dm_"), size_t(80)));
+        for (char& c : demoName_) if (strchr("\\/:*?\"<>|", c) || u8(c) < 32) c = '_';
+    }
+    return true;
+}
+
+std::string LiveClient::stopDemo() {
+    std::lock_guard l(demoM_);
+    if (!demo_) return "";
+    keep_ = true;
+    demoClose();
+    return demoPath_.substr(demoPath_.find_last_of("\\/") + 1);
 }
 
 void LiveClient::drain(MessageSink& sink, Gamestate& gs) {
@@ -462,7 +495,10 @@ void LiveClient::drain(MessageSink& sink, Gamestate& gs) {
 
 void LiveClient::loaded() {
     std::lock_guard l(m_);
-    if (state_ == LinkState::Loading) { state_ = LinkState::Active; msg_.clear(); }
+    if (state_ != LinkState::Loading) return;
+    if (atoi(infoValue(parser_.gs.cs[1], "sv_pure").c_str())) sendPure();   // before the first movement, or it starts over
+    state_ = LinkState::Active;
+    msg_.clear();
 }
 
 // ---- clock: render just behind the newest data, by exactly as much as this connection's jitter needs ---------------
@@ -589,13 +625,18 @@ void LiveClient::addReliable(const std::string& s) {
 void LiveClient::command(const std::string& s) {
     std::lock_guard l(m_);
     if (state_ < LinkState::AwaitingGamestate) return;
-    // the server counts too, one off per second, and drops whoever reaches ten
-    const i64 now = nowNs();
+    if (later_.empty() && roomFor(nowNs())) { addReliable(s); return; }
+    if (later_.size() < 32) later_.push_back(s);
+    else logf("too many commands at once, left out: %s", s.c_str());
+}
+
+// The server counts too, one off per second, and drops whoever reaches ten. What does not fit waits its turn.
+bool LiveClient::roomFor(i64 now) {
     flood_ = std::max(flood_ - double(now - floodAt_) / 1e9, 0.0);
     floodAt_ = now;
-    if (flood_ >= 8) { logf("too many commands at once, left out: %s", s.c_str()); return; }
+    if (flood_ >= 8) return false;
     flood_ += 1;
-    addReliable(s);
+    return true;
 }
 
 void LiveClient::sendPure() {
@@ -792,6 +833,7 @@ void LiveClient::txLoop() {
             if (now - lastSend_ > (reliableSeq_ > reliableAck_ ? 50000000LL : 500000000LL)) writePacket(now);
         }
         std::lock_guard l(m_);
+        if (!later_.empty() && roomFor(now)) { addReliable(later_.front()); later_.pop_front(); }
         if (now - lastRecv_ > 40000000000LL) fail("Connection timed out");
     }
     if (timer) CloseHandle(timer);

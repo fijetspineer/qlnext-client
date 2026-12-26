@@ -1,6 +1,8 @@
 // Images, and Quake shader scripts compiled into a compact stage list.
 #pragma once
 #include "core/fs.h"
+#include <deque>
+#include <set>
 #include <unordered_map>
 
 struct Image {
@@ -82,7 +84,7 @@ enum class Surface : u8 { Lightmapped, VertexLit, Model, Ui };   // decides the 
 
 class MaterialLib {
 public:
-    void loadScripts(const Vfs& fs);
+    void loadScripts(const Vfs& fs);   // again after packs were added: only what was not known yet comes in
     Material compile(const Vfs& fs, std::string_view name, Surface kind) const;
     size_t scriptCount() const { return scripts_.size(); }
 
@@ -94,6 +96,7 @@ public:
 private:
     void parse(Lexer& lx, Material& m) const;
     bool parseStage(Lexer& lx, Stage& s) const;
-    std::vector<std::string> texts_;
+    std::deque<std::string> texts_;   // the scripts point into these
+    std::set<std::string> read_;
     std::unordered_map<std::string, std::string_view> scripts_;
 };

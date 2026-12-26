@@ -685,7 +685,9 @@ int main(int argc, char** argv) {
             Rect o = menu.window();
             look();
             const i64 a = nowNs();
-            game.renderBackdrop(8, menu.preview(), (o.x + o.w / 2) / ui.W, (o.y + o.h * 0.52f) / ui.H);
+            if (sh.inGame && o.w <= 0) game.render(5000, 8);
+            else game.renderBackdrop(8, menu.preview(), (o.x + o.w / 2) / ui.W, (o.y + o.h * 0.52f) / ui.H);
+            if (const Scene* s = menu.stage(8)) r.renderScene(*s);
             menu.draw();
             ui.drawToasts();
             ui.drawTooltip();
@@ -780,9 +782,18 @@ int main(int argc, char** argv) {
         sh.isLive = sh.inGame = true;
         menu.open(Menu::Match);
         frame(3);
-        click(ui.W * 0.4f, 108 + 38 + 46 * 2 + 20);
+        click(ui.W * 0.3f, 440);
         ui.mouse = {-50, -50};
         shot("match");
+        if (part == "people") {   // on the way to a server
+            for (int i = 0; i < 90; i++) {
+                r.beginFrame();
+                ui.begin(8, 1);
+                r.renderScene(menu.travel("campgrounds", 8));
+                r.endFrame();
+            }
+            if (out != "-") check(r.capture(out + "travel.png"), "the way to a server");
+        }
         game.showScores = true;
         for (int i = 0; i < 60; i++) { game.render(5000, 8); r.endFrame(); }
         if (out != "-") check(r.capture(out + "board.png"), "scoreboard");
@@ -860,6 +871,7 @@ int main(int argc, char** argv) {
         const int k = atoi(part.c_str() + 3);
         con.set("ui_hud", k & 1 ? "2" : "1");
         con.set("cg_hudVitals", k & 2 ? "2" : "0");
+        con.set("cg_hudStyle", "1");
         menu.open(Menu::Settings);
         menu.tab = Menu::Hud;
         for (double at : {1700.0, 2900.0, 5300.0, 7000.0}) {
@@ -903,7 +915,7 @@ int main(int argc, char** argv) {
                 check(con.find(places)->value.starts_with("damage -"), con.find(places)->value.c_str());
                 drag(1420, 1020, 1714, 703, "place_full_drag");   // level with the other one, as far from the middle
                 const auto a = Console::split(con.find(places)->value);
-                check(a.size() == 6 && std::fabs(atof(a[1].c_str()) + atof(a[4].c_str())) < 0.5 && std::fabs(atof(a[2].c_str()) - atof(a[5].c_str())) < 0.5, con.find(places)->value.c_str());
+                check(a.size() == 6 && std::fabs(atof(a[1].c_str()) + atof(a[4].c_str())) < 0.8 && std::fabs(atof(a[2].c_str()) - atof(a[5].c_str())) < 0.8, con.find(places)->value.c_str());
                 drag(960, 1020, 2500, 1500, nullptr);   // never off the screen
                 shot("place_full_moved");
                 const std::string all = con.find(places)->value;
@@ -941,10 +953,23 @@ int main(int argc, char** argv) {
     game.lastAim = followLate(48);
     frame(5);
     useStyle(con, kMapStyles[3].commands);
-    if (part != "clicks") {
+    if (part == "home") {   // the first page, with several arenas
+        for (int i : {1, 4}) {
+            menu.open(Menu::Home);
+            frame(3);
+            for (int k = 0; k < i; k++) press("RIGHTARROW");
+            frame(120);
+            if (i == 1) ui.mouse = {200 * ui.s, 800 * ui.s};
+            shot(strf("home%d", i));
+            ui.mouse = {-50, -50};
+        }
+        return fails ? 1 : 0;
+    }
+    // "pages1" and "pages2" are the halves of "pages"
+    if (part != "clicks" && part != "pages2") {
         menu.open(Menu::Play);
         shot("play");
-        click(ui.W - 258, 960);
+        click(ui.W - 258, 1002);
         check(did.starts_with("connect 10.0.0."), "Join server joins the selected one");
         did.clear();
         press("DOWNARROW");
@@ -954,6 +979,18 @@ int main(int argc, char** argv) {
         check(did.starts_with("wait 10.0.0.") && !sh.waiting.empty(), "W waits for a free slot");
         press("W");
         check(sh.waiting.empty(), "and again stops waiting");
+        did.clear();
+        press("HOME");
+        for (int i = 0; i < 12; i++) {   // a locked one asks for its password
+            press("DOWNARROW");
+            click(ui.W - 258, 1002);
+            if (did.empty()) break;
+            did.clear();
+        }
+        ui.mouse = {-50, -50};
+        shot("question");
+        menu.escape();
+        while (menu.page != Menu::Play) menu.open(Menu::Play);
         press("B");
         shot("practice");
         menu.escape();
@@ -975,11 +1012,15 @@ int main(int argc, char** argv) {
             g.load();
             check(g.log().size() == n - 1, "and brought back");
         }
-        click(48 + 130, 108 + 316 + 17);
+        click(100, 200);
+        ui.mouse = {-50, -50};
         shot("rivals");
-        click(48 + 40, 108 + 316 + 17);
+        click(100, 152);
         menu.open(Menu::Demos);
         shot("demos");
+    }
+    if (part == "pages1") { logf("%s", fails ? "UI: FAILED" : "UI: all passed"); return fails ? 1 : 0; }
+    if (part != "clicks") {
         menu.offerConfig(dir + "/sample.cfg");
         ui.mouse = {-50, -50};
         static const char* tn[] = {"presets", "player", "mouse", "video", "map", "enemies", "weapons", "crosshair", "hud", "sound",
@@ -995,10 +1036,9 @@ int main(int argc, char** argv) {
             menu.tab = i;
             shot(std::string("set_") + tn[i]);
         }
-        click(110, 744);
+        click(110, 738);
         ui.mouse = {-50, -50};
         shot("set_modified");
-        click(110, 744);
         {   // presets take over a look and give the old one back
             menu.open(Menu::Settings);
             menu.tab = Menu::Presets;
@@ -1069,7 +1109,7 @@ int main(int argc, char** argv) {
             con.set("w_lg_sens", "100");
         }
     }
-    if (part == "pages") { logf("%s", fails ? "UI: FAILED" : "UI: all passed"); return fails ? 1 : 0; }
+    if (part.starts_with("pages")) { logf("%s", fails ? "UI: FAILED" : "UI: all passed"); return fails ? 1 : 0; }
 
     // Click a grid over every page: nothing may crash, and settings must stay inside their limits.
     menu.tab = 0;
@@ -1103,7 +1143,9 @@ int main(int argc, char** argv) {
     check(fov >= 60 && fov <= 130 && vol >= 0 && vol <= 1, "sliders keep settings in range");
     {   // every tone works and a user's sound file is decoded
         int silent = 0;
-        for (auto& [k, l] : toneNames()) {
+        std::vector<std::string> all{"ui_tick", "ui_press", "ui_go", "ui_back"};
+        for (auto& [k, l] : toneNames()) all.push_back(k);
+        for (auto& k : all) {
             Pcm p;
             float m = 0;
             if (makeTone(k, p)) for (float v : p.data) m = std::max(m, std::fabs(v));

@@ -122,6 +122,52 @@ void Input::key(const std::string& n, bool down, int vk) {   // m_ held
     hasEvents_.store(true, std::memory_order_release);
 }
 
+void Input::moved(float x, float y, i64 now) {
+    const Feel& f = feel_;
+    const bool cm = f.cpi > 0;
+    if (cm) { x *= 2.54f / f.cpi; y *= 2.54f / f.cpi; }
+    float s = f.sens;
+    if (f.accel != 0) {
+        // The original takes what moved since its last frame, 4 ms at its highest frame rate. A fast mouse reports far more
+        // often than that, and one report alone says little about the speed, so the last 4 ms count here as well.
+        recent_[++recentAt_ % recent_.size()] = {now, x, y};
+        float dx = 0, dy = 0;
+        size_t n = 0;
+        for (; n < recent_.size(); n++) {
+            const Motion& m = recent_[(recentAt_ - n) % recent_.size()];
+            if (now - m.at >= 4000000) break;
+            dx += m.x;
+            dy += m.y;
+        }
+        const double over = n > 1 ? 4 : std::clamp(double(now - lastMove_) / 1e6, 4.0, 10.0);   // slow mice report every 8 ms
+        const float speed = float(std::hypot(double(dx), double(dy)) / over) * (cm ? 1000 : 1) - f.offset;
+        if (speed > 0) {
+            const float more = std::pow(std::fabs(f.accel) * speed, std::max(f.power - 1, 0.0f));
+            s += f.accel > 0 ? more : -more;
+        }
+        if (f.cap > 0) s = std::min(s, f.cap);
+    }
+    s *= f.scale * (cm ? 45.454545f : 1);
+    ang_.y -= x * s * f.yaw;
+    ang_.x = limitPitch(ang_.x + y * s * f.pitch, pitchDelta_);
+    if (ang_.y > 360)
+        ang_.y -= 360;
+    else if (ang_.y < -360)
+        ang_.y += 360;
+    lastMove_ = now;
+}
+
+void Input::turn() {   // 140 degrees a second, half as much again while walking, like the original
+    const i64 now = nowNs();
+    const float ms = float(std::clamp(double(now - turnedAt_) / 1e6, 0.0, 100.0));
+    turnedAt_ = now;
+    const int y = (held_[ACT_TURNLEFT] > 0) - (held_[ACT_TURNRIGHT] > 0), p = (held_[ACT_LOOKDOWN] > 0) - (held_[ACT_LOOKUP] > 0);
+    if (!y && !p) return;
+    const float k = 0.14f * ms * (held_[ACT_WALK] > 0 ? 1.5f : 1);
+    ang_.y = std::remainder(ang_.y + float(y) * k, 360.0f);
+    ang_.x = limitPitch(ang_.x + float(p) * k, pitchDelta_);
+}
+
 void Input::start(HWND game, Console* con) {
     game_ = game;
     con_ = con;
@@ -155,20 +201,7 @@ void Input::run() {
         if (!dx && !dy) return;
         if (focused_.load(std::memory_order_relaxed) && captured_.load(std::memory_order_relaxed)) {
             std::lock_guard l(m_);
-            i64 now = nowNs();
-            float s = sens_;
-            if (accel_ > 0) {
-                double ms = std::max(double(now - lastMove_) / 1e6, 0.1);
-                s += float(std::hypot(double(dx), double(dy)) / ms) * accel_;
-            }
-            ang_.y -= float(dx) * s * yaw_;
-            ang_.x += float(dy) * s * pitch_;
-            ang_.x = limitPitch(ang_.x, pitchDelta_);
-            if (ang_.y > 360)
-                ang_.y -= 360;
-            else if (ang_.y < -360)
-                ang_.y += 360;
-            lastMove_ = now;
+            moved(float(dx), float(dy), nowNs());
         }
     };
     auto handle = [&](const RAWINPUT& r, LONG& accX, LONG& accY) {

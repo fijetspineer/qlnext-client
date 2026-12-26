@@ -30,6 +30,7 @@ public:
     void preload(const std::vector<std::string>& names);
     void preloadLater(const std::vector<std::string>& names);   // by another thread, for during a match
     void playLater(const std::string& name, float volume, int group);   // at the listener, as soon as it is loaded
+    void forgetMissing();   // looks again for what was not there, after new files came in
     void move(int entity, Vec3 pos);   // what an entity is already playing goes with it
     // positional; sounds of one entity overlap
     void play(int sound, Vec3 pos, int entity, int channel, float volume = 1, int group = SND_OTHER);

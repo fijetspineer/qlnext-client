@@ -29,6 +29,12 @@ void ClientGame::hudSimple(double t, bool playing) {
         const bool timed = match_.timelimit > 0;
         u.image({5.6f, 109, 25, 28.6f}, r_.registerMaterial("icons/icon_time", Surface::Ui), {255, 255, 255, u8(timed ? 255 : 110)});
         if (timed) say(24, 38, 132, std::to_string(match_.timelimit), kWhite);
+        float x = 6;
+        for (int team : {int(TEAM_FREE), int(TEAM_RED), int(TEAM_BLUE)})   // where the flags are
+            if (const std::string f = flagState(team); !f.empty()) {
+                u.image({x, 146, 30, 30}, r_.registerMaterial(f, Surface::Ui), {255, 255, 255, 255});
+                x += 34;
+            }
     }
     part(HUD_PERF);
     if (con_.find("cg_drawFPS")->i) say(26.4f, u.W * 0.25125f, 24, strf("%dfps", int(fps_ + 0.5)), {226, 226, 226, 255}, 1);
@@ -105,8 +111,14 @@ void ClientGame::hudSimpleMessages(double t) {
     part(HUD_VOTE);
     if (const std::string v = voteLine(t); !v.empty()) say(24, 14, 160, v, {255, 226, 130, 255});
     part(HUD_CENTER);
-    if (const double age = t - centerTime_; age >= 0 && age < 2500 && !center_.empty())
-        say(30, cx, u.H * 0.24f, center_.substr(0, center_.find('\n')), fade(kWhite, std::min(1.0, (2500 - age) / 300)), 1);
+    if (const double age = t - centerTime_; age >= 0 && age < 2500 && !center_.empty()) {
+        float y = u.H * 0.24f;
+        for (size_t i = 0, e; i <= center_.size() && y < u.H * 0.45f; i = e + 1) {
+            e = std::min(center_.find('\n', i), center_.size());
+            if (e > i) say(i ? 24.0f : 30.0f, cx, y, center_.substr(i, e - i), fade(kWhite, std::min(1.0, (2500 - age) / 300)), 1);
+            y += i ? 30 : 38;
+        }
+    }
     int shown = 0;
     float y = u.H - 150;
     part(HUD_CHAT);

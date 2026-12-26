@@ -35,7 +35,7 @@ int settingPart(const std::string& n0) {
         "r_renderscale", "r_lowlatency"}) || n.starts_with("cl_"))
         return PART_SYSTEM;
     if (n == "ui_advanced") return PART_STATE;
-    if (n.starts_with("s_") || n == "ui_sound" || n.starts_with("cg_announcer") || among(n, {"cg_hitbeep", "cg_killbeep", "cg_hitsound", "cg_hitvolume", "cg_hitpitch",
+    if (n.starts_with("s_") || n == "ui_sound" || n == "ui_sounds" || n.starts_with("cg_announcer") || among(n, {"cg_hitbeep", "cg_killbeep", "cg_hitsound", "cg_hitvolume", "cg_hitpitch",
         "cg_hittune", "cg_killsound", "cg_killvolume", "cg_killtune", "cg_buzzersound", "cg_isolate",
         "cg_lowammowarningsound", "cg_lowammowarningpercentile", "cg_chatbeep", "cg_teamchatbeep"}))
         return PART_SOUND;
@@ -65,7 +65,7 @@ static const std::set<std::string> kOnlyHere = {
     "cg_hittone", "cg_replaytiming", "r_skybrightness", "r_skyclouds", "r_skydetail", "r_skyfile", "r_skyseed", "r_skysun", "r_skyturn", "r_saturation", "r_shadowlift",
     "r_sharpen", "r_sky", "r_skycolor", "r_specular", "r_texturequality", "r_wallcolor", "r_walltint",
     "r_worldbrightness", "r_worldsaturation", "s_beamhum", "s_enemyweapons", "s_headphones", "s_items", "s_other",
-    "s_steps", "s_voices", "s_weapons", "ui_dpi", "ui_hud", "ui_advanced", "ui_look", "ui_preset", "ui_presetparts", "ui_sound"
+    "s_steps", "s_voices", "s_weapons", "ui_dpi", "ui_hud", "ui_advanced", "ui_look", "ui_preset", "ui_presetparts", "ui_sound", "ui_sounds"
 };
 bool onlyHere(const std::string& n) { return kOnlyHere.count(lower(n)) || lower(n).starts_with("w_"); }
 
@@ -89,7 +89,7 @@ bool translateConfig(ConfigFile& c) {
         return false;   // written for this client
     auto num = [&](const char* n, int none) { auto i = v.find(n); return i == v.end() ? none : atoi(i->second.c_str()); };
     std::erase_if(v, [](auto& x) { return onlyHere(x.first); });
-    v.erase("cg_crosshairpulse");   // there it means item pickups
+    if (num("cg_specnames", 0) > 1) v["cg_specnames"] = "1";
     if (const int s = num("cg_crosshairhitstyle", -1); s >= 0) {
         v["cg_crosshairhitstyle"] = std::to_string((s % 3 ? 1 : 0) | (s >= 3 ? 2 : 0));   // three with a colour, twice more with a pulse
     }

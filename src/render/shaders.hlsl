@@ -1025,6 +1025,7 @@ struct UiIn {
     float4 col : COLOR0;
     float4 col2 : COLOR1;
     float2 misc : MISC;
+    float4 more : MORE;   // how much of which corners is cut off, over how much it fades out to the right, how much of it is there
     uint id : SV_VertexID;
 };
 struct UiOut {
@@ -1035,6 +1036,8 @@ struct UiOut {
     float4 col2 : COLOR1;
     nointerpolation float4 shape : TEXCOORD2;
     nointerpolation float2 misc : TEXCOORD3;
+    nointerpolation float4 more : TEXCOORD4;
+    float2 scr : TEXCOORD5;   // where it is on the screen, 0 to 1
 };
 
 UiOut VsUi(UiIn i) {
@@ -1050,6 +1053,8 @@ UiOut VsUi(UiIn i) {
     o.col2 = i.col2;
     o.shape = i.shape;
     o.misc = i.misc;
+    o.more = i.more;
+    o.scr = p * i.turn.zw * 0.5;
     return o;
 }
 
@@ -1057,6 +1062,19 @@ float sdBox(float2 p, float2 h, float r) {
     float2 q = abs(p) - h + r;
     return min(max(q.x, q.y), 0) + length(max(q, 0)) - r;
 }
+float sdPlate(float2 p, float2 h, float r, float2 k) {   // k: size of the cut, corners as bits, clockwise from the top left
+    float d = sdBox(p, h, r);
+    [branch] if (k.x > 0) {
+        uint m = uint(k.y + 0.5);
+        float4 c = float4(-p.x - p.y, p.x - p.y, p.x + p.y, p.y - p.x) - (h.x + h.y - k.x);
+        if (m & 1) d = max(d, c.x * 0.7071);
+        if (m & 2) d = max(d, c.y * 0.7071);
+        if (m & 4) d = max(d, c.z * 0.7071);
+        if (m & 8) d = max(d, c.w * 0.7071);
+    }
+    return d;
+}
+float ditherAt(float2 p) { return (frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))) - 0.5) / 255; }
 
 float4 PsUi(UiOut i) : SV_Target {
     float mode = i.misc.y, r = i.shape.z, soft = i.misc.x;
@@ -1073,13 +1091,21 @@ float4 PsUi(UiOut i) : SV_Target {
         return float4(i.col.rgb * body, i.col.a * max(body, edge * 0.75));
     }
     if (mode < 2.5) return float4(i.col.rgb, i.col.a * tex0.Load(int3(i.uv, 0)).r);   // pixel-exact text
-    if (mode < 5.5) {   // box: 3 vertical, 4 horizontal gradient
-        float d = sdBox(i.loc, h, r), t = mode < 3.5 ? i.loc.y / max(h.y, 1) * 0.5 + 0.5
+    [branch] if (mode < 5.5 || mode > 6.5) {   // box: 3 vertical, 4 horizontal gradient; 7: glass
+        if (mode < 5.5 && i.more.w != 0) i.loc.x += i.more.w * i.loc.y / (2 * h.y);   // leans: its top is this far to the right of its bottom
+        float d = sdPlate(i.loc, h, r, i.more.xy), t = mode < 3.5 || mode > 6.5 ? i.loc.y / max(h.y, 1) * 0.5 + 0.5
             : i.loc.x / max(h.x, 1) * 0.5 + 0.5;
         float4 c = lerp(i.col, i.col2, saturate(t));
         float a = soft > 0 ? smoothstep(soft, -soft, d) : saturate(0.5 - d);
         if (i.shape.w > 0) a = min(a, saturate(d + i.shape.w + 0.5));
-        return float4(c.rgb, c.a * (soft > 0 ? a * a : a));
+        if (soft > 0) a *= a;
+        [branch] if (i.more.z != 0) { float q = saturate((h.x - i.loc.x * sign(i.more.z)) / abs(i.more.z)); a *= q * q * (3 - 2 * q); }
+        [branch] if (mode > 6.5) {   // what is behind it, out of focus, with a colour of its own on top
+            float3 b = tex0.SampleLevel(sLinClamp, i.scr, 0).rgb;
+            b = saturate(lerp(dot(b, kLuma), b, 1.35));
+            return float4(lerp(b, c.rgb, c.a) + ditherAt(i.pos.xy), a * i.more.w);
+        }
+        return float4(c.rgb + (any(i.col != i.col2) ? ditherAt(i.pos.xy) : 0), c.a * a);
     }
     // ring: radius, thickness, start, sweep
     float len = length(i.loc), ang = atan2(i.loc.x, -i.loc.y);

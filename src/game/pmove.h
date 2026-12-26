@@ -6,7 +6,7 @@
 
 enum PmType { PM_NORMAL, PM_NOCLIP, PM_SPECTATOR, PM_DEAD, PM_FREEZE, PM_INTERMISSION, PM_SPINTERMISSION };
 enum PmFlags : u32 {
-    PMF_DUCKED = 1, PMF_JUMP_HELD = 2, PMF_BACKWARDS_JUMP = 8, PMF_BACKWARDS_RUN = 16, PMF_TIME_LAND = 32,
+    PMF_DUCKED = 1, PMF_JUMP_HELD = 2, PMF_NO_ATTACK = 4, PMF_BACKWARDS_JUMP = 8, PMF_BACKWARDS_RUN = 16, PMF_TIME_LAND = 32,
     PMF_TIME_KNOCKBACK = 64, PMF_TIME_WATERJUMP = 128, PMF_RESPAWNED = 512, PMF_USE_ITEM_HELD = 1024,
     PMF_GRAPPLE_PULL = 2048, PMF_FOLLOW = 4096, PMF_PROMODE = 0x10000, PMF_DOUBLE_JUMP = 0x20000,
     PMF_NO_AUTOHOP = 0x40000, PMF_CROUCH_SLIDE = 0x100000
@@ -27,19 +27,21 @@ struct PmoveSettings {
         noPlayerClip = false;
     // Quake 3 engines speaking protocol 91 round velocity after every step and keep speed on slopes
     bool quake3 = false;
+    bool quietSteps = false;   // nobody hears footsteps on this server
     void parse(const std::string& cs, const std::string& serverinfo);
 };
 
 // Things a player does that everybody hears. Numbers as on the wire.
 enum PlayerEvent {
     EV_STEP = 1, EV_STEP_METAL, EV_SPLASH, EV_SWIM = 5, EV_LAND, EV_FALL, EV_FALL_FAR, EV_JUMP_PAD, EV_JUMP,
-    EV_WATER_IN, EV_WATER_OUT, EV_WATER_UNDER, EV_WATER_CLEAR, EV_NO_AMMO = 17, EV_CHANGE_WEAPON, EV_FIRE = 20,
+    EV_WATER_IN, EV_WATER_OUT, EV_WATER_UNDER, EV_WATER_CLEAR, EV_NO_AMMO = 17, EV_CHANGE_WEAPON, EV_FIRE = 20, EV_USE_ITEM,
     EV_STEP_SNOW = 81, EV_STEP_WOOD
 };
 
 // true for events the client works out itself, so they need not wait for the server
 inline bool ownEvent(int e) {
-    return (e >= EV_STEP && e <= EV_WATER_CLEAR) || e == EV_NO_AMMO || e == EV_CHANGE_WEAPON || e == EV_FIRE
+    return (e >= EV_STEP && e <= EV_WATER_CLEAR) || e == EV_NO_AMMO || e == EV_CHANGE_WEAPON
+        || (e >= EV_FIRE && e <= EV_USE_ITEM + 6)
         || e == EV_STEP_SNOW || e == EV_STEP_WOOD;
 }
 

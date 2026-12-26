@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
     bool listen = false, tally = false, truth = false, theirs = false;
     std::map<int, int> counts;
     int padCount = 0;
-    double heard = 0;
+    double heard = 0, each = 8;
     std::vector<std::string> times, cmds;
     {
         std::string s = argv[3];
@@ -66,6 +66,8 @@ int main(int argc, char** argv) {
             bench = true;
         else if (k == "profile")
             profile = v;
+        else if (k == "each")   // ms from one frame to the next
+            each = std::max(atof(v.c_str()), 0.1);
         else if (k == "cfg")
             cfg = v;
         else if (k == "size")
@@ -181,7 +183,7 @@ int main(int argc, char** argv) {
         double target = d.first + atof(ts.c_str()) * 1000;
         if (t == 0) t = d.first;
         while (t < target) {
-            t += !bench && target - t > 2200 ? 100 : 8;
+            t += !bench && target - t > 2200 ? 100 : each;
             if (t >= cmdAt)
                 for (auto& c : std::exchange(cmds, {})) {
                     if (const size_t p = c.find("@+"); p != c.npos) {
@@ -197,7 +199,7 @@ int main(int argc, char** argv) {
             smp.on = true;
             i64 a = nowNs();
             if (styled) applyLook(con, r.set);
-            g.render(t, 8);
+            g.render(t, each);
             if (static int seen = -1000000; list && g.fights.lastEnd != seen && g.fights.last.shots) {
                 seen = g.fights.lastEnd;
                 auto& x = g.fights.last;

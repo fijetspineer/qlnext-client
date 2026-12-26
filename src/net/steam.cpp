@@ -89,6 +89,33 @@ std::string Steam::personaName() const {
     return s ? s : "";
 }
 
+// ---- Workshop -----------------------------------------------------------------------------------------------------------
+void* Steam::workshop() const {
+    if (!workshop_ && user_) workshop_ = vcall<void*>(client_, 26, huser_, pipe_, "STEAMUGC_INTERFACE_VERSION007");
+    return workshop_;
+}
+
+Steam::Item Steam::item(u64 id) const {
+    Item i;
+    void* w = workshop();
+    if (!w) return i;
+    const u32 s = vcall<u32>(w, 52, id);   // 4 installed, 8 out of date, 16 downloading, 32 about to
+    i.busy = s & (16 | 32);
+    i.here = (s & 4) && !(s & 8) && !i.busy;
+    if (i.busy) vcall<bool>(w, 54, id, &i.done, &i.total);
+    return i;
+}
+
+bool Steam::fetchItem(u64 id) const { void* w = workshop(); return w && vcall<bool>(w, 55, id, true); }
+
+std::string Steam::itemFolder(u64 id) const {
+    void* w = workshop();
+    char at[1024] = {};
+    u64 size = 0;
+    u32 when = 0;
+    return w && vcall<bool>(w, 53, id, &size, at, u32(sizeof at), &when) ? at : "";
+}
+
 void Steam::findServers(const std::atomic<bool>& stop,
     const std::function<void(const std::vector<Address>&)>& found) const {
     if (!client_) return;

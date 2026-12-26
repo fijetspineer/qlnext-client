@@ -61,6 +61,10 @@ int main(int argc, char** argv) {
             {"PsSkyHole", "ps_5_0", {}}, {"PsSkyPlain", "ps_5_0", {}}, {"PsSkyNoise", "ps_5_0", {}}};
     if (file.ends_with("surfaces.hlsl"))
         entries = {{"PsSurface", "ps_5_0", {}}, {"PsSurfaceBent", "ps_5_0", {}}, {"PsSurfaceView", "ps_5_0", {}}, {"PsSurfacePacked", "ps_5_0", {}}};
+    if (file.ends_with("showroom.hlsl"))
+        entries = {{"VsWhole", "vs_5_0", {}}, {"VsFig", "vs_5_0", {}}, {"HsFig", "hs_5_0", {}}, {"DsFig", "ds_5_0", {}}, {"VsAir", "vs_5_0", {}},
+            {"PsPlate", "ps_5_0", {}}, {"PsFig", "ps_5_0", {}}, {"PsShine", "ps_5_0", {}}, {"PsBolt", "ps_5_0", {}}, {"PsFlare", "ps_5_0", {}},
+            {"PsMerge", "ps_5_0", {}}, {"PsDown", "ps_5_0", {}}, {"PsUp", "ps_5_0", {}}, {"PsFilm", "ps_5_0", {}}};
     for (auto& e : entries) {
         const size_t versions = size_t(1) << e.switches.size();
         std::string table = std::string("static const ShaderCode k") + e.name + "[] = {";

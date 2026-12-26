@@ -59,7 +59,8 @@ struct App : MessageSink {
     i64 focusSeen = 0;
     enum Mode { Menu, Live, Demo } mode = Menu;
     enum Overlay { None, MenuOv, ConsoleOv, ChatOv } overlay = MenuOv;
-    std::string typed, chatCmd = "say";
+    std::string typed, chatCmd = "say", whisperTo;
+    bool chatHistory = false;
     std::vector<std::string> history;
     size_t histPos = 0;
     int conScroll = 0;
@@ -93,10 +94,55 @@ struct App : MessageSink {
     float frameMs[240] = {};
     int frameMsN = 0, frameMsPos = 0;
     int lastCursor = -1;
+    HCURSOR arrows[2] = {};   // white, and orange over what can be pressed
+
+    // Our own arrow, drawn at the size it is shown and still moved by the hardware, so it costs no time at all.
+    void makeCursors() {
+        const int n = std::clamp(int(std::round(float(r.height()) / 1080 * 30)), 24, 64);
+        const Vec2 shape[] = {{0.06f, 0.03f}, {0.06f, 0.86f}, {0.28f, 0.66f}, {0.66f, 0.66f}};
+        constexpr int count = 4;
+        auto far1 = [&](Vec2 p) {   // to its edge, below 0 inside
+            float d = 1e9f;
+            bool in = false;
+            for (int i = 0, j = count - 1; i < count; j = i++) {
+                const Vec2 a = shape[i], b = shape[j], e{b.x - a.x, b.y - a.y}, w{p.x - a.x, p.y - a.y};
+                const float k = std::clamp((w.x * e.x + w.y * e.y) / (e.x * e.x + e.y * e.y), 0.0f, 1.0f);
+                d = std::min(d, std::hypot(w.x - e.x * k, w.y - e.y * k));
+                if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) in = !in;
+            }
+            return in ? -d : d;
+        };
+        for (int c = 0; c < 2; c++) {
+            if (arrows[c]) DestroyCursor(arrows[c]);
+            BITMAPINFO bi{};
+            bi.bmiHeader = {sizeof(BITMAPINFOHEADER), n, -n, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+            void* px = nullptr;
+            HBITMAP col = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &px, nullptr, 0), mask = CreateBitmap(n, n, 1, 1, nullptr);
+            if (!col || !mask) return;
+            const Color in = c ? theme::accent : theme::hi;
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++) {
+                    const float d = far1({(float(x) + 0.5f) / float(n), (float(y) + 0.5f) / float(n)}) * float(n), line = float(n) / 15;
+                    const float body = std::clamp(0.5f - d - line * 0.35f, 0.0f, 1.0f), all = std::clamp(0.5f - d + line * 0.65f, 0.0f, 1.0f);
+                    auto ch = [&](u8 v) { return u32(float(v) * body + 10 * (all - body) + 0.5f); };
+                    static_cast<u32*>(px)[y * n + x] = u32(all * 255 + 0.5f) << 24 | std::min(ch(in.r), 255u) << 16 | std::min(ch(in.g), 255u) << 8 | std::min(ch(in.b), 255u);
+                }
+            ICONINFO ii{FALSE, DWORD(float(n) * 0.06f), DWORD(float(n) * 0.04f), mask, col};
+            arrows[c] = CreateIconIndirect(&ii);
+            DeleteObject(col);
+            DeleteObject(mask);
+        }
+    }
+    HCURSOR cursorFor(int want) {   // 0 nothing, 1 something to press, 2 writing
+        if (want == 2) return LoadCursor(nullptr, IDC_IBEAM);
+        if (cursorAt != r.height()) { cursorAt = r.height(); makeCursors(); }
+        return arrows[want] ? arrows[want] : LoadCursor(nullptr, want ? IDC_HAND : IDC_ARROW);
+    }
+    int cursorAt = 0;
     std::string autoShot;
     double autoQuit = 0;
-    Cvar *maxfps, *sens, *mYaw, *mPitch, *mAccel, *zoomSens, *vol, *name, *rate, *cmdrate, *dup, *nudge, *viewAhead,
-        *autorec;
+    Cvar *maxfps, *sens, *mYaw, *mPitch, *mAccel, *mPower, *mOffset, *mCap, *mCpi, *zoomSens, *vol, *name, *rate, *cmdrate, *dup,
+        *nudge, *viewAhead, *autorec;
     Cvar* cv(const char* n, const char* d, const char* h) { return con.cvar(n, d, h); }
     int I(const char* n) { return con.find(n)->i; }
     float F(const char* n) { return con.find(n)->f; }
@@ -108,7 +154,11 @@ struct App : MessageSink {
         sens = cv("sensitivity", "3", "mouse sensitivity, same scale as Quake Live");
         mYaw = cv("m_yaw", "0.022", "");
         mPitch = cv("m_pitch", "0.022", "negative inverts");
-        mAccel = cv("cl_mouseAccel", "0", "");
+        mAccel = cv("cl_mouseAccel", "0", "how much faster the view turns when the mouse moves fast; below 0 slower");
+        mPower = cv("cl_mouseAccelPower", "2", "2 grows evenly with the speed, higher values late and steeply");
+        mOffset = cv("cl_mouseAccelOffset", "0", "acceleration starts above this speed, in counts per ms");
+        mCap = cv("cl_mouseSensCap", "0", "acceleration never goes beyond this sensitivity, 0 is no limit");
+        mCpi = cv("m_cpi", "0", "your mouse's DPI: sensitivity then means degrees per centimetre and is the same for every mouse");
         zoomSens = cv("cg_zoomSensitivity", "1", "0 like Quake 3, above 0 scales with the view, -1 unchanged");
         vol = cv("s_volume", "0.5", "");
         name = cv("name", "", "player name; empty uses your Steam name");
@@ -154,7 +204,6 @@ struct App : MessageSink {
             {"handicap", "100", ""},
             {"cg_autoHop", "1", "hold jump to keep hopping"},
             {"cg_autoAction", "0", ""},
-            {"cg_predictItems", "1", ""},
             {"cg_switchOnEmpty", "1", "change weapon when out of ammo"},
             {"cg_zoomToggle", "0", "1: press once to zoom in, again to zoom out"},
             {"s_headphones", "0", "1: sound placed around you for headphones"},
@@ -166,6 +215,8 @@ struct App : MessageSink {
             {"cl_showHitches", "0", "log frames slower than 6 ms and why"}
         })
             con.cvar(n, d, h, std::string(n) != "password");
+        con.cvar("cl_freezeDemo", "0", "pauses a demo", false);
+        con.cvar("timescale", "1", "how fast a demo plays", false);
         registerGameVars(con);
     }
 
@@ -319,8 +370,9 @@ struct App : MessageSink {
             startPractice(a.size() > 1 ? a[1] : "thunderstruck", a.size() > 2 ? atoi(a[2].c_str()) : 3,
                 a.size() > 3 ? atoi(a[3].c_str()) : 3, a.size() < 5 || a[4] != "all");
         });
-        C("ui_page", "ui_page <play|match|stats|demos|settings> [section]", [&](auto& a) {
-            static const char* n[] = {"play", "match", "stats", "demos", "settings"};
+        C("ui_page", "ui_page <home|servers|match|stats|demos|settings> [section]", [&](auto& a) {
+            static const char* n[] = {"servers", "match", "stats", "demos", "settings"};
+            if (a.size() > 1 && iequals(a[1], "home") && mode == Menu) { overlay = MenuOv; pages.open(::Menu::Home); }
             for (int i = 0; i < ::Menu::PageCount; i++)
                 if (a.size() > 1 && iequals(a[1], n[i])) {
                     overlay = MenuOv;
@@ -354,6 +406,15 @@ struct App : MessageSink {
             if (mode == Live && live.keepDemo()) ui.toast("This match will be saved under Demos", theme::good);
             else tell("Only a running match can be saved.");
         });
+        C("record", "record [name]: the same, as in Quake Live", [&](auto& a) {
+            if (mode == Live && live.keepDemo(a.size() > 1 ? a[1] : "")) ui.toast("This match will be saved under Demos", theme::good);
+            else logf("only a running match can be recorded");
+        });
+        C("stoprecord", "ends the recording here and keeps it", [&](auto&) {
+            const std::string f = mode == Live ? live.stopDemo() : "";
+            if (!f.empty()) ui.toast("Saved as " + f, theme::good);
+            else logf("nothing is being recorded");
+        });
         C("next_frag", "jump to the next frag in a demo", [&](auto&) { seekFrag(1); });
         C("prev_frag", "", [&](auto&) { seekFrag(-1); });
         C("screenshot", "save a PNG", [&](auto&) {
@@ -363,6 +424,51 @@ struct App : MessageSink {
             autoShot = home + strf("/screenshots/%04d%02d%02d-%02d%02d%02d-%03d.png", t.wYear, t.wMonth, t.wDay,
                 t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
         });
+        C("messagemode3", "chat to the player you look at", [&](auto&) { whisper(game->lookingAt()); });
+        C("messagemode4", "chat to whoever hurt you last", [&](auto&) { whisper(game->lastAttacker()); });
+        for (bool target : {true, false})
+            C(target ? "tell_target" : "tell_attacker", target ? "tell_target <text>: to the player you look at"
+                : "tell_attacker <text>: to whoever hurt you last", [this, target](auto& a) {
+                const int who = target ? game->lookingAt() : game->lastAttacker();
+                std::string s;
+                for (size_t i = 1; i < a.size(); i++) s += (i > 1 ? " " : "") + a[i];
+                if (who >= 0 && !s.empty() && mode == Live) live.command(strf("tell %d \"%s\"", who, s.c_str()));
+            });
+        C("togglechathistory", "the last messages, until you press it again", [&](auto&) { chatHistory = !chatHistory; });
+        C("clientmute", "clientmute <number>: hides what somebody writes, or shows it again", [&](auto& a) {
+            if (a.size() > 1) logf("%s", game->toggleMute(atoi(a[1].c_str())).c_str());
+        });
+        for (bool enemy : {true, false})
+            C(enemy ? "setenemycolor" : "setteamcolor", "1 to 26, or a colour as 0xRRGGBB", [this, enemy](auto& a) {
+                if (a.size() < 2) return;
+                const Color c = a[1].size() < 3 ? crosshairWheel(atoi(a[1].c_str())) : toColor(a[1], {255, 255, 255, 255});
+                for (auto part : {"HeadColor", "UpperColor", "LowerColor"}) con.set(std::string(enemy ? "cg_enemy" : "cg_team") + part, toHex(c));
+            });
+        C("play", "play <sound>: one of the game's sounds", [&](auto& a) {
+            if (a.size() > 1) audio.playLater(a[1].substr(0, a[1].rfind('.') == a[1].npos ? a[1].size() : a[1].rfind('.')), 1, SND_OTHER);
+        });
+        C("viewpos", "where you are and look", [&](auto&) {
+            if (const PlayerState* p = game->playerState())
+                logf("(%.0f %.0f %.0f) : %.0f", double(p->origin.x), double(p->origin.y), double(p->origin.z), double(p->viewangles.y));
+        });
+        C("clear", "empties the console", [&](auto&) { std::lock_guard l(g_logM); g_log.clear(); });
+        C("condump", "condump <file>: writes the console into the settings folder", [&](auto& a) {
+            const std::string f = home + "/" + stdfs::path(a.size() > 1 ? a[1] : "console").stem().string() + ".txt";
+            std::string t;
+            { std::lock_guard l(g_logM); for (auto& s : g_log) t += s + "\n"; }
+            logf(writeWhole(f, t) ? "wrote %s" : "could not write %s", f.c_str());
+        });
+        C("bindlist", "every key and what it does", [&](auto&) {
+            for (auto& [k, v] : con.binds) logf("%-12s \"%s\"", k.c_str(), v.c_str());
+        });
+        C("cmdlist", "every command", [&](auto& a) {
+            for (auto& n : con.complete(""))
+                if (!con.find(n) && (a.size() < 2 || lower(n).find(lower(a[1])) != n.npos)) logf("%-22s %s", n.c_str(), con.helpFor(n).c_str());
+        });
+        // these mean something to the old engine only
+        for (auto n : {"wait", "snd_restart", "in_restart", "cvar_restart", "postprocess_restart", "loadhud", "loaddeferred", "sizeup", "sizedown",
+            "imagelist", "modelist", "shaderlist", "music", "startorbit", "web_showbrowser", "web_hidebrowser", "web_reload"})
+            C(n, "", [](auto&) {});
         C("screenshotjpeg", "same as screenshot", [&](auto&) { con.exec("screenshot"); });
         C("vid_restart", "", [&](auto&) { r.applySettings(); r.reloadTextures(); });
         C("findservers", "refresh the server list", [&](auto&) {
@@ -412,7 +518,7 @@ struct App : MessageSink {
         for (auto n : {
             "+forward", "+back", "+moveleft", "+moveright", "+moveup", "+movedown", "+speed", "+attack", "+zoom",
             "+scores", "+button2", "+button3", "+chat", "+left", "+right", "+lookup", "+lookdown", "+mlook", "+strafe",
-            "+acc", "+weapon"
+            "+acc", "+pstats", "+weapon", "+voice"
         })
             C(n, "", [](auto&) {});
         con.unknown = [&](const std::string& s) {
@@ -425,6 +531,14 @@ struct App : MessageSink {
             else
                 logf("unknown command \"%s\"", s.c_str());
         };
+    }
+
+    void whisper(int client) {
+        if (mode != Live || client < 0) return;
+        overlay = ChatOv;
+        chatCmd = strf("tell %d", client);
+        whisperTo = game->nameOf(client);
+        typed.clear();
     }
 
     void save() {
@@ -467,30 +581,133 @@ struct App : MessageSink {
             con.set("ui_window", "0 0 1");
     }
 
-    // ---- sessions ----
-    void onGamestate() override {
-        if (mode == Live) {
-            game->setGamestate(liveGs);
-            if (!game->mapError.empty()) {
-                std::string e = game->mapError;
-                live.disconnect();
-                game->loadBackdrop(con.find("ui_backdrop")->value);
-                leave("You do not have the map \"" + game->mapName
-                    + "\". Join once with Quake Live so Steam downloads it, then restart qlnext.");
-                return;
-            }
-            live.loaded();
-            lastSpawn = -1;
-            lastCmdSeq = lastDoneCmd = -1;
-            joinOwn = game->net.ownServer;
-            game->fights.demo = live.recording();
-            con.set("ui_backdrop", game->mapName);
-        } else
-            game->setGamestate(demo.parser.gs);
+    // ---- maps from the Workshop ----
+    // What a server uses and this PC does not have yet. It is fetched before you go in, as in Quake Live, so nothing is
+    // downloaded in the middle of a fight. If only the map is there already, Enter goes in without the rest.
+    struct Fetch {
+        std::vector<u64> items;
+        std::string map, text;
+        std::function<void()> then;   // once the map is here; empty while there is nothing to wait for
+        i64 looked = 0, moved = 0;
+        u64 done = 0;
+        double share = 0;   // of the download that is here
+        bool added = false;   // something came in that nobody has read yet
+    } fetch;
+    std::set<u64> mounted, given;   // given: did not come last time, not worth waiting for again
+
+    bool hasMap(const std::string& m) const { return fs.exists("maps/" + m + ".bsp"); }
+
+    // False: there is nothing to wait for, carry on.
+    bool fetchItems(const std::string& list, const std::string& map, std::function<void()> then) {
+        fetch = {.map = map, .added = fetch.added};
+        Lexer lx(list);
+        std::string t, why;
+        while (lx.next(t)) {
+            const u64 id = strtoull(t.c_str(), nullptr, 10);
+            if (!id || mounted.count(id)) continue;
+            if (!steam.init(why)) break;
+            if (steam.item(id).here)
+                mountItem(id);
+            else if (steam.fetchItem(id) && !(given.count(id) && hasMap(map)))
+                fetch.items.push_back(id);
+        }
+        takeIn();
+        if (fetch.items.empty()) return false;
+        fetch.then = std::move(then);
+        fetch.moved = nowNs();
+        return true;
     }
 
-    void onServerCommand(int, const std::string& s) override { game->serverCommand(s); }
-    void onSnapshot(const Snapshot& s) override { showSnapshot(s); }
+    void mountItem(u64 id) {
+        const std::string at = steam.itemFolder(id);
+        if (at.empty()) return;
+        mounted.insert(id);
+        fetch.added |= fs.mountMore(at);
+    }
+
+    void takeIn() {
+        if (!fetch.added) return;
+        fetch.added = false;
+        lib.loadScripts(fs);
+        r.forgetMissing();
+        audio.forgetMissing();
+        game->forgetMissing();
+        live.setPaks(fs.packCrcs());
+        pages.newMaps();
+    }
+
+    void goIn() {
+        for (u64 id : fetch.items) given.insert(id);
+        auto then = std::exchange(fetch.then, nullptr);
+        fetch.items.clear();
+        fetch.text.clear();
+        fetch.share = 0;
+        takeIn();
+        then();
+    }
+
+    // Four times a second while something is on its way. False when the map will not come.
+    bool fetchStep() {
+        const i64 now = nowNs();
+        if (now - fetch.looked < 250000000LL) return true;
+        fetch.looked = now;
+        u64 done = 0, total = 0;
+        for (size_t i = 0; i < fetch.items.size();) {
+            const Steam::Item it = steam.item(fetch.items[i]);
+            if (it.here) {
+                mountItem(fetch.items[i]);
+                fetch.items.erase(fetch.items.begin() + long(i));
+                fetch.moved = now;
+                continue;
+            }
+            done += it.done;
+            total += it.total;
+            i++;
+        }
+        if (done != fetch.done) { fetch.done = done; fetch.moved = now; }
+        const double mb = 1048576;
+        const bool map = hasMap(fetch.map);
+        fetch.share = total ? double(done) / double(total) : 0;
+        fetch.text = (total ? strf("Downloading from Steam, %.0f of %.0f MB", double(done) / mb, double(total) / mb) : "Downloading from Steam")
+            + (map && mode == Live ? ". Enter joins without it." : "");
+        const i64 still = now - fetch.moved;
+        if (map && (fetch.items.empty() || still > 12000000000LL)) { goIn(); return true; }
+        return !fetch.items.empty() && still < 45000000000LL;
+    }
+
+    // ---- sessions ----
+    std::vector<std::string> heldBack;   // what the server said while the map was on its way
+
+    void onGamestate() override {
+        if (mode != Live) { game->setGamestate(demo.parser.gs); return; }
+        heldBack.clear();
+        if (!fetchItems(liveGs.cs[715], lower(infoValue(liveGs.cs[0], "mapname")), [this] { enter(); })) enter();
+    }
+
+    void enter() {
+        game->setGamestate(liveGs);
+        if (!game->mapError.empty()) {
+            live.disconnect();
+            const std::string map = game->mapName;
+            game->loadBackdrop(con.find("ui_backdrop")->value);
+            leave("The map \"" + map + "\" is not in Quake Live's folder, and the server does not say where in the Workshop it is.");
+            return;
+        }
+        live.loaded();
+        lastSpawn = -1;
+        lastCmdSeq = lastDoneCmd = -1;
+        joinOwn = game->net.ownServer;
+        game->fights.demo = live.recording();
+        con.set("ui_backdrop", game->mapName);
+        for (auto& s : heldBack) game->serverCommand(s);
+        heldBack.clear();
+    }
+
+    void onServerCommand(int, const std::string& s) override {
+        if (mode == Live && fetch.then) { heldBack.push_back(s); return; }
+        game->serverCommand(s);
+    }
+    void onSnapshot(const Snapshot& s) override { if (mode != Live || !fetch.then) showSnapshot(s); }
 
     void showSnapshot(const Snapshot& s) {
         if (mode != Demo || eyes.who() < 0) { game->addSnapshot(s); return; }
@@ -589,6 +806,11 @@ struct App : MessageSink {
 
     void leave(const std::string& why) {
         if (mode == Live) { live.disconnect(); steam.cancelTicket(); }
+        fetch.then = nullptr;
+        fetch.text.clear();
+        fetch.share = 0;
+        heldBack.clear();
+        chatHistory = false;
         // a full server keeps us waiting for a slot; anything else ends the wait
         if (!sh.waiting.empty() && mode == Live && live.address == sh.waiting && lower(why).find("full") == why.npos) sh.waiting.clear();
         stopMarks();
@@ -616,6 +838,13 @@ struct App : MessageSink {
             for (auto& d : demoFiles())
                 if (stdfs::path(d).filename().string() == f || stdfs::path(d).stem().string() == f) p = d;
         if (!demo.open(p)) { tell("Cannot open that demo."); return; }
+        if (!hasMap(demo.map)) {
+            if (fetchItems(demo.items, demo.map, [this, p] { ui.toast("The map is here", theme::good); playDemo(p); })) {
+                ui.toast("Steam is downloading " + demo.map + ". The demo starts when it is here.");
+                return;
+            }
+            if (!hasMap(demo.map)) { tell("The map " + demo.map + " of this demo is not installed, and the demo does not say where to get it."); return; }
+        }
         mode = Demo;
         overlay = None;
         demoTime = demo.first;
@@ -734,6 +963,7 @@ struct App : MessageSink {
         const PlayerState* p = game->playerState();
         if (!p || w < 1 || w >= WP_COUNT) return;
         if (!(p->stats[STAT_WEAPONS] & (1 << w)) || w == weapon) return;
+        if (!p->ammo[w] && w != WP_GAUNTLET && w != WP_GRAPPLE && !I("cg_switchToEmpty")) return;
         weaponBefore = weapon;
         weapon = w;
         cmdWeapon = w;
@@ -850,6 +1080,7 @@ struct App : MessageSink {
             std::string cmd = lower(b.substr(0, b.find_first_of(" ;")));
             // Alt+Enter is handled by the window
             if (e.key == "ENTER" && (GetAsyncKeyState(VK_MENU) & 0x8000)) continue;
+            if (e.key == "ENTER" && mode == Live && fetch.then && hasMap(fetch.map)) { goIn(); continue; }
             if (e.key == "ESCAPE" && overlay == MenuOv && pages.escape()) continue;
             if (e.key == "ESCAPE") {
                 if (overlay == ConsoleOv || overlay == ChatOv)
@@ -865,6 +1096,11 @@ struct App : MessageSink {
             if ((cmd == "toggleconsole" || e.key == "`") && overlay != ChatOv && !(overlay == MenuOv && ui.editing)) {
                 con.exec("toggleconsole");
                 eatChar = true;
+                continue;
+            }
+            if (overlay == None && mode == Live && e.key.size() == 1 && e.key[0] >= '1' && e.key[0] <= '3' && game->mapVoteOpen()) {
+                live.command("vote " + e.key);   // the three maps at the end of a match
+                game->mapPick = e.key[0] - '0';
                 continue;
             }
             if (overlay != None) {
@@ -901,7 +1137,7 @@ struct App : MessageSink {
                     if (const size_t from = part.find_first_not_of(' '); from != part.npos && part[from] != '+') con.exec(part);
                 }
             }
-            if (cmd == "messagemode" || cmd == "messagemode2") eatChar = true;
+            if (cmd.starts_with("messagemode")) eatChar = true;
         }
     }
 
@@ -951,6 +1187,7 @@ struct App : MessageSink {
             return;
         }
         if (ch == 13) {
+            for (char& c : typed) if (overlay == ChatOv && c == '"') c = '\'';   // it would end the message
             if (overlay == ConsoleOv) {
                 std::string s = typed;
                 typed.clear();
@@ -1003,7 +1240,7 @@ struct App : MessageSink {
         game->showScores = input.held(ACT_SCORES);
         game->showAcc = input.held(ACT_ACC);
         if (static i64 asked = 0; game->showAcc && mode == Live && nowNs() - asked > 1000000000LL) { asked = nowNs(); live.command("acc"); }
-        game->showChat = overlay == ChatOv || input.held(ACT_CHAT);
+        game->showChat = overlay == ChatOv || input.held(ACT_CHAT) || chatHistory;
         game->net.live = mode == Live;
         priority.playing((active && mode == Live) || measuring);
         waitForSlot();
@@ -1022,10 +1259,16 @@ struct App : MessageSink {
                 return;
             }
             if (live.state() != LinkState::Active || !game->ready()) {
+                if (fetch.then && !fetchStep()) {
+                    leave("Steam could not download the map \"" + fetch.map + "\".");
+                    drawIdle(ms);
+                    return;
+                }
                 drawConnecting(ms);
                 shot();
                 return;
             }
+            sceneOver();
             live.commandRate = std::clamp(cmdrate->i, 60, 500);
             live.packetDup = std::clamp(dup->i, 0, 5);
             live.recordAll = autorec->i;
@@ -1049,6 +1292,7 @@ struct App : MessageSink {
                     weapon = p->weapon;
                     cmdWeapon = weapon;
                 }
+                if (const int w = std::exchange(game->wantWeapon, 0)) selectWeapon(w);
                 if (I("cg_switchOnEmpty") && weapon == p->weapon && weapon > WP_GAUNTLET && weapon < WP_COUNT
                     && p->ammo[weapon] == 0 && p->weaponTime <= 0) {
                     for (int w : {WP_ROCKET, WP_LIGHTNING, WP_RAILGUN, WP_PLASMA, WP_HMG, WP_SHOTGUN, WP_CHAINGUN,
@@ -1093,7 +1337,8 @@ struct App : MessageSink {
                 game->input.subMs = live.subCommandMs(sampleAt);
             }
             game->input.predict = true;
-            game->input.rawAngles = input.updateView(delta.x, sens->f * tune.sens * zs, mYaw->f, mPitch->f, mAccel->f);
+            game->input.rawAngles = input.updateView(delta.x, {sens->f * tune.sens, zs, mYaw->f, mPitch->f, mAccel->f, mPower->f,
+                mOffset->f, mCap->f, mCpi->f});
             {
                 InputSample s = sample(0, &game->input.rawAngles);
                 auto& c = game->input.live;
@@ -1107,7 +1352,11 @@ struct App : MessageSink {
             game->render(t, ms);
             if (game->hidden) preview(ms, t);
         } else if (mode == Demo) {
+            sceneOver();
             game->input.predict = false;
+            // the original's settings for the same
+            if (static u32 seen = 0; con.find("cl_freezeDemo")->edits != seen) { seen = con.find("cl_freezeDemo")->edits; demoPaused = I("cl_freezeDemo"); }
+            if (static u32 seen = 0; con.find("timescale")->edits != seen) { seen = con.find("timescale")->edits; demoSpeed = std::clamp(double(F("timescale")), 0.05, 16.0); }
             if (!demoPaused) demoTime += ms * demoSpeed;
             while (game->newestTime() < demoTime + 60 && demo.next(*this)) {}
             if (demoTime >= demo.last) {
@@ -1120,6 +1369,10 @@ struct App : MessageSink {
             if (game->hidden) preview(ms, demoTime);
             if (overlay == None) demoBar(ms);
         } else {
+            if (fetch.then && !fetchStep()) {
+                fetch.then = nullptr;
+                tell("Steam could not download the map \"" + fetch.map + "\".");
+            }
             drawIdle(ms);
             return;
         }
@@ -1162,25 +1415,37 @@ struct App : MessageSink {
 
     void shot() {
         if (autoShot.empty()) return;
-        logf("%s %s", r.capture(autoShot) ? "saved" : "could not save", autoShot.c_str());
+        r.captureNext(autoShot);
         autoShot.clear();
     }
 
     void preview(double ms, double gameTime) {
         ui.begin(0, 1);
+        ui.mouse = mouse;
+        sh.inGame = mode != Menu;
+        sh.isLive = mode == Live;
         const Rect o = pages.window();
+        if (gameTime < 0 && mode == Menu)
+            if (const Scene* s = pages.stage(float(ms))) {   // the scene of the menu; the rest is for the sound
+                game->renderBackdrop(ms, ClientGame::Preview::None, 0.5f, 0.5f);
+                r.renderScene(*s);
+                sceneUp = true;
+                return;
+            }
+        if (!game->hasMap() && gameTime < 0)   // the live preview of the settings needs a room
+            for (std::string m : {con.find("ui_backdrop")->value, std::string("thunderstruck"), std::string("campgrounds")})
+                if (!m.empty() && fs.exists("maps/" + m + ".bsp")) { game->loadBackdrop(m); break; }
         game->renderBackdrop(ms, overlay == MenuOv ? pages.preview() : ClientGame::Preview::None,
             (o.x + o.w / 2) / ui.W, (o.y + o.h * 0.52f) / ui.H, gameTime);
     }
 
+    bool sceneUp = false;
+    void sceneOver() { if (std::exchange(sceneUp, false)) r.endScenes(); }   // the match gets the card for itself
+
     int idle = 0;
 
     void drawIdle(double ms) {
-        // the window is already up by now
-        if (++idle == 2 && !game->hasMap())
-            for (std::string m : {con.find("ui_backdrop")->value, std::string("thunderstruck"),
-                std::string("campgrounds")})
-                if (!m.empty() && fs.exists("maps/" + m + ".bsp")) { game->loadBackdrop(m); break; }
+        idle++;   // the window is already up by now
         // sign in early so the name and joining are ready; problems are reported when joining
         if (idle == 3) { std::string why; steam.init(why); if (I("cl_checkUpdates")) updater.check(); }
         preview(ms, -1);
@@ -1215,6 +1480,7 @@ struct App : MessageSink {
 
     void linkShell() {
         sh.con = &con;
+        ui.noise = [this](Ui::Noise n) { menuNoise(n); };
         sh.game = game.get();
         sh.live = &live;
         sh.browser = &browser;
@@ -1332,6 +1598,11 @@ struct App : MessageSink {
             d.rewind = st.rewind;
             return d;
         };
+        game->appCommand = [&](const Console::Args& a) {   // what a server asks for when cg_autoAction says so
+            if (a[0] == "screenshot") con.exec("screenshot");
+            if (a[0] == "record") live.keepDemo();
+            if (a[0] == "follow" && mode == Live) live.command("follow " + a[1]);
+        };
         sh.practice = [&](auto& m, int b, int k, bool l) {
             const std::string mm = m;
             pending = [this, mm, b, k, l] { startPractice(mm, b, k, l); };
@@ -1349,6 +1620,18 @@ struct App : MessageSink {
             }
             CloseClipboard();
         };
+    }
+
+    void menuNoise(Ui::Noise n) {
+        if (!I("ui_sounds")) return;
+        static const struct { const char* name; float volume; } kinds[] = {{"ui_tick", 0.07f}, {"ui_press", 0.20f}, {"ui_go", 0.30f}, {"ui_back", 0.18f}};
+        static int ids[4] = {-1, -1, -1, -1};
+        if (ids[n] < 0) {
+            Pcm p;
+            if (!makeTone(kinds[n].name, p)) return;
+            ids[n] = audio.loadExtra(kinds[n].name, p);
+        }
+        audio.playLocal(ids[n], kinds[n].volume, SND_OTHER);
     }
 
     void overlayUi(double ms) {
@@ -1370,16 +1653,19 @@ struct App : MessageSink {
         }
         if (overlay == ChatOv) {
             const Vec2 to = game->hudShift(HUD_CHAT);   // stays with the messages
-            const float w = 780, y = std::clamp(ui.H - 104 + to.y / ui.s, 0.0f, ui.H - 40);
+            const float w = 860, h = 50, y = std::clamp(ui.H - 136 + to.y / ui.s, 0.0f, ui.H - h);
             ui.ox = std::clamp(to.x, 0.0f, (ui.W - w) * ui.s);
-            ui.box({0, y, w, 40}, theme::bg);
-            const bool all = chatCmd == "say";
-            const float l = ui.text(Font::Strong, 19, 12, y + 9, all ? "Everyone" : "Team",
-                all ? theme::dim : theme::good);
-            ui.clip({22 + l, y, w - l - 30, 40});
-            const float tw = ui.width(Font::Body, 20, typed), off = std::max(tw - (w - l - 50), 0.0f);
-            ui.text(Font::Body, 20, 26 + l - off, y + 8, typed, theme::hi);
-            if ((nowNs() / 530000000) % 2 == 0) ui.box({28 + l + tw - off, y + 9, 2, 22}, theme::hi);
+            ui.glass({0, y, w, h}, {8, 10, 14, 190}, 0, 16, 4);
+            // who will read it, before you send it
+            const bool all = chatCmd == "say", team = chatCmd == "say_team";
+            const std::string who = all ? "Everyone" : team ? "Team" : "To " + stripColors(whisperTo);
+            const float l = ui.width(Font::Strong, 21, who) + 32;
+            ui.box({0, y, l, h}, all ? theme::hi : team ? theme::good : theme::accent);
+            ui.text(Font::Strong, 21, 16, y + 12, who, theme::ink);
+            ui.clip({l + 14, y, w - l - 24, h});
+            const float tw = ui.width(Font::Body, 22, typed), off = std::max(tw - (w - l - 50), 0.0f);
+            ui.text(Font::Body, 22, l + 16 - off, y + 11, typed, theme::hi);
+            if ((nowNs() / 530000000) % 2 == 0) ui.box({l + 18 + tw - off, y + 12, 2, 26}, theme::hi);
             ui.unclip();
             ui.ox = 0;
         }
@@ -1388,7 +1674,7 @@ struct App : MessageSink {
             const int want = ui.editing && ui.cursorHand ? 2 : ui.cursorHand ? 1 : 0;
             if (want != lastCursor) {
                 lastCursor = want;
-                SetCursor(LoadCursor(nullptr, want == 2 ? IDC_IBEAM : want == 1 ? IDC_HAND : IDC_ARROW));
+                SetCursor(cursorFor(want));
             }
         } else {
             lastCursor = -1;
@@ -1407,26 +1693,35 @@ struct App : MessageSink {
     }
 
     void console() {
-        const float h = ui.H * 0.56f;
-        ui.box({0, 0, ui.W, h}, theme::a(theme::bg, 246));
-        ui.box({0, h, ui.W, 1}, theme::hair);
+        const float h = std::round(ui.H * 0.6f), bar = 56;
+        ui.glass({0, 0, ui.W, h}, {6, 7, 10, 206}, 0, 0, 0, {6, 7, 10, 228});
         conScroll = std::max(0, conScroll + wheel * 3);
         std::vector<std::string> l;
         { std::lock_guard k(g_logM); l.assign(g_log.begin(), g_log.end()); }
         conScroll = std::min(conScroll, std::max(int(l.size()) - 5, 0));
-        ui.clip({0, 0, ui.W, h - 54});
-        float y = h - 82;
-        for (int i = int(l.size()) - 1 - conScroll; i >= 0 && y > -24; i--) {
-            const bool in = l[size_t(i)].starts_with("] ");
-            ui.text(Font::Mono, 17, 24, y, l[size_t(i)], in ? theme::hi : theme::dim);
-            y -= 23;
+        ui.clip({0, 0, ui.W, h - bar});
+        float y = h - bar - 36;
+        for (int i = int(l.size()) - 1 - conScroll; i >= 0 && y > -26; i--) {
+            const bool in = l[size_t(i)].starts_with("] ");   // what you typed stands out from what came back
+            ui.text(Font::Mono, 18, 24, y, l[size_t(i)], in ? theme::hi : theme::dim);
+            y -= 25;
         }
         ui.unclip();
-        ui.box({0, h - 46, ui.W, 46}, theme::panel);
-        ui.text(Font::Mono, 18, 24, h - 34, "]", theme::mute);
-        const float w = ui.text(Font::Mono, 18, 44, h - 34, typed, theme::hi);
-        if ((nowNs() / 530000000) % 2 == 0) ui.box({46 + w, h - 35, 2, 22}, theme::hi);
-        ui.text(Font::Body, 16, ui.W - 24, h - 33, "Tab completes, cvarlist searches", theme::mute, 2);
+        ui.box({0, h - bar, ui.W, bar}, theme::panel);
+        ui.box({0, h - 2, ui.W, 2}, theme::hi);
+        const float w = ui.text(Font::Mono, 20, 24, h - bar + 16, typed, theme::hi);
+        if ((nowNs() / 530000000) % 2 == 0) ui.box({26 + w, h - bar + 14, 2, 28}, theme::hi);
+        // what it could become; Tab takes the first
+        if (typed.size() < 2 || typed.find(' ') != typed.npos) return;
+        const auto may = con.complete(typed);
+        float sy = h;
+        for (size_t i = 0; i < std::min(may.size(), size_t(8)); i++) {
+            const Cvar* c = con.find(may[i]);
+            ui.glass({0, sy, 900, 34}, i ? Color{8, 10, 14, 205} : Color{60, 66, 78, 215});
+            ui.textFit(Font::Mono, 18, 24, sy + 6, 380, may[i], theme::hi);
+            ui.textFit(Font::Body, 19, 420, sy + 5, 460, c ? c->value.empty() ? "empty" : c->value : con.helpFor(may[i]), theme::dim);
+            sy += 34;
+        }
     }
 
     // The whole demo as a line: frags stand above it, deaths below. Click to go anywhere. It hides while the mouse
@@ -1439,63 +1734,78 @@ struct App : MessageSink {
         const float k = ui.anim(7700, busy ? 1.0f : 0.0f, 80);
         if (k < 0.02f) return;
         const double len = std::max(demo.last - demo.first, 1);
-        const float x = 150, w = ui.W - 300, y = ui.H - 58 * k;
-        ui.box({0, y, ui.W, 58}, theme::a(theme::bg, 240));
+        const float bh = 84, x = 190, w = ui.W - 190 - 520, y = ui.H - bh * k, cy = y + bh / 2;
+        ui.glass({0, y, ui.W, bh}, {6, 7, 10, 190}, 0, 0, 0, {6, 7, 10, 222});
         auto tm = [](double s) { return strf("%d:%02d", int(s) / 60, int(s) % 60); };
-        ui.text(Font::Number, 20, 24, y + 18, tm((demoTime - demo.first) / 1000), theme::hi);
-        ui.text(Font::Number, 20, ui.W - 24, y + 18, demoPaused ? "paused" : demoSpeed != 1 ? strf("%.3gx", demoSpeed)
-            : tm(len / 1000), theme::dim, 2);
-        auto X = [&](double t) { return x + w * float(std::clamp((t - demo.first) / len, 0.0, 1.0)); };
-        ui.box({x, y + 28, w, 3}, theme::hair);
-        ui.box({x, y + 28, X(demoTime) - x, 3}, theme::dim);
-        {
-            std::lock_guard l(marksM);
-            for (auto& m : marks)
-                ui.box({X(m.time) - 1, m.frag ? y + 14 : y + 33, 3, 12}, m.frag ? theme::accent : theme::mute);
-        }
-        ui.box({X(demoTime) - 3, y + 18, 6, 23}, theme::hi);
-        ui.box({20, y - 50, 288, 44}, theme::a(theme::bg, 240), theme::round);
         ui.pressed = click;
-        if (const int v = ui.segments({24, y - 46, 280, 36}, {"Your view", "Their view  (E)"}, eyes.who() >= 0); v >= 0 && (v == 1) != (eyes.who() >= 0)) {
+        // pause, and where you are
+        const Rect play{0, y, 76, bh};
+        const bool warm = ui.hot(play);
+        if (warm) ui.box(play, theme::hi);
+        ui.icon(demoPaused ? "\uE768" : "\uE769", 24, 38, cy, warm ? theme::ink : theme::hi);
+        if (warm && click) { demoPaused = !demoPaused; click = false; }
+        ui.text(Font::Number, 26, 172, cy - 16, tm((demoTime - demo.first) / 1000), theme::hi, 2);
+        auto X = [&](double t) { return x + w * float(std::clamp((t - demo.first) / len, 0.0, 1.0)); };
+        ui.box({x, cy - 3, w, 6}, theme::hair);
+        ui.box({x, cy - 3, X(demoTime) - x, 6}, theme::hi);
+        {   // your frags above the line, your deaths below
+            std::lock_guard l(marksM);
+            for (auto& m : marks) ui.lean({X(m.time) - 2.5f, m.frag ? cy - 27 : cy + 10, 5, 17}, m.frag ? theme::accent : theme::mute, 5);
+        }
+        ui.plate({X(demoTime) - 6, cy - 15, 12, 30}, theme::hi, 4, 5);
+        ui.text(Font::Number, 26, x + w + 18, cy - 16, tm(len / 1000), theme::dim);
+        if (const int s = ui.stepper(ui.W - 270, cy - 17, 130, strf("%.3gx", demoSpeed)); s) {
+            demoSpeed = std::clamp(demoSpeed * (s > 0 ? 2 : 0.5), 0.125, 8.0);
+            click = false;
+        }
+        if (const int v = ui.segments({ui.W - 248, cy - 21, 230, 42}, {"You", "Opponent"}, eyes.who() >= 0); v >= 0 && (v == 1) != (eyes.who() >= 0)) {
             click = false;
             switchEyes();
             return;
         }
-        const Rect line{x - 8, y, w + 16, 58};
+        const Rect line{x - 8, y, w + 16, bh};
         if (ui.hot(line)) {
             const double at = demo.first + len * double(std::clamp((ui.at().x - x) / w, 0.0f, 1.0f));
-            ui.text(Font::Number, 16, ui.at().x, y - 22, tm((at - demo.first) / 1000), theme::hi, 1);
+            const std::string l = tm((at - demo.first) / 1000);
+            const float lw = ui.width(Font::Number, 22, l) + 20;
+            ui.box({ui.at().x - lw / 2, y - 38, lw, 34}, theme::hi);
+            ui.text(Font::Number, 22, ui.at().x, y - 34, l, theme::ink, 1);
             if (click) seekDemo(at);
         }
         click = false;
     }
 
     void drawConnecting(double ms) {
-        r.beginFrame();
-        ui.begin(float(ms), 1);
-        ui.box({0, 0, ui.W, ui.H}, theme::bg);
         ServerInfo s;
         for (auto& i : browser.list()) if (i.address == live.address) s = i;
-        std::string map = game->hasMap() && !live.message().empty() && live.state() == LinkState::Active ? game->mapName
-            : lower(s.map);
-        if (!map.empty()) {
-            static std::map<std::string, int> shot;
-            auto [it, fresh] = shot.try_emplace(map, -1);
-            if (fresh)
-                for (std::string p : {"levelshots/preview/" + map, "levelshots/" + map})
-                    if (!resolveImage(fs, p).empty()) { it->second = r.registerMaterial(p, Surface::Ui); break; }
-            if (r.imageReady(it->second)) ui.image({0, 0, ui.W, ui.H}, it->second, {255, 255, 255, 255});
+        const std::string map = game->hasMap() && !live.message().empty() && live.state() == LinkState::Active ? game->mapName : lower(s.map);
+        ui.begin(float(ms), 1);
+        ui.mouse = mouse;
+        r.beginFrame();
+        r.renderScene(pages.travel(map, float(ms)));
+        sceneUp = true;
+        // the arena, and at the bottom where you are going and how far it is
+        const float x = 64, w = ui.W - 128 - 260, y = ui.H - 250;
+        const std::string name = s.name.empty() ? live.address : stripColors(s.name);
+        float size = 116;
+        while (size > 48 && ui.capsWidth(Font::Display, size, name, 0.01f) > w) size -= 4;
+        ui.caps(Font::Title, 23, x + 2, y - 26 + (116 - size), "Joining", theme::dim, 0, 0.06f);
+        ui.caps(Font::Display, size, x - 3, y + (116 - size), r.ellipsize(Font::Display, size * ui.s, Ui::upper(name), w * ui.s), theme::hi, 0, 0.01f);
+        const std::string what = !fetch.text.empty() ? fetch.text : live.message().empty() || live.message().find(live.address) != std::string::npos
+            ? "Contacting the server" : live.message();
+        float fx = x + 2;
+        if (!s.map.empty()) fx += ui.text(Font::Strong, 25, fx, y + 134, s.map, theme::hi) + 30;
+        ui.textFit(Font::Strong, 25, fx, y + 134, ui.W - fx - 340, what, theme::dim);
+        ui.cap(ui.W - 64, y + 149, "Esc", theme::hi, theme::hair);
+        ui.caps(Font::Title, 22, ui.W - 64 - 58, y + 135, "Cancel", theme::hi, 2, 0.04f);
+        // how much of a download is here; otherwise something that moves as long as the program is alive
+        const float ly = ui.H - 56, lw = ui.W - 128;
+        ui.box({x, ly, lw, 4}, theme::hair);
+        if (fetch.share > 0) ui.box({x, ly, lw * float(fetch.share), 4}, theme::accent);
+        else {
+            const float k = float(double(nowNs() % 1500000000LL) / 1.5e9), a0 = std::max(k * 1.35f - 0.35f, 0.0f), a1 = std::min(k * 1.35f, 1.0f);
+            ui.box({x + lw * a0, ly, lw * (a1 - a0), 4}, theme::hi);
         }
-        const float y = ui.H - 150;
-        ui.box({0, y, ui.W, 150}, theme::bg);
-        ui.textFit(Font::Display, 48, 48, y + 22, ui.W - 420, s.name.empty() ? live.address : s.name, theme::hi);
-        ui.text(Font::Body, 20, 48, y + 88, live.message().empty()
-            || live.message().find(live.address) != std::string::npos ? "Contacting the server..." : live.message(),
-            theme::dim);
-        ui.text(Font::Body, 18, ui.W - 48, y + 90, (s.map.empty() ? "" : s.map + "   ") + "Escape cancels", theme::mute,
-            2);
-        // moves as long as the program is alive
-        ui.box({ui.W * float(double(nowNs() % 1600000000LL) / 1.6e9) - 160, y, 160, 3}, theme::hi);
         overlayUi(ms);
         r.endFrame();
     }
@@ -1532,7 +1842,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_LBUTTONUP: a->mouseDown = false; ReleaseCapture(); return 0;
     case WM_SETCURSOR:
-        if (LOWORD(l) == HTCLIENT) { SetCursor(LoadCursor(nullptr, a->hand ? IDC_HAND : IDC_ARROW)); return TRUE; }
+        if (LOWORD(l) == HTCLIENT) { SetCursor(a->cursorFor(a->hand)); return TRUE; }
         break;
     case WM_DROPFILES: {
         wchar_t f[1024];
@@ -1658,7 +1968,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
                 {8, {"cg_announcer", "s_announcervolume", "cg_announcerleadsvo", "cg_announcertiesvo", "cg_announcerrewardsvo",
                     "cg_announcerlaststandingvo", "cg_buzzersound", "cg_drawrewards", "cg_drawpregamemessages",
                     "cg_lowammowarningsound", "cg_lowammowarningpercentile", "cg_chatbeep", "cg_teamchatbeep", "cg_killbeep",
-                    "cg_killvolume", "cg_muzzleflash", "cg_leveltimerdirection"}}
+                    "cg_killvolume", "cg_muzzleflash", "cg_leveltimerdirection"}},
+                {11, {"cl_mouseaccelpower", "cl_mouseacceloffset", "cl_mousesenscap", "m_cpi", "cg_marks", "cg_impactmarktime", "cg_shadows",
+                    "cg_drawsprites", "cg_teammatepois", "cg_autoswitch", "cg_switchtoempty", "cg_crosshairhealth", "cg_crosshairpulse",
+                    "cg_crosshairx", "cg_crosshairy", "cg_drawammowarning", "cg_followkiller", "cg_specnames", "cg_teamchatsonly", "cg_racebeep"}}
             };
             for (auto& [since, names] : fresh) if (version < since) a.importQuakeLive(&names);
             if (ConfigFile own; version < 7 && readConfig(a.exeDir + "/own-look.cfg", own)) a.con.own = own.data.vars;
@@ -1874,6 +2187,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     }
     ClipCursor(nullptr);
     a.stopMarks();
+    a.r.finishCapture();
     a.live.disconnect();
     a.browser.stop();
     a.browser.stopAsking();

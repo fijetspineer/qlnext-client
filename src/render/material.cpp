@@ -130,8 +130,9 @@ bool savePng(const std::string& path, int w, int h, const u8* rgba) {
     Com<IWICStream> s;
     Com<IWICBitmapEncoder> e;
     Com<IWICBitmapFrameEncode> fr;
-    std::wstring wp(path.begin(), path.end());
-    if (FAILED(f->CreateStream(&s)) || FAILED(s->InitializeFromFilename(wp.c_str(), GENERIC_WRITE))
+    wchar_t wp[1024];
+    if (!MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wp, 1024)) return false;
+    if (FAILED(f->CreateStream(&s)) || FAILED(s->InitializeFromFilename(wp, GENERIC_WRITE))
         || FAILED(f->CreateEncoder(GUID_ContainerFormatPng, nullptr, &e))
         || FAILED(e->Initialize(s.p, WICBitmapEncoderNoCache)) || FAILED(e->CreateNewFrame(&fr, nullptr))
         || FAILED(fr->Initialize(nullptr)) || FAILED(fr->SetSize(UINT(w), UINT(h))))
@@ -172,10 +173,10 @@ float Wave::eval(double t) const {
 // ---- scripts ------------------------------------------------------------------------------------
 void MaterialLib::loadScripts(const Vfs& fs) {
     auto files = fs.list("scripts/", ".shader");
-    texts_.reserve(files.size());
     std::stable_sort(files.begin(), files.end(), [&](auto& a, auto& b) { return fs.priority(a) > fs.priority(b); });
-    for (auto& f : files) texts_.push_back(fs.readText(f));
-    for (auto& t : texts_) {
+    for (auto& f : files) {
+        if (!read_.insert(f).second) continue;
+        const std::string& t = texts_.emplace_back(fs.readText(f));
         Lexer lx(t);
         std::string n, b;
         while (lx.next(n)) {

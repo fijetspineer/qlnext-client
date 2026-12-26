@@ -28,11 +28,12 @@ public:
             const int pxSz = std::max(int(baseSz * sc + 0.5f), 6);
             for (u32 cp = lo; cp <= hi; cp++) get(f, pxSz, cp);
         };
-        for (float sz : {17.0f, 18.0f, 19.0f, 20.0f, 22.0f, 24.0f, 26.0f, 28.0f, 30.0f, 32.0f, 34.0f, 36.0f, 40.0f, 52.0f, 54.0f, 64.0f})
+        for (float sz : {17.0f, 18.0f, 20.0f, 21.0f, 22.0f, 24.0f, 25.0f, 26.0f, 28.0f, 30.0f, 32.0f, 34.0f, 36.0f, 64.0f})
             warm(Font::Number, sz, 32u, 64u);
-        for (float sz : {17.0f, 18.0f, 20.0f, 21.0f}) warm(Font::Strong, sz, 32u, 126u);
-        for (float sz : {16.0f, 18.0f, 20.0f}) warm(Font::Body, sz, 32u, 126u);
-        warm(Font::Title, 27.0f, 32u, 126u);
+        for (float sz : {34.0f, 42.0f, 46.0f, 50.0f, 66.0f, 82.0f}) warm(Font::Display, sz, 37u, 58u);   // digits, percent, colon
+        for (float sz : {18.0f, 20.0f, 21.0f, 22.0f}) warm(Font::Strong, sz, 32u, 126u);
+        for (float sz : {18.0f, 20.0f, 21.0f}) warm(Font::Body, sz, 32u, 126u);
+        for (float sz : {25.0f, 26.0f, 36.0f}) warm(Font::Title, sz, 32u, 126u);
     }
 
     ~GlyphCache() {
@@ -160,9 +161,9 @@ private:
             const wchar_t* name;
             int weight;
         } names[int(Font::Count)] = {
-            {L"Bahnschrift SemiBold Condensed", FW_SEMIBOLD},
+            {L"Bahnschrift Condensed", FW_BOLD},
             {L"Bahnschrift SemiBold SemiCondensed", FW_SEMIBOLD},
-            {L"Bahnschrift SemiLight SemiCondensed", FW_NORMAL},
+            {L"Bahnschrift SemiCondensed", FW_NORMAL},
             {L"Bahnschrift SemiBold SemiCondensed", FW_SEMIBOLD},
             {L"Bahnschrift SemiBold Condensed", FW_SEMIBOLD},
             {L"Segoe Fluent Icons", FW_NORMAL},

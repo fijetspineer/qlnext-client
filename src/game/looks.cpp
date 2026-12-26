@@ -86,6 +86,7 @@ const std::vector<MapStyle> kSoundStyles = {
 
 void registerLookVars(Console& con) {
     con.cvar("ui_sound", "", "the audio preset in use");
+    con.cvar("ui_sounds", "1", "sounds of the menu");
     con.cvar("ui_advanced", "0", "settings menu: 0 the ones that matter most, 1 all of them");
     for (auto& v : kVars) con.cvar(v.name, v.def, v.help);
     con.cvar("ui_look", "", "the map style in use");

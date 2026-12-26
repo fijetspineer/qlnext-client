@@ -40,25 +40,20 @@ public:
     void setFocus(bool on) { focused_.store(on, std::memory_order_relaxed); }
     bool focused() const { return focused_.load(std::memory_order_relaxed); }
     bool captured() const { return captured_; }
-    Vec3 angles() { std::lock_guard l(m_); return ang_; }
-    void setAngles(Vec3 a) { std::lock_guard l(m_); ang_ = a; }
+    Vec3 angles() { std::lock_guard l(m_); turn(); return ang_; }
 
-    void setView(float pitchDelta, float sens, float yaw, float pitch, float accel) {
+    // How far a movement of the mouse turns the view. The same settings and the same sums as in Quake Live (0x4b5800):
+    // acceleration adds (accel * (speed - offset)) ^ (power - 1) to the sensitivity, the speed being in counts per ms, and
+    // scale, for the zoom, comes after that. With cpi set, distances count in centimetres instead.
+    struct Feel {
+        float sens = 1, scale = 1, yaw = 0.022f, pitch = 0.022f;
+        float accel = 0, power = 2, offset = 0, cap = 0, cpi = 0;
+    };
+    Vec3 updateView(float pitchDelta, const Feel& f) {
         std::lock_guard l(m_);
         pitchDelta_ = pitchDelta;
-        sens_ = sens;
-        yaw_ = yaw;
-        pitch_ = pitch;
-        accel_ = accel;
-    }
-
-    Vec3 updateView(float pitchDelta, float sens, float yaw, float pitch, float accel) {
-        std::lock_guard l(m_);
-        pitchDelta_ = pitchDelta;
-        sens_ = sens;
-        yaw_ = yaw;
-        pitch_ = pitch;
-        accel_ = accel;
+        feel_ = f;
+        turn();
         return ang_;
     }
 
@@ -76,11 +71,12 @@ public:
     }
 
     int reportRate() const { return rate_; }
-    i64 lastMotion() const { return lastMove_; }
     static std::string keyName(int vk, bool ext, int scan = 0);   // letters and signs by their place, like the original
 private:
     void run();
     void key(const std::string& name, bool down, int vk);
+    void turn();   // +left, +right, +lookup and +lookdown; m_ held
+    void moved(float x, float y, i64 now);   // the mouse; m_ held
     std::thread th_;
     std::atomic<DWORD> tid_{0};
     std::atomic<bool> captured_{false};
@@ -89,10 +85,14 @@ private:
     std::atomic<int> held_[ACT_COUNT] = {};
     std::atomic<bool> tapped_[ACT_COUNT] = {};
     std::atomic<int> rate_{0};
-    std::atomic<i64> lastMove_{0};
     std::mutex m_;
     Vec3 ang_;
-    float pitchDelta_ = 0, sens_ = 1, yaw_ = 0.022f, pitch_ = 0.022f, accel_ = 0;
+    float pitchDelta_ = 0;
+    Feel feel_;
+    i64 lastMove_ = 0, turnedAt_ = 0;
+    struct Motion { i64 at = 0; float x = 0, y = 0; };
+    std::array<Motion, 64> recent_;   // the last few ms, to tell how fast it goes
+    u32 recentAt_ = 0;
     std::vector<KeyEvent> ev_;
     std::map<std::string, std::vector<Action>> act_;   // a key can hold several: "+attack; +zoom"
     struct Pressed {

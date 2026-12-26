@@ -1,19 +1,28 @@
 // Interface toolkit: one set of colours, sizes and controls used by every screen.
 // Layout is written for a 1080-unit-high canvas and scaled to whole pixels.
 //
-// The rules: two levels and never more, a place and what is in it. Nothing gets a box that is not selected or pressed.
-// Three sizes of writing: titles, text and notes. Orange means one thing: the main action, or the player's own numbers.
-// Green, yellow and red only judge a value.
+// The rules (where they come from is in docs/ANALYSIS.md):
+// - The scene is the background, never a grey wall. Writing stands on frosted glass or on the dark side of the picture.
+// - What is selected is a white block with dark writing, and it glides to where you go. Nothing else is that bright.
+// - Orange means one thing: the main action, or the player's own numbers. Green, yellow and red only judge a value.
+// - Big words in capitals say where you are, everything else is written normally. Nothing below 18.
+// - Whatever can be pressed says which key does the same. Changes count at once, there is no Apply.
+// - A page comes in within a quarter of a second, and nothing ever waits for it.
 #pragma once
 #include "render/renderer.h"
 #include <deque>
+#include <functional>
+#include <utility>
 
 namespace theme {
-    constexpr Color bg{14, 15, 17, 255}, panel{24, 26, 29, 255}, hover{34, 36, 40, 255}, hair{44, 47, 52, 255}, pick{43, 46, 52, 255};
-    constexpr Color hi{240, 240, 242, 255}, dim{172, 174, 180, 255}, mute{118, 121, 129, 255};
-    constexpr float round = 6;   // corners of everything that can be clicked
-    constexpr Color accent{255, 106, 43, 255}, ink{20, 16, 14, 255};
-    constexpr Color good{120, 204, 128, 255}, warn{238, 194, 74, 255}, bad{242, 78, 92, 255}, blue{108, 160, 250, 255},
+    constexpr Color hi{247, 248, 250, 255}, dim{200, 204, 212, 255}, mute{152, 158, 168, 255};
+    constexpr Color ink{11, 13, 17, 255}, inkDim{74, 78, 86, 255};   // on a white block
+    constexpr Color accent{255, 96, 34, 255}, warm{255, 150, 96, 255};
+    constexpr Color glass{8, 10, 14, 150}, deep{6, 7, 10, 205};   // what lies on what is behind
+    constexpr Color panel{255, 255, 255, 18}, hover{255, 255, 255, 38}, hair{255, 255, 255, 52};
+    constexpr Color rail{6, 7, 10, 255}, bg{12, 14, 18, 255}, side{18, 20, 25, 255};   // where nothing may shine through
+    constexpr float kTitle = 64, kName = 34, kText = 21, kNote = 18;
+    constexpr Color good{104, 214, 128, 255}, warn{246, 200, 72, 255}, bad{255, 74, 84, 255}, blue{96, 162, 255, 255},
         clear{0, 0, 0, 0};
     constexpr Color a(Color c, int alpha) { return {c.r, c.g, c.b, u8(alpha)}; }
 
@@ -22,6 +31,7 @@ namespace theme {
         auto f = [&](u8 p, u8 q) { return u8(float(p) + (float(q) - float(p)) * t + 0.5f); };
         return {f(x.r, y.r), f(x.g, y.g), f(x.b, y.b), f(x.a, y.a)};
     }
+    inline float ease(float k) { k = 1 - std::clamp(k, 0.0f, 1.0f); return 1 - k * k * k * k; }   // fast, then gently to rest
 }
 
 struct Rect {
@@ -43,10 +53,16 @@ public:
     std::string tip;
     Rect* extent = nullptr;   // while set, grows over everything drawn (start with a width below 0)
     bool blocked = false, cursorHand = false;   // blocked: a question is open, only it takes clicks
+    float fade = 1;   // how visible everything is that is drawn now
+    float age = 1e6f;   // of the page, in ms
+    enum Noise { Tick, Press, Go, Back };
+    std::function<void(Noise)> noise;
     explicit Ui(Renderer& rr) : r(rr) {}
 
     void begin(float dtMs, float scale) {
         dt = dtMs;
+        age += dtMs;
+        fade = 1;
         ox = oy = 0;
         s = float(r.height()) / 1080.0f * scale;
         W = float(r.width()) / s;
@@ -59,6 +75,13 @@ public:
 
     void end() {
         if (!down) drag_ = 0;
+        if (noise && active) {
+            if (over_.w > 0 && (over_.x != was2_.x || over_.y != was2_.y) && moved) noise(Tick);
+            if (pressed && over_.w > 0) noise(std::exchange(main_, false) ? Go : Press);
+            main_ = false;
+        }
+        was2_ = over_;
+        over_ = {};
         pressed = released = doubleClick = false;
         wheel = 0;
         key.clear();
@@ -84,24 +107,109 @@ public:
         e.h = y1 - e.y;
     }
 
+    Color seen(Color c) const { if (fade < 1) c.a = u8(float(c.a) * fade); return c; }
+
     void box(Rect q, Color c, float rad = 0, Color border = theme::clear, float bw = 1) {
         cover(q);
+        c = seen(c);
         r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h),
-            {c, c, border, rad * s, border.a ? std::max(bw * s, 1.0f) : 0, false});
+            {c, c, seen(border), rad * s, border.a ? std::max(bw * s, 1.0f) : 0, false});
     }
 
     void grad(Rect q, Color a, Color b, bool horizontal) {
         cover(q);
-        r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), {a, b, theme::clear, 0, 0, horizontal});
+        r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), {seen(a), seen(b), theme::clear, 0, 0, horizontal});
+    }
+
+    // With corners cut off: 1 top left, 2 top right, 4 bottom right, 8 bottom left.
+    void plate(Rect q, Color c, float cut, int corners = 4, Color border = theme::clear, float bw = 1, Color c2 = theme::clear) {
+        cover(q);
+        Box b{seen(c), seen(c2.a ? c2 : c), seen(border), 0, border.a ? std::max(bw * s, 1.0f) : 0, false};
+        b.cut = cut * s;
+        b.corners = corners;
+        r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), b);
+    }
+
+    // Leans to the right by so much, or to the left below 0; q is where its middle line runs.
+    void lean(Rect q, Color c, float by, Color c2 = theme::clear) {
+        cover(q);
+        Box b{seen(c), seen(c2.a ? c2 : c), theme::clear};
+        b.lean = by * s;
+        r.box(q.x * s + ox, px(q.y) + oy, q.w * s, pw(q.y, q.h), b);
+    }
+
+    // Dark in the middle and gone at both ends, for a line of writing over the game.
+    void band(float cx, float y, float w, float h, Color c) {
+        grad({cx - w / 2, y, w / 2, h}, theme::a(c, 0), c, true);
+        grad({cx, y, w / 2, h}, c, theme::a(c, 0), true);
+    }
+
+    // Frosted glass: shows the scene behind it out of focus. edge: over how much it ends on the right, below 0 on the left.
+    void glass(Rect q, Color tint = theme::glass, float edge = 0, float cut = 0, int corners = 4, Color tint2 = theme::clear) {
+        Box b{tint, tint2.a ? tint2 : tint, theme::clear};
+        b.glass = std::max(fade, 0.004f);
+        b.fade = edge * s;
+        b.cut = cut * s;
+        b.corners = corners;
+        r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), b);
+    }
+
+    void shadow(Rect q, float size, int strength) {
+        Box b{seen({0, 0, 0, u8(strength)}), seen({0, 0, 0, u8(strength)}), theme::clear};
+        b.soft = size * s;
+        r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), b);
+    }
+
+    // What is drawn while it lives comes in with the page: after so many ms, from this far away.
+    struct Entry {
+        Ui& u;
+        float f, x, y;
+        ~Entry() { u.fade = f; u.ox = x; u.oy = y; }
+    };
+    [[nodiscard]] Entry enter(float after, float dx = 0, float dy = 16, float ms = 260) {
+        Entry e{*this, fade, ox, oy};
+        const float k = theme::ease((age - after) / ms);
+        fade *= k;
+        ox += std::round((1 - k) * dx * s);
+        oy += std::round((1 - k) * dy * s);
+        return e;
+    }
+
+    // A marker that glides to where you go; returns where it is now.
+    Rect glide(int i, Rect to, float ms = 38) {
+        auto [it, fresh] = marks_.try_emplace(i, to);
+        Rect& m = it->second;
+        const float k = fresh ? 1.0f : 1 - std::exp(-dt / ms);
+        m.x += (to.x - m.x) * k;
+        m.y += (to.y - m.y) * k;
+        m.w += (to.w - m.w) * k;
+        m.h += (to.h - m.h) * k;
+        if (std::fabs(m.x - to.x) + std::fabs(m.y - to.y) + std::fabs(m.w - to.w) < 0.3f) m = to;
+        return m;
+    }
+    static bool under(Rect mark, Rect q) {   // whether most of it lies under the marker
+        const float x = std::min(mark.x + mark.w, q.x + q.w) - std::max(mark.x, q.x), y = std::min(mark.y + mark.h, q.y + q.h) - std::max(mark.y, q.y);
+        return x > q.w * 0.5f && y > q.h * 0.5f;
     }
 
     void rule(float x, float y, float w) { box({x, y, w, 1}, theme::hair); }
 
     float text(Font f, float size, float x, float y, std::string_view t, Color c, int align = 0) {
-        const float w = r.label(f, size * s, x * s + ox, y * s + oy, t, c, align) / s;
+        const float w = r.label(f, size * s, x * s + ox, y * s + oy, t, seen(c), align) / s;
         cover({x - w * float(align) / 2, y, w, size * 1.2f});
         return w;
     }
+
+    // In capitals and a little apart, for the few words that say where you are or what happens.
+    static std::string upper(std::string_view t) {
+        std::string o(t);
+        for (char& c : o) if (c >= 'a' && c <= 'z') c = char(c - 32);
+        return o;
+    }
+    float caps(Font f, float size, float x, float y, std::string_view t, Color c, int align = 0, float apart = 0.02f) {
+        return r.label(f, size * s, x * s + ox, y * s + oy, upper(t), seen(c), align, apart) / s;
+    }
+    float capsWidth(Font f, float size, std::string_view t, float apart = 0.02f) const { return r.labelWidth(f, size * s, upper(t), apart) / s; }
 
     float width(Font f, float size, std::string_view t) const { return r.labelWidth(f, size * s, t) / s; }
 
@@ -117,14 +225,28 @@ public:
 
     void image(Rect q, int mat, Color c, float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1, float rad = 0) {
         cover(q);
-        r.image(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), mat, c, rad * s, u0, v0, u1, v1);
+        r.image(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), mat, seen(c), rad * s, u0, v0, u1, v1);
     }
 
-    void row(Rect q, bool on, bool warm) { if (on || warm) box(q, on ? theme::pick : theme::panel, theme::round); }   // a line of a list
+    // A line of a list. What is written on it: what matters, the rest, notes.
+    struct Line { bool on, warm; Color a, b, c; };
+    Line row(Rect q, bool on) {
+        const bool warm = hot(q);
+        if (warm) touch(q);
+        if (on || warm) box(q, on ? theme::hi : theme::hover);
+        return {on, warm, on ? theme::ink : theme::hi, on ? theme::ink : theme::dim, on ? theme::inkDim : theme::mute};
+    }
+    // The same where a marker glides from line to line and is drawn already.
+    Line row(Rect q, Rect mark) {
+        const bool on = under(mark, q), warm = hot(q);
+        if (warm) touch(q);
+        if (!on && warm) box(q, theme::hover);
+        return {on, warm, on ? theme::ink : theme::hi, on ? theme::ink : theme::dim, on ? theme::inkDim : theme::mute};
+    }
 
     void line(float x0, float y0, float x1, float y1, float w, Color c) {
         cover({std::min(x0, x1), std::min(y0, y1), std::fabs(x1 - x0), std::fabs(y1 - y0)});
-        r.line(x0 * s + ox, y0 * s + oy, x1 * s + ox, y1 * s + oy, std::max(w * s, 1.0f), c);
+        r.line(x0 * s + ox, y0 * s + oy, x1 * s + ox, y1 * s + oy, std::max(w * s, 1.0f), seen(c));
     }
 
     void ring(float cx, float cy, float rad, float w, float a, float b, Color c) {   // a and b in turns, clockwise from the top
@@ -132,7 +254,7 @@ public:
             const float t = (a + (b - a) * float(i) / 8) * 6.2831853f, k = rad + w;
             cover({cx + k * std::sin(t) - 1, cy - k * std::cos(t) - 1, 2, 2});
         }
-        r.ring(cx * s + ox, cy * s + oy, rad * s, w * s, a, b, c);
+        r.ring(cx * s + ox, cy * s + oy, rad * s, w * s, a, b, seen(c));
     }
 
     void clip(Rect q) {
@@ -152,9 +274,11 @@ public:
     Vec2 at() const { return {mouse.x / s, mouse.y / s}; }
     bool hot(Rect q) const { return active && !blocked && q.has(at()) && (clips_.empty() || clips_.back().has(at())); }
 
+    void touch(Rect q) { cursorHand = true; over_ = q; }   // the mouse is on something that can be pressed
+
     bool clicked(Rect q) {   // also shows the hand
         if (!hot(q)) return false;
-        cursorHand = true;
+        touch(q);
         return pressed;
     }
 
@@ -176,15 +300,16 @@ public:
 
     // ---- controls ----
     enum Kind { Primary, Secondary, Danger };
-    bool button(Rect q, std::string_view label, Kind k = Secondary, bool enabled = true);
+    bool button(Rect q, std::string_view label, Kind k = Secondary, bool enabled = true, std::string_view shortcut = "");
     // plain text button; moves x past it
-    bool link(float& x, float y, std::string_view label, bool rightAligned = false, float size = 18);
+    bool link(float& x, float y, std::string_view label, bool rightAligned = false, float size = 19);
     bool toggle(float right, float y, bool on);   // a switch, by its right edge; true when clicked
     int segments(Rect q, const std::vector<std::string>& opt, int sel);   // two or three ways to see a page
+    void cap(float right, float y, std::string_view k, Color c, Color edge);   // a key, as it looks on the keyboard
     int stepper(float right, float y, float w, const std::string& now);   // one of many: -1 and 1 for the arrows
     float choiceWidth(const std::vector<std::string>& opt) const;
     // options side by side as plain words, the chosen one marked; returns the clicked one or -1
-    int choice(float x, float y, const std::vector<std::string>& opt, int sel, float maxW = 1e6f, float h = 32);
+    int choice(float x, float y, const std::vector<std::string>& opt, int sel, float maxW = 1e6f, float h = 34);
     // value box, which can be typed into, then a track
     bool slider(Rect q, float& v, float lo, float hi, float step, int i, const char* fmt);
     bool field(Rect q, std::string& v, std::string_view hint);   // true when Enter is pressed
@@ -212,6 +337,9 @@ private:
     };
     std::deque<Toast> toasts_;
     std::unordered_map<int, float> anim_, scrollTo_;
+    std::unordered_map<int, Rect> marks_;
+    Rect over_, was2_;
+    bool main_ = false;   // the mouse is on the main action
     std::vector<Rect> clips_;
     int drag_ = 0, typingId_ = 0;
     std::string typing_;

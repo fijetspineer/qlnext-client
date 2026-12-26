@@ -167,5 +167,6 @@ private:
     std::string big_;   // big_ joins configstrings that were split across commands
 };
 
+void setWorldGravity(float g);   // for paths that fall; a server can change it
 Vec3 evalTrajectory(const Trajectory& t, double atMs);
 Vec3 evalTrajectoryDelta(const Trajectory& t, double atMs);

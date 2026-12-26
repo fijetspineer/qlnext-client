@@ -2,7 +2,7 @@
 
 A Quake Live client written from scratch, mostly for LG duels. You play on the normal servers with your Steam account.
 
-![LG fight on white walls](docs/images/duel.jpg)
+![The first screen: your fighter in the arena of the server you would join](docs/images/home.jpg)
 
 - jumps, shots and weapon switches show up right away instead of after your ping
 - runs at thousands of fps, and fps doesn't change how you move
@@ -11,6 +11,7 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 - keeps a match as a demo afterwards, even if you weren't recording
 - during a fight you can hear only your opponent
 - a plain HUD with just your health, or a full one with bars, accuracy and a kill feed. Drag every part to where you want it
+- opens on the best servers for you right now: your fighter stands in their arena, Enter joins
 - Easy settings with a handful of choices per page, Advanced with everything
 - white, dark or plain walls, enemy colours, sharp crosshairs and hit sounds
 - 13 painted skies that cost no fps, or your own panorama
@@ -19,14 +20,18 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 - audio presets, for example only footsteps, pain and your hit sound
 - Steam pictures in the scoreboard, profiles of the people you play with, and your friends' servers
 - announcer, votes, countdowns and medals like in Quake Live, with your own settings for them
+- gets the maps a server needs from the Steam Workshop before you join
+- flags, power-ups, wall marks, race times and the vote for the next map like in Quake Live
 - outlines on players and map corners, maps that fade into the distance, every player model
 - takes over your Quake Live config and binds
 - updates itself from here when you press the button
 
 | | |
 |---|---|
-| ![The simple HUD](docs/images/hud.jpg) | ![Server list](docs/images/play.jpg) |
+| ![Server list](docs/images/play.jpg) | ![The full HUD](docs/images/hud.jpg) |
 | ![Sound settings](docs/images/sound.jpg) | ![Crosshair settings](docs/images/crosshair.jpg) |
+
+![LG fight on white walls](docs/images/duel.jpg)
 
 ![Some of the looks](docs/images/looks.jpg)
 

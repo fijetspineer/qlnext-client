@@ -55,6 +55,8 @@ only predicted the position at first; sounds, weapon changes and jump pads came 
 | Jump pads | touching the trigger sets the speed to its `origin2` | nine recorded matches: 6 of 6 the same, no false pad in 23,260 updates |
 | Own rail beam | traced against the map when fired; the server's copy is then skipped | |
 | Own rockets, plasma, grenades | 1000, 2000 and 700 units/s from 14 units in front of the eye, 25 ms along the path | at most 16 units off when the server's version takes over at ping 0, 36 at ping 65; the gap is blended out over 150 ms |
+| Small items | the original's rules (0x10001560) and its list: ammunition, weapons, shards, 5 to 50 health. Armour, mega health and power-ups wait for the server, as they do there | gone and heard after 10 ms, once, also when the server says so later |
+| Lifts | replayed where the update had them, then you move along with yours to the time that is drawn | 90 units up at most 0.00 units off the lift, no corrections |
 
 Your own projectile starts one ping ahead of the server's version. After the handover it falls back to it over 400 ms, because
 enemies are drawn in the past too and it has to meet them there. Enemy projectiles go the other way: a dodge pressed now
@@ -144,6 +146,15 @@ Checked with `truth=2`: on the target in 96% of 270 hits. Their health is never 
 
 ## Bugs found and fixed in this client
 
+* Invisibility: whoever had it was drawn like everybody else. Now it is the original's glimmer, without outline, material or hitbox.
+* Lifts: they were traced at the time of each command, but the server moves them once per update. You were shaken on every ride.
+* Kill feed: nailgun, chaingun, prox mines and the hook showed each other's icons. The list of reasons is at 0x100199b4.
+* Loading a map: textures still on their way from before were finished by one core, and those of the new map were then not waited
+  for. All cores help now, and the picture is complete from the first frame (1,711 ms became 23 ms in `test_extras`).
+* Somebody joining with a new model made the whole map be laid out again, a hitch in the middle of a fight.
+* A screenshot was packed between two frames. Now the card copies the picture and another thread writes it.
+* A hit sound was left out when all 128 voices were taken. The quietest sound of the world makes room now.
+* Flood protection: commands over the server's limit were dropped. They wait their turn now.
 * Flicker online: once 128 snapshots were stored, each new one dropped the player state for a frame and the view snapped.
 * Lightning gun: own shots ran on a separate clock that got ahead by 21 ms after every pause. Hit sound and crosshair were
   decided between two real shots, and hits missed that way came a round trip late. Shots now come from the movement code, 0 to
@@ -181,6 +192,19 @@ Checked with `truth=2`: on the target in 96% of 270 hits. Their health is never 
 * **Sound**, 0x4d9ef0 in the exe: gain `1 - distance * 0.0008`, left and right `0.5 * (1 -+ dot)`. Voices of one player overlap and move with them.
 * **Keys** are named by their place on the keyboard, not by the letter on them.
 
+## Read from the original for 0.24
+
+* **Mouse** (exe, 0x4b5800): sensitivity + (accel * (speed - offset)) ^ (power - 1), at most `cl_mouseSensCap`, all of it times the zoom factor. Speed is what moved in one frame over its length; here it is the last 4 ms, because reports come far more often than frames.
+* **Weapons** (0x10005e60): haste takes 0.76923 of the pause, scout 0.8, a chaingun below full speed (`stats[8]` under 1000) twice as long. The use key counts once per press.
+* **Marks** (`decals.cpp`): 64 units for explosions, 8 for bullets, 24 for rails, 16 for plasma, gone after 10 s with the last one fading. The lightning gun would leave one, too; it is left out on purpose. A shadow is the same thing below a player, 24 units, darker the closer they are to the floor.
+* **What players wear** (`signs.cpp`): bits of `powerups` 0 spawn protection, 1 to 3 flags, 4 quad, 5 battle suit, 6 haste, 7 invisibility, 8 regeneration, 9 flight, 15 frozen. Signs over heads are bits of `eFlags`.
+* **Dead**: seen from 80 units behind, half the pitch, never through a wall.
+* **Next map**: configstrings 705 to 707, `vote 1` to `vote 3`.
+* **Workshop**: configstring 715 lists what a server uses. Steam fetches it (`ISteamUGC`, version 007) before you go in, so nothing is downloaded during a fight. Packs that come in later only fill gaps.
+* **`cg_autoAction`**: 1 a demo, 2 a screenshot 4 s after the end. The server says when.
+
+`test_extras` plays all of this in a made-up match and checks lifts, pickups, marks and the vote.
+
 ## How fast frames can be shown (0.22.0)
 
 Only fullscreen at the screen's own resolution counts; a small window is composed by Windows and shows numbers about twice as high. `qlnext --bench 10 +demo <file>` measures that way, `--window` is for quick looks only.
@@ -191,3 +215,36 @@ Only fullscreen at the screen's own resolution counts; a small window is compose
 - With a material on walls, floors and ceilings, colour, shine and relief sit in one texture (`Scenery::packed`), and `PsLaid` needs 75 steps per pixel instead of 192.
 - The sky is one pass over everything the map leaves open, so holes never show earlier pictures.
 - Async reprojection is not worth it here: it helps a game that runs slower than the screen, moves neither enemies nor clicks sooner, and each warped picture has to be shown too, at the same fixed cost.
+
+## The interface (0.25)
+
+The first version of this rework was tidy flat panels. It read like a tool, not like a game, so it was thrown away. Now every page
+stands in front of a scene, and the rules below decide what lies on it.
+
+**The scene** (`src/render/showroom.*`, `src/ui/scene.cpp`)
+
+- Behind everything is the 1920x1080 picture the game has of nearly every map, out of focus where writing lies on it and sharp
+  where it is the subject. Pictures melt into each other in 0.4 s.
+- Your fighter is the model from the game. It has some 800 triangles, so each is bent along its normals (PN triangles) and split
+  on the card until its sides are about 7 pixels long. Its 256x256 pictures are enlarged four times and used as relief as well.
+  Corners that lie on each other get one normal first, or the bent triangles gape there.
+- Light: one key lamp with a soft shadow, two lamps behind, the lightning gun itself, and the picture of the map from all sides. One
+  lamp behind takes the colour of the map, so the fighter belongs into every arena.
+- Glass shows the finished picture without the interface, halved five times and enlarged again.
+- None of it runs during a match. The only exceptions are the menu and the scoreboard, and only while they are open.
+
+**The rules**
+
+| Rule | Where from |
+|---|---|
+| Writing at least 18 units high at 1080 lines, contrast at least 4.5 to 1 | Xbox Accessibility Guidelines [101](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/101), [102](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/102) |
+| What is selected is a white block, never a faint glow. Back is always one step | [112](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/112), [113](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/113), [114](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/114) |
+| Switches count at once, sliders have a number to type into | NN/g on [toggles](https://www.nngroup.com/articles/toggle-switch-guidelines/) and [sliders](https://www.nngroup.com/articles/gui-slider-controls/) |
+| Two levels, Easy and Advanced, and nothing folded away inside them | [Progressive disclosure](https://www.nngroup.com/articles/progressive-disclosure/) |
+| An answer within 0.1 s, pages in place within 0.3 s, and nothing waits for them | [Response times](https://www.nngroup.com/articles/response-times-3-important-limits/), [animation](https://www.nngroup.com/articles/animation-duration/) |
+| Few places, always the same ones, saved without asking | [Menus](https://kotaku.com/the-ten-commandments-of-video-game-menus-5955855), [options](https://gamedeveloper.com/design/create-better-game-settings-options-handy-checklist-) |
+| One clear main action, simple shapes, decoration only where it does something | [VALORANT's interface](https://playvalorant.com/en-us/news/game-updates/preview-the-future-of-valorant-s-interface/) |
+| In the HUD only what can change your next decision within two seconds | [id Software's UI artist](https://vsquad.art/blog/expert-interviews/doom-ui-daniel-gagne/) |
+| Bars and brightness for the corner of the eye, large numbers for reading | [Peripheral vision](https://gamedeveloper.com/design/perceiving-without-looking-designing-huds-for-peripheral-vision), [study](https://www.yorku.ca/mack/ec2018.html) |
+
+Words are only where a name alone does not say it. Orange is the main action or your own numbers, nothing else.

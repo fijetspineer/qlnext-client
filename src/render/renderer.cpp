@@ -1,6 +1,7 @@
 #include "render/edges.h"
 #include "render/ref.h"
 #include "render/scenery.h"
+#include "render/showroom.h"
 #include "render/renderer.h"
 #include "render/texture_work.h"
 #include "render/font.h"
@@ -94,6 +95,7 @@ namespace {
         float x, y, hw, hh, dx, dy, sx, sy, u0, v0, u1, v1, sh[4];
         Color c, c2;
         float soft, mode;
+        float more[4] = {};
     };
     enum : u32 { F_LIT = 4, F_VCOLOR = 8, F_VCOLOR_INV = 16, F_VALPHA = 32, F_DIFFUSE = 64, F_BUMP = 1024,
         F_LMONLY = 512, F_SPECALPHA = 2048, F_ENTCOLOR = 4096, F_VALPHA_INV = 8192, F_ADDITIVE = 16384, F_ADDS = 32768,
@@ -189,6 +191,8 @@ struct Renderer::Impl {
     Ref<ID3D11Texture2D> depthTex;
     bool direct = false, finish = false;   // colours are final while drawing; one more pass sharpens or scales them
     bool sceneDrawn = false;
+    bool staged = false, frosted = false;   // the scene of the menu is up; something of glass is on the screen
+    Showroom showroom;
     Ref<ID3D11VertexShader> vsLaid[2], vsWorld, vsWorldStatic, vsDepth, vsCandyBaked, vsModel, vsPoly, vsUi, vsFull, vsRects, vsEdge, vsMegaBake;
     Ref<ID3D11PixelShader> psStage[4], psPlayerStyled[2], psSolid[32], psCandyTrivial, psSky[2], psSkyView[4], psMaterial[8], psLaid[32], psSwatch, psEdge[2], psOutline[4],
         psMaskResolve, psUi, psPost, psPostMs, psFinish, psBright, psBrightMs, psBlur,
@@ -465,7 +469,9 @@ struct Renderer::Impl {
         u32 spanVer = 0, loaded = 0;
         bool skipPrepass = false;
     } wd;
-    u32 seenVersion = 1, texVersion = 1;
+    u32 seenVersion = 1, texVersion = 1;   // texVersion: goes up when a texture of the map changes
+    std::vector<u8> onMap;   // which textures those are
+    std::vector<std::vector<int>> inlineGroups;   // by movable piece of the map
     std::unordered_map<u64, std::vector<int>> skinFor;
     struct Fog {
         float c[4] = {};
@@ -512,6 +518,51 @@ struct Renderer::Impl {
     int qi = 0;
     i64 frameStart = 0;
     double gpuMs = 0;
+
+    // A picture on its way to the disk. The card copies it, a few frames later it can be read, and another thread packs it.
+    struct Shot {
+        std::string path;
+        Ref<ID3D11Texture2D> tex;
+        D3D11_MAPPED_SUBRESOURCE at{};
+        std::future<bool> writing;
+        int age = 0;
+    } shot;
+
+    void shotStep(bool wait = false) {   // just before a frame is shown: afterwards the picture may be gone
+        auto& s = shot;
+        if (s.path.empty()) return;
+        D3D11_TEXTURE2D_DESC t;
+        if (!s.tex) {
+            back.tex->GetDesc(&t);
+            t.Usage = D3D11_USAGE_STAGING;
+            t.BindFlags = 0;
+            t.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            t.MiscFlags = 0;
+            if (FAILED(dev->CreateTexture2D(&t, nullptr, &s.tex))) { s = {}; return; }
+            ctx->CopyResource(s.tex.p, back.tex.p);
+            s.age = 0;
+            if (!wait) return;
+        }
+        if (!s.writing.valid()) {
+            if (++s.age < 4 && !wait) return;
+            const HRESULT hr = ctx->Map(s.tex.p, 0, D3D11_MAP_READ, wait ? 0u : UINT(D3D11_MAP_FLAG_DO_NOT_WAIT), &s.at);
+            if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return;
+            if (FAILED(hr)) { s = {}; return; }
+            s.tex->GetDesc(&t);
+            s.writing = std::async(std::launch::async, [path = s.path, at = s.at, w = t.Width, h = t.Height] {
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                Bytes px(size_t(w) * h * 4);
+                for (UINT y = 0; y < h; y++) memcpy(&px[size_t(y) * w * 4], static_cast<const u8*>(at.pData) + size_t(y) * at.RowPitch, size_t(w) * 4);
+                return savePng(path, int(w), int(h), px.data());
+            });
+            if (!wait) return;
+        }
+        if (!wait && s.writing.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        const bool ok = s.writing.get();
+        ctx->Unmap(s.tex.p, 0);
+        logf("%s %s", ok ? "saved" : "could not save", s.path.c_str());
+        s = {};
+    }
 
     // ---- device ----
     bool createDevice(Renderer& r) {
@@ -785,6 +836,7 @@ struct Renderer::Impl {
         for (Target* t : {&back, &msFinal, &flat, &msLight, &light, &bloom[0], &bloom[1], &mask, &maskMs, &cmaaSrc})
             *t = {};
         maskFmt = DXGI_FORMAT_UNKNOWN;
+        showroom.drop();
         depthTex = {};
         dsv = {};
         ctx->Flush();
@@ -884,8 +936,8 @@ struct Renderer::Impl {
         const auto F4 = DXGI_FORMAT_R32G32B32A32_FLOAT;
         D3D11_INPUT_ELEMENT_DESC c[] = {I("PLACE", 0, F4, 0), I("TURN", 0, F4, 16), I("UV", 0, F4, 32),
             I("SHAPE", 0, F4, 48), I("COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 64),
-            I("COLOR", 1, DXGI_FORMAT_R8G8B8A8_UNORM, 68), I("MISC", 0, DXGI_FORMAT_R32G32_FLOAT, 72)};
-        dev->CreateInputLayout(c, 7, kVsUi[0].p, kVsUi[0].n, &ilUi);
+            I("COLOR", 1, DXGI_FORMAT_R8G8B8A8_UNORM, 68), I("MISC", 0, DXGI_FORMAT_R32G32_FLOAT, 72), I("MORE", 0, F4, 80)};
+        dev->CreateInputLayout(c, 8, kVsUi[0].p, kVsUi[0].n, &ilUi);
         auto samp = [&](bool wrap, bool aniso, Ref<ID3D11SamplerState>& out) {
             D3D11_SAMPLER_DESC s{};
             s.Filter = aniso ? D3D11_FILTER_ANISOTROPIC : D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -1027,34 +1079,56 @@ struct Renderer::Impl {
     std::thread loader;
     std::atomic<bool> loading{false};
 
-    // Loading a map waits for its textures. Anything that turns up mid-match (a player joining with a new
+    struct Batch {   // whoever has time takes the next one
+        std::vector<TexJob> jobs;
+        std::atomic<size_t> next{0};
+        int quality = 0, picmip = 0;
+    };
+    std::shared_ptr<Batch> batch;   // what the loader works on
+
+    std::shared_ptr<Batch> newBatch() {
+        auto b = std::make_shared<Batch>();
+        b->jobs = std::exchange(pending, {});
+        b->quality = cur.textureQuality;
+        b->picmip = cur.picmip;
+        return b;
+    }
+
+    void work(Batch& b) { for (size_t i; (i = b.next++) < b.jobs.size();) loadTexture(b.jobs[i], b.quality, b.picmip); }
+
+    void takeTextures() {
+        if (!hasDone.load(std::memory_order_acquire)) return;
+        std::lock_guard l(doneM);
+        hasDone.store(false, std::memory_order_relaxed);
+        bool world = false;   // somebody who joins with a new model must not cost a rebuilt map
+        for (auto& d : done) {
+            textures[size_t(d.slot)].srv = d.srv;
+            textures[size_t(d.slot)].nrm = d.nrm;
+            world |= size_t(d.slot) < onMap.size() && onMap[size_t(d.slot)];
+        }
+        if (world) texVersion++;
+        done.clear();
+    }
+
+    // Loading a map waits for its textures, with every core. Anything that turns up mid-match (a player joining with a new
     // model, say) is decoded on a background thread and swapped in when ready, so it can never cost a frame.
     void flushTextures(bool wait = false) {
-        if (!wait && !hasDone.load(std::memory_order_acquire) && pending.empty()) return;
-        if (hasDone.load(std::memory_order_acquire)) {
-            std::lock_guard l(doneM);
-            hasDone.store(false, std::memory_order_relaxed);
-            for (auto& d : done) { textures[size_t(d.slot)].srv = d.srv; textures[size_t(d.slot)].nrm = d.nrm; }
-            if (!done.empty()) texVersion++;
-            done.clear();
-        }
-        if (wait && loader.joinable()) { loader.join(); flushTextures(false); }
-        if (pending.empty() || (loading && !wait)) return;
-        if (loader.joinable()) loader.join();
-        auto todo = std::make_shared<std::vector<TexJob>>(std::move(pending));
-        pending.clear();
-        const int quality = cur.textureQuality, picmip = cur.picmip;
-        loading = true;
         if (wait) {
-            jobs().parallelFor(int(todo->size()), [&](int i) { loadTexture((*todo)[size_t(i)], quality, picmip); });
+            const int hands = int(std::max(std::thread::hardware_concurrency(), 2u));
+            auto help = [&](Batch& b) { jobs().parallelFor(hands, [&](int) { work(b); }); };
+            if (loader.joinable()) { help(*batch); loader.join(); }
+            if (!pending.empty()) help(*newBatch());
+        }
+        takeTextures();
+        if (pending.empty() || loading) return;
+        if (loader.joinable()) loader.join();
+        batch = newBatch();
+        loading = true;
+        loader = std::thread([this, b = batch] {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            work(*b);
             loading = false;
-            flushTextures(false);
-        } else
-            loader = std::thread([this, todo, quality, picmip] {
-                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-                for (auto& j : *todo) loadTexture(j, quality, picmip);
-                loading = false;
-            });
+        });
     }
 
     void loadTexture(const TexJob& j, int quality, int picmip) {
@@ -1376,6 +1450,13 @@ struct Renderer::Impl {
         turnTriangles(*mp);
         std::vector<u32> inlineIndices;
         std::vector<int> movable;
+        onMap.assign(textures.size(), 0);
+        inlineGroups.assign(mp->models.size(), {});
+        for (size_t i = 0; i < groups.size(); i++) {
+            for (auto& s : mats[size_t(groups[i].material)].stages) for (int t : s.tex) onMap[size_t(t)] = 1;
+            if (groups[i].inlineModel) inlineGroups[size_t(groups[i].inlineModel)].push_back(int(i));
+        }
+        texVersion++;
         worldIndices.clear();
         worldIndices.reserve(mp->indexes.size());
         const size_t numLmPages = mp->lightmaps.size();
@@ -2816,7 +2897,7 @@ void Renderer::beginFrame() {
     d->ui.clear();
     d->uiRuns.clear();
     d->clips.clear();
-    d->rimUsed = d->sceneDrawn = false;
+    d->rimUsed = d->sceneDrawn = d->staged = d->frosted = false;
     d->rims.clear();
     d->paintSamples();
     d->frameStart = nowNs();
@@ -2860,6 +2941,36 @@ void Renderer::addPoly(int mat, const PolyVert* v, int n, double time) {
         d->runs.back().count += u32(n - 2) * 3;
     else
         d->runs.push_back({mat, first, u32(n - 2) * 3, time});
+}
+
+void Renderer::renderScene(const Scene& s) {
+    submitView();
+    auto& g = *d;
+    stats.gameMs = nsToMs(nowNs() - g.frameStart);
+    g.flushTextures();
+    if (!g.showroom.started()) g.showroom.start(g.dev.p, g.ctx.p, g.fs, g.lib);
+    g.showroom.draw(s, g.back.rtv.p, g.w, g.h);
+    g.sceneDrawn = g.staged = true;
+}
+
+bool Renderer::pictureReady(const std::string& map) {
+    if (!d->showroom.started()) d->showroom.start(d->dev.p, d->ctx.p, d->fs, d->lib);
+    return d->showroom.loaded(map);
+}
+
+bool Renderer::figureReady(const Scene& s) {
+    if (!d->showroom.started()) d->showroom.start(d->dev.p, d->ctx.p, d->fs, d->lib);
+    return d->showroom.prepare(s);
+}
+
+void Renderer::endScenes() { if (d->showroom.started()) d->showroom.rest(); }
+
+int Renderer::smallPicture(const std::string& map) {
+    if (!d->showroom.started()) d->showroom.start(d->dev.p, d->ctx.p, d->fs, d->lib);
+    int* id = nullptr;
+    const Image* im = d->showroom.small(map, id);
+    if (im && *id < 0) *id = addPicture(im->w, im->h, im->rgba.data());
+    return *id;
 }
 
 void Renderer::renderView(const View& v) {
@@ -3081,8 +3192,9 @@ void Renderer::renderView(const View& v) {
             if (!world) continue;
             const bool still = e.origin.x == 0 && e.origin.y == 0 && e.origin.z == 0 && e.axis.f.x == 1 && e.axis.l.y == 1 && e.axis.u.z == 1
                 && !e.shaderTime && (e.color.r & e.color.g & e.color.b & e.color.a) == 255;
-            for (auto& gr : g.groups)
-                if (gr.inlineModel == md.inlineModel && gr.count) {
+            if (size_t(md.inlineModel) >= g.inlineGroups.size()) continue;
+            for (int gi : g.inlineGroups[size_t(md.inlineModel)])
+                if (auto& gr = g.groups[size_t(gi)]; gr.count) {
                     if (still) { g.standing.push_back({gr.material, gr.fog, gr.first, gr.count, order}); continue; }
                     ObjCb o;
                     g.identity(o);
@@ -3173,7 +3285,8 @@ void Renderer::renderView(const View& v) {
         u32 ob = g.ring.push(&o, sizeof o);
         for (auto& p : g.runs) {
             order++;
-            g.items.push_back({std::max(g.mats[size_t(p.material)].m.sort, float(SORT_ADDITIVE)), order, p.material,
+            const Material& pm = g.mats[size_t(p.material)].m;   // marks and shadows lie on the map, all else is in the air
+            g.items.push_back({pm.polygonOffset ? float(SORT_DECAL) : std::max(pm.sort, float(SORT_ADDITIVE)), order, p.material,
                 nullptr, 0, p.first, p.count, 0, ob, K_POLY, false, p.time, {}, 0});
         }
     }
@@ -3596,8 +3709,8 @@ void Renderer::submitView() {
 }
 
 // ---- 2D -------------------------------------------------------------------------------------------------
-enum { T_SDF = -1, T_GLYPH = -2 };
-enum { M_IMAGE = 0, M_SDF = 1, M_GLYPH = 2, M_BOX = 3, M_BOXH = 4, M_RING = 6 };
+enum { T_SDF = -1, T_GLYPH = -2, T_GLASS = -3 };
+enum { M_IMAGE = 0, M_SDF = 1, M_GLYPH = 2, M_BOX = 3, M_BOXH = 4, M_RING = 6, M_GLASS = 7 };
 
 static void pushUi(auto& g, int tex, const UiItem& v) {
     const RECT c = g.clips.empty() ? RECT{0, 0, LONG(g.w), LONG(g.h)} : g.clips.back();
@@ -3629,11 +3742,16 @@ static void uiQuad(auto& g, int tex, float x, float y, float w, float h, float s
 void Renderer::box(float x, float y, float w, float h, const Box& b) {
     if (w <= 0 || h <= 0) return;
     const float r = std::min(b.radius, std::min(w, h) / 2);
-    if (b.fill.a || b.fill2.a)
-        uiShape(*d, 0, x, y, w, h, 1, 0, 0, 0, 0, b.fill, b.fill2, b.horizontal ? M_BOXH : M_BOX, w / 2, h / 2, r, 0,
-            0);
-    if (b.borderWidth > 0 && b.border.a)
-        uiShape(*d, 0, x, y, w, h, 1, 0, 0, 0, 0, b.border, b.border, M_BOX, w / 2, h / 2, r, b.borderWidth, 0);
+    UiItem v{x + w / 2, y + h / 2, w / 2 + 1 + b.soft + std::fabs(b.lean) / 2, h / 2 + 1 + b.soft, 1, 0, 2 / float(d->w), 2 / float(d->h), 0, 0, 0, 0, {w / 2, h / 2, r, 0},
+        b.fill, b.fill2, b.soft, b.glass > 0 ? float(M_GLASS) : b.horizontal ? float(M_BOXH) : float(M_BOX), {b.cut, float(b.corners), b.fade, b.glass > 0 ? b.glass : b.lean}};
+    if (b.glass > 0) d->frosted = true;
+    if (b.fill.a || b.fill2.a || b.glass > 0) pushUi(*d, b.glass > 0 ? T_GLASS : 0, v);
+    if (b.borderWidth > 0 && b.border.a) {
+        v.c = v.c2 = b.border;
+        v.sh[3] = b.borderWidth;
+        v.mode = M_BOX;
+        pushUi(*d, 0, v);
+    }
 }
 
 void Renderer::image(float x, float y, float w, float h, int m, Color c, float r, float u0, float v0, float u1,
@@ -3861,6 +3979,9 @@ void Renderer::endFrame() {
         c->ClearRenderTargetView(g.back.rtv.p, black);
         c->OMSetRenderTargets(1, &g.back.rtv.p, nullptr);
         g.mark(5);
+    } else if (g.staged) {
+        c->OMSetRenderTargets(1, &g.back.rtv.p, nullptr);
+        g.mark(5);
     } else {
         const bool ms = g.cur.msaa > 1, bloom = !g.direct && set.bloom && set.look.bloom > 0;
         const bool inlineMs = !g.direct && g.cur.msaa == 4 && set.sharpen <= 0 && g.rw == g.w && g.rh == g.h;
@@ -3995,6 +4116,13 @@ void Renderer::endFrame() {
                 GlyphCache::kSize, 0);
             g.glyphs.clean();
         }
+        ID3D11ShaderResourceView* frost = nullptr;
+        if (g.frosted) {   // before anything lies on the picture
+            if (!g.showroom.started()) g.showroom.start(g.dev.p, g.ctx.p, g.fs, g.lib);
+            c->OMSetRenderTargets(0, nullptr, nullptr);
+            frost = g.showroom.frost(g.back.tex.p, g.w, g.h);
+            c->OMSetRenderTargets(1, &g.back.rtv.p, nullptr);
+        }
         const UINT uiOfs = g.uiRing.upload(g.dev.p, g.ctx.p, D3D11_BIND_VERTEX_BUFFER, g.ui.data(),
             g.ui.size() * sizeof(UiItem), 16, 1u << 21);
         UINT st = sizeof(UiItem), of = uiOfs;
@@ -4013,7 +4141,7 @@ void Renderer::endFrame() {
         c->OMSetBlendState(g.blend(b), nullptr, ~0u);
         c->RSSetState(g.rasterUi.p);
         for (auto& r : g.uiRuns) {
-            ID3D11ShaderResourceView* s = r.tex == T_SDF ? g.font.srv.p : r.tex == T_GLYPH ? g.glyphSrv.p
+            ID3D11ShaderResourceView* s = r.tex == T_GLASS ? frost : r.tex == T_SDF ? g.font.srv.p : r.tex == T_GLYPH ? g.glyphSrv.p
                 : g.textures[size_t(r.tex)].srv.p;
             c->PSSetShaderResources(0, 1, &s);
             c->RSSetScissorRects(1, &r.clip);
@@ -4084,6 +4212,7 @@ void Renderer::endFrame() {
     Impl::Lap::frame++;
     g.sentAt = nowNs();
     g.cpuEst += (nsToMs(g.sentAt - g.beganAt) - g.cpuEst) * 0.08;
+    g.shotStep();
     if (g.swap) {
         const i64 pt0 = nowNs();
         const HRESULT p = g.swap->Present(set.vsync ? 1 : 0, !set.vsync && g.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
@@ -4094,6 +4223,14 @@ void Renderer::endFrame() {
         stats.flipMs = 0;
         c->Flush();
     }
+}
+
+void Renderer::captureNext(const std::string& path) { if (d->shot.path.empty()) d->shot.path = path; }
+void Renderer::finishCapture() { d->shotStep(true); }
+
+void Renderer::forgetMissing() {
+    std::erase_if(d->modelIndex, [](auto& m) { return m.second < 0; });
+    std::erase_if(d->skinIndex, [](auto& s) { return s.second < 0; });
 }
 
 bool Renderer::capture(const std::string& path) {

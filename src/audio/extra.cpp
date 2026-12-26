@@ -49,6 +49,16 @@ bool makeTone(const std::string& n, Pcm& o) {
     };
     auto S = [](double f, double t) { return std::sin(6.283185307 * f * t); };
     auto D = [](double t, double k) { return std::exp(-t * k); };
+    // of the menu: hardly there, and none of them has a note
+    if (n == "ui_tick") return make(16, [&](double t) { return 0.7 * S(1750, t) * D(t, 430) + 0.10 * double(noise()) * D(t, 900); });
+    if (n == "ui_press")
+        return make(80, [&](double t) { return 0.9 * S(150 + 170 * D(t, 90), t) * D(t, 58) + 0.22 * S(2300, t) * D(t, 420) + 0.12 * double(noise()) * D(t, 600); });
+    if (n == "ui_go")   // the lightning gun wakes up
+        return make(420, [&](double t) {
+            const double buzz = S(100, t) > 0.35 ? 1.0 : 0.25;
+            return 0.9 * S(120 + 200 * D(t, 60), t) * D(t, 30) + 0.42 * double(noise()) * buzz * D(t, 11) * (1 - D(t, 60)) + 0.25 * S(200, t) * buzz * D(t, 9);
+        });
+    if (n == "ui_back") return make(70, [&](double t) { return 0.9 * S(105 + 60 * D(t, 60), t) * D(t, 62) + 0.10 * double(noise()) * D(t, 500); });
     if (n == "click")
         return make(28, [&](double t) { return (0.7 * S(2600, t) + 0.35 * double(noise())) * D(t, 210); });
     if (n == "tick") return make(22, [&](double t) { return 0.75 * S(4200, t) * D(t, 260); });

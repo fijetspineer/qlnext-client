@@ -304,78 +304,85 @@ template <class Get> static Stamp stampOf(Get get) {
 }
 
 static void stamp(Ui& ui, Rect q, const Stamp& p) {
-    const float floor = q.y + q.h * 0.66f, x = q.x + q.w * 0.58f;
+    const float u = q.h / 118, floor = q.y + q.h * 0.64f, x = q.x + q.w * 0.64f, corner = q.x + q.w * 0.84f;
     const Color dim0{185, 185, 185, 255};
     if (p.on)
         ui.image({q.x, q.y, q.w, floor - q.y}, ui.r.surfaceSample(p.on, p.wall, p.tint), dim0);
-    else
+    else {
         ui.box({q.x, q.y, q.w, floor - q.y}, p.wall);
+        ui.box({corner, q.y, q.x + q.w - corner, floor - q.y}, mix(p.wall, {0, 0, 0, 255}, 0.14f));
+    }
     if (p.under)
         ui.image({q.x, floor, q.w, q.y + q.h - floor}, ui.r.surfaceSample(p.under, p.floor, p.tint), dim0);
     else
         ui.box({q.x, floor, q.w, q.y + q.h - floor}, p.floor);
-    if (p.sky > 1) ui.image({q.x, q.y, q.w, q.h * 0.30f}, ui.r.skySample(p.sky), {255, 255, 255, 255});
-    ui.box({q.x, floor - 1, q.w, 1.5f}, p.line);
-    ui.box({q.x + q.w * 0.8f, q.y, 1.5f, floor - q.y}, p.line);
+    if (p.sky > 1) ui.image({q.x, q.y, q.w, q.h * 0.34f}, ui.r.skySample(p.sky), {255, 255, 255, 255});
+    ui.box({q.x, floor - u, q.w, 2 * u}, p.line);
+    ui.box({corner, q.y, 2 * u, floor - q.y}, p.line);
+    ui.box({x - 26 * u, q.y + 95 * u, 52 * u, 9 * u}, {0, 0, 0, 70}, 4.5f * u);
     auto figure = [&](float g, Color head, Color body) {   // g: grown by this much
-        ui.box({x - 5 - g, q.y + 13 - g, 10 + g * 2, 13 + g * 2}, body, 2);
-        ui.box({x - 5 - g, q.y + 25 - g, 4 + g * 2, 10 + g * 2}, body, 1);
-        ui.box({x + 1 - g, q.y + 25 - g, 4 + g * 2, 10 + g * 2}, body, 1);
-        ui.box({x - 3 - g, q.y + 6 - g, 6 + g * 2, 6 + g * 2}, head, 3 + g);
+        auto part = [&](float px, float py, float w, float h, float r, Color c) {
+            ui.box({x + (px - g) * u, q.y + (py - g) * u, (w + g * 2) * u, (h + g * 2) * u}, c, (r + g) * u);
+        };
+        part(-14, 66, 11, 34, 3, body);
+        part(3, 66, 11, 34, 3, body);
+        part(-27, 36, 9, 27, 4, body);
+        part(18, 36, 9, 27, 4, body);
+        part(-18, 33, 36, 37, 7, body);
+        part(-8, 13, 16, 18, 7, head);
     };
-    if (p.rim.a) figure(1.5f, p.rim, p.rim);
+    if (p.rim.a) figure(2.5f, p.rim, p.rim);
     figure(0, p.head, p.body);
-    const float cx = q.x + q.w * 0.27f, cy = q.y + 17;
-    ui.box({cx - 5, cy - 1, 10, 2}, p.cross);
-    ui.box({cx - 1, cy - 5, 2, 10}, p.cross);
+    const float cx = std::round(q.x + q.w * 0.27f), cy = std::round(q.y + q.h * 0.42f);
+    for (int k = 0; k < 2; k++) {
+        const float g = k ? 0 : 1.5f;
+        const Color c = k ? p.cross : Color{0, 0, 0, 170};
+        ui.box({cx - 12 - g, cy - 1.5f - g, 24 + g * 2, 3 + g * 2}, c);
+        ui.box({cx - 1.5f - g, cy - 12 - g, 3 + g * 2, 24 + g * 2}, c);
+    }
 }
 
 void Menu::presetsTab(Rect q, Rect help) {
     const Preset* now = presetNamed(var("ui_preset"));
     const int parts = sh.con->find("ui_presetParts")->i & PRESET_ALL;
-    // which parts to take over
-    const bool all = advanced();   // choosing single parts is for those who asked for everything
-    float x = all ? q.x + 12 + ui.text(Font::Body, 18, q.x + 12, q.y + 6, "Take over", dim) + 16 : 0;
-    static const std::pair<int, const char*> kParts[] = {
-        {PRESET_MAP, "Map"},
-        {PRESET_ENEMY, "Players"},
-        {PRESET_BEAM, "No beams"},
-        {PRESET_CROSS, "Crosshair colours"}
-    };
-    for (auto& [bit, label] : kParts) {
-        if (!all) break;
-        const Rect b{x, q.y, ui.width(Font::Strong, 18, label) + 28, 32};
-        const bool on = parts & bit;
-        ui.box(b, on ? pick : ui.hot(b) ? hover : panel, theme::round);
-        ui.text(Font::Strong, 18, b.x + b.w / 2, b.y + 6, label, on ? hi : dim, 1);
-        if (ui.hot(b)) ui.tooltip(on ? "Comes from the preset" : "Stays as you set it up");
-        if (ui.clicked(b)) { togglePresetPart(bit); return; }
-        x += b.w + 6;
+    if (advanced()) {   // choosing single parts is for those who asked for everything
+        static const std::pair<int, const char*> kParts[] = {{PRESET_MAP, "Map"}, {PRESET_ENEMY, "Players"}, {PRESET_BEAM, "No beams"},
+            {PRESET_CROSS, "Crosshair colours"}};
+        float x = q.x + 16 + ui.text(Font::Strong, 20, q.x + 16, q.y + 7, "Take over", dim) + 18;
+        for (auto& [bit, label] : kParts) {
+            const Rect b{x, q.y, ui.width(Font::Strong, 19, label) + 26, 38};
+            const bool on = parts & bit;
+            ui.box(b, on ? hi : ui.hot(b) ? hover : panel);
+            ui.text(Font::Strong, 19, b.x + b.w / 2, b.y + 7, label, on ? ink : dim, 1);
+            if (ui.clicked(b)) { togglePresetPart(bit); return; }
+            x += b.w + 6;
+        }
+        q.y += 56;
+        q.h -= 56;
     }
     bool edited = false;
     if (now) for (auto& [k, v] : presetValues(*now, parts, *sh.con)) edited |= !iequals(var(k), v);
-    // your own look first, then the presets, in two columns
-    const int n = int(kPresets.size()) + 1;
+    // your own look first, then the presets
+    const int n = int(kPresets.size()) + 1, cols = 3;
     const bool gone = !now && !var("ui_preset").empty();   // a preset that no longer exists
     int sel = now ? int(now - kPresets.data()) + 1 : gone ? -1 : 0, to = sel;
-    auto pick = [&](int i) { usePreset(i ? &kPresets[size_t(i - 1)] : nullptr); };
+    auto use = [&](int i) { usePreset(i ? &kPresets[size_t(i - 1)] : nullptr); };
     if (!ui.editing && !ask_.go) {
         const int from = std::max(sel, 0);
         if (ui.key == "RIGHTARROW") to = from + 1;
         if (ui.key == "LEFTARROW") to = from - 1;
-        if (ui.key == "DOWNARROW" && from + 2 < n) to = from + 2;
-        if (ui.key == "UPARROW" && from > 1) to = from - 2;
+        if (ui.key == "DOWNARROW" && from + cols < n) to = from + cols;
+        if (ui.key == "UPARROW" && from >= cols) to = from - cols;
         if (ui.key == "HOME") to = 0;
         if (ui.key == "END") to = n - 1;
     }
-    const float rh = 62, cw = std::floor((q.w - 14) / 2), above = all ? 50 : 0;
-    const Rect lv{q.x, q.y + above, q.w, q.h - above};
-    const float total = float((n + 1) / 2) * rh;
+    if (!edited && !gone) q.h += help.h + 12;   // nothing to say below the list
+    const float gap = 10, cw = (q.w - 12 - gap * (cols - 1)) / cols, ph = std::round(cw * 0.56f), rh = ph + 40 + gap;
     if (to != sel) {
         to = std::clamp(to, 0, n - 1);
         if (to == sel) return;
-        ui.reveal(506, float(to / 2) * rh, float(to / 2 + 1) * rh, lv.h);
-        pick(to);
+        ui.reveal(506, float(to / cols) * rh, float(to / cols + 1) * rh, q.h);
+        use(to);
         return;
     }
     static std::vector<Stamp> stamps;
@@ -387,40 +394,33 @@ void Menu::presetsTab(Rect q, Rect help) {
                 return i == v.end() ? std::string() : i->second;
             }));
         }
-    const float off = ui.scroll(lv, total, 506);
-    ui.clip(lv);
+    const float off = ui.scroll(q, std::ceil(float(n) / float(cols)) * rh, 506);
+    ui.clip(q);
     int hit = -1;
     for (int i = 0; i < n; i++) {
-        const Rect b{q.x + float(i & 1) * (cw + 4), lv.y + float(i / 2) * rh - off, cw, rh - 4};
-        if (b.y > lv.y + lv.h || b.y + rh < lv.y) continue;
-        const bool on = i == sel;
-        ui.row(b, on, ui.hot(b));
-        stamp(ui, {b.x + 7, b.y + 6, 92, 42}, i ? stamps[size_t(i - 1)] : stampOf([&](const std::string& k) {
+        const Rect b{q.x + float(i % cols) * (cw + gap), q.y + float(i / cols) * rh - off, cw, rh - gap};
+        if (b.y > q.y + q.h || b.y + rh < q.y) continue;
+        const bool on = i == sel, warm = ui.hot(b);
+        stamp(ui, {b.x, b.y, cw, ph}, i ? stamps[size_t(i - 1)] : stampOf([&](const std::string& k) {
             auto o = sh.con->own.find(lower(k));
             return (now || gone) && o != sh.con->own.end() ? o->second : var(k);
         }));
-        const Preset* p = i ? &kPresets[size_t(i - 1)] : nullptr;
-        ui.text(Font::Strong, 19, b.x + 110, b.y + 6, p ? p->name : "Your own look", on ? hi : hi);
-        ui.textFit(Font::Body, 16, b.x + 110, b.y + 28, b.w - 118,
-            on && edited ? "Changed by you" : p ? p->about : "Everything as you set it up", on ? hi : mute);
+        const float k = ui.anim(9700 + i, warm || on ? 1.0f : 0.0f, 40);
+        if (k < 1) ui.box({b.x, b.y, cw, ph}, {0, 0, 0, u8(70 * (1 - k))});   // the others step back a little
+        ui.box({b.x, b.y + ph, cw, 40}, on ? hi : mix(panel, hover, k));
+        ui.textFit(Font::Strong, 20, b.x + 12, b.y + ph + 8, cw - 24, (i ? std::string(kPresets[size_t(i - 1)].name) : "Your Own Look") + (on && edited ? ", changed" : ""),
+            on ? ink : hi);
         if (ui.clicked(b) && !on) hit = i;
     }
     ui.unclip();
-    if (hit >= 0) { pick(hit); return; }
-    // what is picked, in a sentence
-    ui.box(help, bg);
-    std::string t = now ? now->why : "Pick a preset to try it. This look is kept and one click brings it back.";
-    if (gone) t = var("ui_preset") + " is no longer in the list. Pick another one, or go back to your own look.";
-    if (edited) t = "You changed this preset. Picking another one drops the changes, unless you keep them.";
-    if (now && !parts) t = "Nothing is taken over. Switch on a part above the list.";
-    ui.paragraph(Font::Body, 18, help.x + 24, help.y + 18, help.w - (edited ? 340 : 72), t, dim);
+    if (hit >= 0) { use(hit); return; }
+    if (gone) ui.paragraph(Font::Body, 20, help.x + 16, help.y + 14, help.w - 32, var("ui_preset") + " is no longer in the list. Pick another one.", dim);
     if (edited) {
-        float lx = help.x + help.w - 48;
-        if (ui.link(lx, help.y + 20, "Reset", true)) usePreset(now);
-        if (ui.link(lx, help.y + 20, "Keep as my own look", true)) {
+        if (ui.button({help.x, help.y + 18, 320, 50}, "Keep as My Own Look", Ui::Primary)) {
             keepOwnLook(parts);
             set("ui_preset", "");
             ui.toast("This is your own look now");
         }
+        if (ui.button({help.x + 332, help.y + 18, 200, 50}, "Reset")) usePreset(now);
     }
 }

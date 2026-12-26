@@ -17,7 +17,7 @@ void Menu::hudEditor() {
     if (!find(held_)) held_ = -1;
 
     // ---- the bar with the buttons: where nothing else is, and gone while something is dragged ----
-    const float bw = choose ? 850 : 640, bh = 62;
+    const float bw = choose ? 900 : 700, bh = 72;
     auto barAt = [&](float y) { return Rect{(ui.W - bw) / 2, y, bw, bh}; };
     auto free = [&](float y) {
         const Rect b = barAt(y);
@@ -111,45 +111,44 @@ void Menu::hudEditor() {
         ui.box({s.at.x - 1, s.at.y - 1, s.at.w + 2, s.at.h + 2}, a(hi, warm || on ? 18 : 0), 0, on ? accent : a(hi, warm ? 190 : 60), on ? 2.0f : 1.0f);
         if (!warm && !on) continue;
         const char* name = kHudParts[s.part].name;
-        const float w = ui.width(Font::Strong, 16, name) + 16, x = std::clamp(s.at.x - 1, 0.0f, ui.W - w),
-            y = s.at.y >= 28 ? s.at.y - 27 : s.at.y + s.at.h + 3;
-        ui.box({x, y, w, 24}, on ? accent : bg);
-        ui.text(Font::Strong, 16, x + 8, y + 3, name, on ? ink : hi);
+        const float w = ui.width(Font::Strong, kNote, name) + 20, x = std::clamp(s.at.x - 1, 0.0f, ui.W - w),
+            y = s.at.y >= 32 ? s.at.y - 31 : s.at.y + s.at.h + 3;
+        ui.box({x, y, w, 28}, on ? accent : hi);
+        ui.text(Font::Strong, kNote, x + 10, y + 3, name, ink);
     }
     if (lineX >= 0) ui.box({std::min(lineX, ui.W - 1), 0, 1, ui.H}, accent);
     if (lineY >= 0) ui.box({0, std::min(lineY, ui.H - 1), ui.W, 1}, accent);
     if (dragging_) return;
 
-    ui.box(bar, a(panel, 248), theme::round);
-    ui.text(Font::Strong, 19, bar.x + 20, bar.y + 10, held_ < 0 ? "Drag anything to move it" : kHudParts[held_].name, hi);
-    ui.text(Font::Body, 16, bar.x + 20, bar.y + 34, held_ < 0 ? "Escape when you are done" : "Arrow keys for small steps", mute);
-    float r = bar.x + bar.w - 12;
+    ui.box(bar, bg);
+    ui.text(Font::Strong, kText, bar.x + 24, bar.y + 23, held_ < 0 ? "Drag to move" : kHudParts[held_].name, hi);
+    float r = bar.x + bar.w - 14;
     auto button = [&](const char* label, float w, Ui::Kind k, bool can) {
         r -= w;
-        const bool hit = ui.button({r, bar.y + 12, w, 38}, label, k, can);
+        const bool hit = ui.button({r, bar.y + 14, w, 44}, label, k, can);
         r -= 8;
         return hit;
     };
-    if (button("Done", 90, Ui::Primary, true)) placing_ = false;
+    if (button("Done", 110, Ui::Primary, true)) placing_ = false;
     static const char* old[] = {"cg_hudRise", "cg_drawInputCmdsX", "cg_drawInputCmdsY"};   // moved things before there was this page
     if (!undoPlaces_.empty()) {
-        if (button("Undo", 104, Ui::Secondary, true)) {
+        if (button("Undo", 124, Ui::Secondary, true)) {
             for (auto& [n, v] : undoPlaces_) sh.con->set(n, v);
             undoPlaces_.clear();
         }
     } else {
         bool any = !var(places).empty();
         for (auto* n : old) any |= !simple && var(n) != sh.con->find(n)->def;
-        if (button("Reset All", 104, Ui::Secondary, any)) {
+        if (button("Reset All", 124, Ui::Secondary, any)) {
             undoPlaces_ = {{places, var(places)}};
             if (!simple) for (auto* n : old) undoPlaces_.push_back({n, var(n)});
             for (auto& [n, v] : undoPlaces_) sh.con->set(n, sh.con->find(n)->def);
         }
     }
     const Vec2 now = held_ < 0 ? Vec2{} : g.hudMove(held_);
-    if (button("Reset", 84, Ui::Secondary, now.x || now.y)) putBack();
+    if (button("Reset", 100, Ui::Secondary, now.x || now.y)) putBack();
     if (choose)
-        if (const int to = ui.segments({r - 194, bar.y + 12, 190, 38}, {"Lightning", "Classic"}, placeClassic_); to >= 0) {
+        if (const int to = ui.segments({r - 204, bar.y + 14, 200, 44}, {"Lightning", "Classic"}, placeClassic_); to >= 0) {
             placeClassic_ = to;
             held_ = -1;
         }

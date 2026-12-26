@@ -1,6 +1,5 @@
-// Every full-screen page: play, match, stats, demos, settings. Lists stand on the left, what is selected is explained
-// on
-// the right, and the keys that work are written at the bottom.
+// Every full-screen page. They all stand in front of one scene: your fighter in the arena of the server you would join, the
+// picture of the map you are looking at, the game itself, or the live preview of a setting.
 #pragma once
 #include "ui/ui.h"
 #include "game/cgame.h"
@@ -63,17 +62,18 @@ std::map<std::string, std::string> presetValues(const Preset& p, int parts, cons
 
 class Menu {
 public:
-    enum Page { Play, Match, Stats, Demos, Settings, PageCount, Profile = PageCount };   // the last one is behind your name
+    enum Page { Play, Match, Stats, Demos, Settings, PageCount, Profile = PageCount, Home };   // Profile is behind your name
     enum Tab {
         Presets, Player, Mouse, Video, World, Enemies, Weapons, Crosshairs, Hud, Sound, Network, Keys, Configs, TabCount
     };
-    Page page = Play;
+    Page page = Home;
     int tab = Mouse;
     std::string notice;
     bool noticeBad = false;
     Menu(Ui& u, Shell& s) : ui(u), sh(s) {}
     void draw();
     void open(Page p);
+    void newMaps() { maps_.clear(); }   // some came in from the Workshop
     void unfold(const std::string& var) { colorVar_ = var; }   // opens what a setting has to choose from
     bool escape();   // closes a question or leaves a text field; false when there was nothing to close
     void offerConfig(const std::string& path);   // from the file picker, or dropped on the window
@@ -81,6 +81,8 @@ public:
     void giveKey(const std::string& k);
     ClientGame::Preview preview() const;
     Rect window() const;   // where the live picture shows through, in units
+    const Scene* stage(float ms);   // what stands behind the page; null when the game or a live preview does
+    const Scene& travel(const std::string& map, float ms);   // while a server is being joined
 private:
     struct Setting {
         enum T { Toggle, Slider, Choice, Colour, Style, Model, Shape, Picture, Header, Button } type;
@@ -94,15 +96,34 @@ private:
         int art = 0;   // Picture: 0 skies, 1 materials of the map, 2 of players
     };
     struct Ask { std::string title, text, yes; std::function<void()> go; std::string* field = nullptr; };
-    struct Hint { std::string key, what; };
-    static constexpr float kBar = 76;   // height of the bar on top
 
+    // Where things are: all pages at the top, what a page has to choose from in the column on the left, what it is about in the
+    // middle, and the one that was picked on the right, with its one action at the bottom.
+    static constexpr float kEdge = 64, kTop = 128, kFoot = 56, kColumn = 224;
+    Rect column() const { return {kEdge - 16, kTop, kColumn, ui.H - kTop - kFoot}; }
+    Rect middle(bool withColumn, bool withSide) const;
+    Rect side() const;
+    void frost(float right, float edge = 160);   // the dark glass a page stands on, from the left up to there
+    struct Item { std::string name, note; bool gap = false; };   // of a page
     void topBar();
-    void hints(std::initializer_list<Hint> h);
-    void playPage(Rect q);
+    void columnItems(const std::vector<Item>& items, int sel);
+    std::vector<Item> pageItems(int& sel);
+    void openItem(int i);
+    std::vector<int> pagesNow() const;
+    float title(Rect q, const std::string& t, const std::string& note, float room = 0);   // returns where the page goes on
+    void place(Rect q, const std::string& name, const std::string& note);   // large writing on the picture of a map
+    void topShade();
+    void lowLight(Rect q, int strength = 225);   // darker towards the bottom, for writing on a picture
+    bool primary(Rect q, const std::string& label, const std::string& key, bool enabled = true);   // the one thing to do on this page
+    void homePage();
+    void chooseCards();
+    std::string model() const { return var("model").empty() ? "sarge" : var("model"); }
+    void readServers();
+    void playPage();
     void serverDetails(Rect q, const ServerInfo* s);
-    void practicePane(Rect q);
+    void practicePage(Rect q);
     void matchPage(Rect q);
+    void votePane(Rect q);
     void statsPage(Rect q);
     void demosPage(Rect q);
     void settingsPage(Rect q);
@@ -112,8 +133,13 @@ private:
     void profilePage(Rect q);
     void profilePane(Rect q, const Person& who);
     void face(Rect q, u64 id, const std::string& model, bool large);
+    std::vector<std::pair<int, const char*>> settingsTabs() const;
+    std::vector<Item> settingsItems(int& sel);
+    void openSettings(int i);
+    Rect rowsArea() const;   // the list of settings; what is right of it belongs to the live picture or a page of its own
     void helpText(Rect q);
-    float rows(Rect q, const std::vector<const Setting*>& l, int scrollId, float above = 0);
+    std::string usual(const Setting& s) const;   // its default, in words
+    void rows(Rect q, const std::vector<const Setting*>& l, int scrollId);
     float settingRow(Rect q, const Setting& s);
     float rowHeight(const Setting& s) const;
     void adjust(const Setting& s, int dir);
@@ -127,7 +153,6 @@ private:
     std::string styleNow(const Setting& s) const;   // the ready-made style in use, empty when it was changed
     void pickStyle(const Setting& s, int index);
     void put(const Setting& s, const std::string& v) { for (auto& n : s.also) sh.con->set(n, v); set(s.var, v); }
-    bool sectionOpen(int t, const std::string& name, bool first) const;
     void playerTab(Rect left, Rect right);
     void mousePane(Rect q);
     void soundPane(Rect q);
@@ -143,7 +168,7 @@ private:
     void addSky(const std::string& path);   // a picture of yours
     void findSkies();
     static const std::vector<int>& crosshairOrder();
-    float weaponTop(Rect q, float y);
+    float weaponTop(Rect q);
     void keysTab(Rect q);
     void configsTab(Rect left, Rect right);
     void presetsTab(Rect left, Rect help);
@@ -155,7 +180,6 @@ private:
     void findAll() { configs_ = findConfigs(sh.ql, sh.home, sh.exeDir, *sh.con); }
     void keepPlace();   // list filter and practice settings
     void question();
-    int levelshot(const std::string& map);
     bool listKeys(int& index, int count, int scrollId, float rowH, float viewH);
     std::string var(const std::string& n) const { Cvar* c = sh.con->find(n); return c ? c->value : ""; }
     void set(const std::string& n, const std::string& v) {
@@ -172,18 +196,35 @@ private:
     Ui& ui;
     Shell& sh;
     Ask ask_;
+    // the scene
+    Scene scene_;
+    struct Shot { float x = 0.42f, y = 0, fov = 16.5f, yaw = 160, blur = 0.1f, light = 0.5f, colour = 1, veil = 0.8f, reach = 0.55f, low = 0.97f, pan = 0, charge = 0; } shot_;
+    const Scene& film(Shot to, bool hero, bool cut, std::string want, float ms);
+    float travel_ = 0;   // on the way for so many ms
+    float dawn_ = 0;
+    std::string worn_;   // the model that stands there now
+    std::string picture_;   // what the page wants to see
+    bool hero_ = false, staged_ = false, charging_ = false;
+    float spin_ = 0;   // your fighter, turned by hand
+    float shotTurn_ = 0;
+    Vec2 lookAt_;
+    u32 dice_ = 77;
+    float rnd();   // 0 to 1
+    double stageAt_ = 0, nextSpark_ = 0, sparkEnd_ = 0;
+    // home
+    std::vector<std::string> cards_;
+    int card_ = 0;
     // play
     std::vector<ServerInfo> list_;
     std::vector<u8> group_;
     i64 listAt_ = 0;
     std::string search_, selected_, lastClick_, asked_;
-    int filter_ = 0, sort_ = 0;
+    int filter_ = 0, sort_ = 0, counts_[7] = {};
     bool sortDown_ = false, scanned_ = false, stateRead_ = false;
     std::set<std::string> favs_;
     bool practice_ = false, lgOnly_ = true, showEmpty_ = false;
     std::string practiceMap_ = "thunderstruck";
     int practiceSkill_ = 2, practiceBots_ = 3;
-    std::map<std::string, int> shots_;
     // match
     std::string voteMap_;
     bool callVote_ = false;
@@ -211,7 +252,8 @@ private:
     std::string find_, openShown_, colorVar_, hex_, hexVar_, focusVar_, capture_, name_, senseText_, saveName_,
         configSel_;
     const Setting* focus_ = nullptr;
-    std::set<std::string> folded_, opened_;   // sections, by page and name
+    float rowsEnd_ = 0, turnFrom_ = 0;
+    float rowsAt_ = 0;   // how far the settings are scrolled, to mark the section in the index
     bool onlyChanged_ = false;   // the page with everything that is not at its default
     std::vector<std::string> skies_;   // pictures in the skies folder
     i64 skiesAt_ = 0;

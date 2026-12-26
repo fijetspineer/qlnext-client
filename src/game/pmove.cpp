@@ -2,6 +2,7 @@
 
 void PmoveSettings::parse(const std::string& cs, const std::string& serverinfo) {
     quake3 = infoValue(serverinfo, "version").starts_with("Q3");
+    quietSteps = atoi(infoValue(serverinfo, "dmflags").c_str()) & 32;
     auto F = [&](const char* k, float& v) {
         std::string t = infoValue(cs, k);
         if (!t.empty()) v = float(atof(t.c_str()));
@@ -625,9 +626,19 @@ enum { TORSO_ATTACK = 7, TORSO_ATTACK2, TORSO_DROP, TORSO_RAISE, TORSO_STAND, TO
 void Pmove::weapon() {
     if ((ps->pm_flags & PMF_RESPAWNED) || ps->pm_type != PM_NORMAL) return;
     if (ps->stats[STAT_HEALTH] <= 0) { ps->weapon = 0; return; }
-    if (cmd.buttons & BUTTON_USE_HOLDABLE) { ps->pm_flags |= PMF_USE_ITEM_HELD; return; }
-    ps->pm_flags &= ~PMF_USE_ITEM_HELD;
+    if (!(cmd.buttons & BUTTON_USE_HOLDABLE))
+        ps->pm_flags &= ~PMF_USE_ITEM_HELD;
+    else if (!(ps->pm_flags & PMF_USE_ITEM_HELD)) {   // once per press; holding it on does not keep you from firing
+        ps->pm_flags |= PMF_USE_ITEM_HELD;
+        i32& item = ps->stats[STAT_HOLDABLE_ITEM];
+        const int kind = item == 27 ? 1 : item == 28 ? 2 : item >= 37 && item <= 39 ? item - 34 : item == 34 ? 6 : 0;
+        if (kind == 6 || (kind == 2 && ps->stats[STAT_HEALTH] >= ps->stats[STAT_MAX_HEALTH] + 25)) return;
+        add(EV_USE_ITEM + kind);
+        item = 0;
+        return;
+    }
     if (ps->weaponTime > 0) ps->weaponTime -= msec;
+    i32& spin = ps->stats[8];   // how fast the chaingun's barrels turn, 0 to 1000
     const auto owned = [&](int w) { return w > 0 && w < 16 && (ps->stats[STAT_WEAPONS] & (1 << w)); };
     if ((ps->weaponTime <= 0 || ps->weaponstate != WS_FIRING) && ps->weapon != cmd.weapon && owned(cmd.weapon)
         && ps->weaponstate != WS_DROPPING) {
@@ -641,6 +652,7 @@ void Pmove::weapon() {
         ps->weapon = owned(cmd.weapon) ? cmd.weapon : 0;
         ps->weaponstate = WS_RAISING;
         ps->weaponTime += s.weaponRaise;
+        spin = 0;
         torso(TORSO_RAISE);
         return;
     }
@@ -649,8 +661,17 @@ void Pmove::weapon() {
         torso(ps->weapon == 1 ? TORSO_STAND2 : TORSO_STAND);
         return;
     }
-    if (!(cmd.buttons & BUTTON_ATTACK) || ps->weapon <= 0 || ps->weapon > 14 || ps->weapon == 1) {
-        // only the server knows whether the gauntlet touches somebody
+    if (ps->weapon == 15) return;
+    const bool pressed = (cmd.buttons & BUTTON_ATTACK) && !(ps->pm_flags & PMF_NO_ATTACK);
+    if (!pressed) spin = std::clamp(spin - msec, 0, 1000);
+    if (pressed && (ps->pm_flags & 0x8000)) {
+        ps->pm_flags &= ~0x8000;
+        ps->eFlags &= ~0x100;
+        ps->weaponTime = 0;
+        ps->weaponstate = WS_READY;
+        return;
+    }
+    if (!pressed || ps->weapon <= 1) {   // only the server knows whether the gauntlet touches somebody
         ps->weaponTime = 0;
         ps->weaponstate = WS_READY;
         return;
@@ -665,7 +686,12 @@ void Pmove::weapon() {
     }
     if (ammo > 0) ammo--;
     add(EV_FIRE);
-    ps->weaponTime += ps->powerups[6] ? int(float(s.reload[ps->weapon]) / 1.3f) : s.reload[ps->weapon];
+    int pause = s.reload[ps->weapon];
+    if (ps->weapon == 13) {
+        if (spin < 1000) pause *= 2;
+        spin = std::clamp(spin + pause, 0, 1000);
+    }
+    ps->weaponTime += ps->powerups[6] ? int(pause * 0.76923) : ps->stats[STAT_RUNE] == 1 ? int(pause / 1.25) : pause;   // haste, scout
 }
 
 int Pmove::stepSound() const {
@@ -685,7 +711,7 @@ void Pmove::footsteps() {
     ps->bobCycle = int(float(old) + (duck ? 0.5f : walk ? 0.3f : 0.4f) * float(msec)) & 255;
     if (!(((old + 64) ^ (ps->bobCycle + 64)) & 128)) return;
     if (waterLevel == 0) {
-        if (!duck && !walk) add(stepSound());
+        if (!duck && !walk && !s.quietSteps) add(stepSound());
     } else if (waterLevel == 1)
         add(EV_SPLASH);
     else if (waterLevel == 2)

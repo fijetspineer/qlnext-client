@@ -28,20 +28,21 @@ struct LinkStats {
 class LiveClient {
 public:
     std::function<InputSample(i64 now)> sampleInput;   // called on the command thread
-    std::function<void()> onPureChecksums;
     int commandRate = 250, packetRate = 125, packetDup = 1;
     float extraDelay = 0, viewAhead = -1;
     std::string recordDir;   // every match goes there as a .dm_91.tmp
     bool recordAll = false;   // and stays; otherwise only after keepDemo
-    bool keepDemo() { std::lock_guard l(demoM_); keep_ = demo_ != nullptr; return keep_; }   // from joining on, not only from now
+    bool keepDemo(const std::string& name = "");   // from joining on, not only from now
+    std::string stopDemo();   // ends and keeps it now; returns its name
 
     LiveClient();
     ~LiveClient();
     bool connect(const std::string& address, const std::string& userinfo, AuthTicket ticket);
     void disconnect(const std::string& why = "");
     void command(const std::string& reliable);   // "say hi", "team s", ...
-    // central-directory CRCs per pk3, used to answer sv_pure
-    void setPaks(std::vector<Bytes> pakCrcs) { pakCrcs_ = std::move(pakCrcs); }
+    // central-directory CRCs per pk3, used to answer sv_pure. The answer goes out with loaded(), so packs that had to be
+    // fetched first are in it.
+    void setPaks(std::vector<Bytes> pakCrcs) { std::lock_guard l(m_); pakCrcs_ = std::move(pakCrcs); }
 
     // Render thread: hands over everything received since the last call, in order.
     void drain(MessageSink& sink, Gamestate& gsOut);
@@ -79,7 +80,6 @@ private:
     void onPacket(u8* d, int n, i64 at);
     void onConnectionless(const u8* d, int n);
     void onMessage(Bytes& data, int seq, i64 at);
-    void sendOob(const void* d, size_t n);
     void sendConnect(i64 now);
     void writePacket(i64 now);
     void transmit(Bytes data);
@@ -88,6 +88,8 @@ private:
     std::string refused_;   // what the server said instead of letting us in
     double flood_ = 0;
     i64 floodAt_ = 0;
+    std::deque<std::string> later_;   // commands the server would count as flooding right now
+    bool roomFor(i64 now);
     void sendPure();
     void addReliable(const std::string& s);
     void clockSample(i64 at, int serverTime);
@@ -106,8 +108,7 @@ private:
     u16 qport_ = 0;
     i64 lastSend_ = 0, lastRecv_ = 0;
     int outSeq_ = 1, inSeq_ = 0, fragSeq_ = 0;
-    Bytes frag_, outFrag_;
-    size_t outFragPos_ = 0;
+    Bytes frag_;
     ServerMessageParser parser_;
     std::array<std::string, kMaxReliable> reliable_;
     int reliableSeq_ = 0, reliableAck_ = 0, serverId_ = 0, checksumFeed_ = 0;
@@ -120,7 +121,7 @@ private:
     std::vector<Event> events_;
     std::vector<Bytes> pakCrcs_;
     std::deque<std::pair<i64, double>> offsets_;
-    double base_ = 0, jitter_ = 0, timeAdj_ = 0;
+    double base_ = 0, jitter_ = 0;
     bool clockOk_ = false;
     double lastTime_ = 0;
     i64 lastTimeAt_ = 0;
@@ -141,7 +142,7 @@ private:
     std::vector<DemoRec> pendingDemo_;
     FILE* demo_ = nullptr;
     bool keep_ = false;
-    std::string demoPath_;
+    std::string demoPath_, demoName_;   // the name somebody gave it
     void demoWrite(int seq, const u8* d, int n, bool gs, const std::string& mapName);
     void flushDemo(std::vector<DemoRec>& recs);
     void demoClose();

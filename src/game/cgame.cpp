@@ -176,8 +176,23 @@ void registerGameVars(Console& con) {
         {"cg_kickScale", "0.25", "view kick on damage"},
         {"cg_bob", "0.25", "how much the view moves with your steps"},
         {"cg_drawFragMessages", "1", ""},
-        {"cg_marks", "1", ""},
-        {"cg_playVoiceChats", "1", ""},
+        {"cg_marks", "1", "holes and burns on walls"},
+        {"cg_impactMarkTime", "10000", "ms until they are gone"},
+        {"cg_shadows", "1", "a round shadow under players"},
+        {"cg_drawSprites", "1", "signs over players: writing, no connection, medals"},
+        {"cg_teammatePOIs", "1", "marks teammates who are frozen or carry the flag"},
+        {"cg_autoswitch", "0", "changes to a weapon when you pick it up"},
+        {"cg_switchToEmpty", "1", "weapons without ammunition can be chosen"},
+        {"cg_crosshairHealth", "0", "the crosshair takes the colour of your health"},
+        {"cg_crosshairPulse", "1", "the crosshair grows for a moment when you pick something up"},
+        {"cg_crosshairX", "0", "moves the crosshair, on a screen of 640 by 480"},
+        {"cg_crosshairY", "0", ""},
+        {"cg_drawAmmoWarning", "2", "says when ammunition runs low: 0 off, 1 in the middle, 2 small"},
+        {"cg_screenDamage", "0", "the edges of the screen take this colour when you are hurt; 0 is off"},
+        {"cg_followKiller", "0", "while you watch somebody and they die, goes on with whoever killed them"},
+        {"cg_specNames", "1", "names over players you can see while you watch"},
+        {"cg_teamChatsOnly", "0", "only messages from your team"},
+        {"cg_raceBeep", "7", "at the start and at checkpoints of a race: 0 off, 1-8 which sound"},
         {"cg_drawStatus", "1", ""},
         {"cg_drawInputCmds", "0", "show the keys being pressed"},
         {"cg_lightningImpact", "1", "sparks and light where the beam hits"},
@@ -278,6 +293,7 @@ void registerGameVars(Console& con) {
         {"cg_projectileNudge", "-1",
             "draws rockets and plasma this many ms further along, where they will be when your dodge "
             "arrives; -1 " "measures it, 0 off"},
+        {"cg_predictItems", "1", "small items are gone when you run into them, not one ping later"},
         {"cg_predictWeapons", "1", "your own rail beams and rockets appear at once instead of one ping later"},
         {"cg_weaponLight", "0", "firing guns light up the walls and floor around a player"},
         {"cg_itemTimers", "1", "show when an item comes back, on servers that allow it"},
@@ -336,13 +352,26 @@ ClientGame::ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const M
     matPlasma_ = M("sprites/plasma1");
     matBlood_ = M("bloodSpray1");
     matFlare_ = M("flareShader");
-    matWhiteAdd_ = M("white");
     matShadow_ = M("markShadow");
     mBeamCore_ = M("*beamcore");
     mBeamGlow_ = M("*beamglow");
-    matNail_ = M("nailtrail");
-    crosshairs_[0] = -1;
-    for (int i = 1; i < 30; i++) crosshairs_[i] = M(strf("gfx/2d/crosshair%d", i).c_str());
+    mNail_ = r_.registerModel("models/weaphits/nail.md3");
+    mProx_[0] = r_.registerModel("models/weaphits/proxmine.md3");
+    mProx_[1] = r_.registerModel("models/weaphits/proxmineb.md3");
+    mBfg_ = r_.registerModel("models/weaphits/bfg.md3");
+    auto all = [&](int* out, Surface k, std::initializer_list<const char*> names) { for (auto n : names) *out++ = M(n, k); };
+    all(mSpawn_, Surface::Model, {"powerups/spawnArmor", "powerups/spawnArmor2"});
+    all(mIce_, Surface::Model, {"powerups/ice1", "powerups/ice2", "powerups/ice3"});
+    mQuad_ = M("powerups/quad", Surface::Model);
+    mSuit_ = M("powerups/battleSuit", Surface::Model);
+    mUnseen_ = M("powerups/invisibility", Surface::Model);
+    mRegen_ = M("powerups/regen", Surface::Model);
+    all(mMarks_, Surface::Ui, {"gfx/damage/bullet_mrk", "gfx/damage/burn_med_mrk", "gfx/damage/plasma_mrk", "gfx/damage/hole_lg_mrk"});
+    all(mSigns_, Surface::Ui, {"disconnected", "sprites/balloon3", "medal_impressive", "medal_excellent", "medal_gauntlet",
+        "medal_defense", "medal_assist", "medal_capture"});
+    all(mMates_, Surface::Ui, {"sprites/friend", "sprites/frozen", "sprites/flagcarrier", "sprites/flagcarrier_neutral"});
+    int* flag = mFlags_;
+    for (auto n : {"models/flags/r_flag.md3", "models/flags/b_flag.md3", "models/flags/n_flag.md3"}) *flag++ = r_.registerModel(n);
     std::vector<std::string> s = {
         "sound/feedback/hit.wav", "sound/feedback/hit0", "sound/feedback/hit1", "sound/feedback/hit2",
         "sound/feedback/hit3", "sound/feedback/hit_teammate", "sound/player/land1", "sound/player/talk",
@@ -399,9 +428,18 @@ void ClientGame::setGamestate(const Gamestate& gs) {
     self_ = CEnt{};
     fx_.clear();
     beams_.clear();
+    marks_.clear();
     plums_.clear();
     obits_.clear();
     scores_.clear();
+    race_ = {};
+    foreseen_.clear();
+    mapVoteHidden_ = false;
+    wantWeapon = 0;
+    killer_ = -1;
+    mapPick = 0;
+    csModels_.fill(0);
+    csSounds_.fill(0);
     psEventSeq_ = -1;
     psClient_ = -1;
     baseTime_ = -1;
@@ -457,6 +495,11 @@ void ClientGame::setGamestate(const Gamestate& gs) {
     print("^3" + sv);
 }
 
+void ClientGame::forgetMissing() {
+    std::erase_if(models_, [](auto& m) { return !m.second.ok; });
+    worn_.fill({});
+}
+
 void ClientGame::loadMap() {
     map_ = Map{};
     mapLoaded_ = false;
@@ -468,6 +511,9 @@ void ClientGame::loadMap() {
         return;
     }
     r_.loadMap(&map_);
+    decals_.build(map_);
+    marks_.clear();
+    pieces_.assign(map_.models.size(), 0);
     mapLoaded_ = true;
     fights.map = mapName;
     findCamera();
@@ -546,10 +592,13 @@ void ClientGame::serverCommand(const std::string& cmd) {
             readMatch();
         } else if (i == CS_WARMUP || i == CS_ROUND || i == 9 || i == 14 || i == 669 || i == 670)
             matchChanged(i, old);
-        else if (i > CS_SOUNDS && i < CS_PLAYERS && !a[2].empty() && a[2][0] != '*')
-            audio_.preloadLater({a[2]});
-        else if (i > CS_MODELS && i < CS_MODELS + 256)
+        else if (i > CS_SOUNDS && i < CS_SOUNDS + 256) {
+            csSounds_[size_t(i - CS_SOUNDS)] = 0;
+            if (!a[2].empty() && a[2][0] != '*') audio_.preloadLater({a[2]});
+        } else if (i > CS_MODELS && i < CS_MODELS + 256) {
+            csModels_[size_t(i - CS_MODELS)] = 0;
             r_.registerModel(a[2]);
+        }
     } else if (a[0] == "print" && a.size() > 1) {
         print(a[1]);
         const std::string s = lower(a[1]);
@@ -567,10 +616,13 @@ void ClientGame::serverCommand(const std::string& cmd) {
     } else if ((a[0] == "chat" || a[0] == "tchat" || a[0] == "bchat") && a.size() > 1) {
         std::string s = a[1];
         size_t sp = s.find(' ');
-        if (sp != s.npos && sp <= 2 && std::all_of(s.begin(), s.begin() + long(sp), [](char c) {
+        if (sp != s.npos && sp > 0 && sp <= 2 && std::all_of(s.begin(), s.begin() + long(sp), [](char c) {
             return c >= '0' && c <= '9';
-        }))
+        })) {
+            if (const int from = atoi(s.c_str()); from < 64 && muted_.count(chatKey(from))) return;
             s = s.substr(sp + 1);
+        }
+        if (a[0] == "chat" && con_.find("cg_teamChatsOnly")->i) return;
         print((a[0] == "tchat" ? "^5" : "") + s, true);
         if (haveState_ && !snaps_.empty()) {
             const std::string me = lower(stripColors(clients_[size_t(snaps_.back().ps.clientNum & 63)].name)),
@@ -582,6 +634,19 @@ void ClientGame::serverCommand(const std::string& cmd) {
             audio_.playLocal(sound("sound/player/talk"), 0.5f);
     } else if (a[0] == "playSound" && a.size() > 1)
         audio_.playLater(a[1], 1, SND_OTHER);
+    else if (a[0] == "clearSounds")
+        audio_.stopAll();
+    else if (a[0] == "enable_vote_ui" || a[0] == "disable_vote_ui")
+        mapVoteHidden_ = a[0][0] == 'd';
+    else if (a[0] == "race_init")
+        race_ = {};
+    else if (a[0] == "race_info" && a.size() > 3) {
+        race_.on = atoi(a[1].c_str()) != 0;
+        race_.start = atoi(a[2].c_str());
+        race_.last = atoi(a[3].c_str());
+    } else if (a[0] == "record" || a[0] == "screenshot") {
+        if (appCommand) appCommand(a);
+    }
     else if (a[0] == "acc") {   // one share of hits per weapon
         for (size_t i = 0; i < 15; i++) acc_[i] = i + 1 < a.size() ? atoi(a[i + 1].c_str()) : 0;
         accAt_ = now_;
@@ -589,6 +654,8 @@ void ClientGame::serverCommand(const std::string& cmd) {
     else if (a[0] == "map_restart") {
         fx_.clear();
         beams_.clear();
+        marks_.clear();
+        race_ = {};
         for (auto& e : ents_) e.valid = false;
         center_.clear();
         resetMatch(false);
@@ -736,17 +803,7 @@ void ClientGame::transition(const Snapshot& s) {
         lastHealth_ = p.stats[STAT_HEALTH];
         lastWeapon_ = p.weapon;
     }
-    EntityState e{};
-    e.number = e.clientNum = p.clientNum;
-    e.eType = ET_PLAYER;
-    e.weapon = p.weapon;
-    e.eFlags = p.eFlags;
-    e.groundEntityNum = p.groundEntityNum;
-    e.pos.trBase = p.origin;
-    e.pos.trDelta = p.velocity;
-    e.apos.trBase = p.viewangles;
-    e.powerups = 0;
-    for (int i = 0; i < 16; i++) if (p.powerups[i]) e.powerups |= 1 << i;
+    const EntityState e = asEntity(p);
     for (int i = std::max(psEventSeq_, p.eventSequence - 2); i < p.eventSequence; i++) {
         EntityState q = e;
         q.eventParm = p.eventParms[i & 1];
@@ -766,6 +823,10 @@ void ClientGame::transition(const Snapshot& s) {
     psExternal_ = p.externalEvent;
     trackFight(s, same);
     matchStep(p, s.serverTime);
+    if (same && lastHealth_ > 0 && p.stats[STAT_HEALTH] <= 0) {   // see followKiller
+        killer_ = p.persistant[PERS_ATTACKER];
+        killerAt_ = s.serverTime;
+    }
     if (same && p.persistant[PERS_HITS] > lastHits_) {
         int dmg = (p.persistant[PERS_ATTACKEE_ARMOR] >> 8) & 255;
         if (!hitsAtArrival(p)) { soundStreak_ = fights.streak; hitFeedback(dmg, s.serverTime, -1); }
@@ -814,7 +875,7 @@ void ClientGame::puff(int mat, Vec3 p, Vec3 v, float ms, float r0, float r1, Col
         fx_.push_back({mat, p, v, now_, now_ + double(ms), r0, r1, grav, frnd() * 360, 0, a, b, false});
 }
 
-void ClientGame::explode(int w, Vec3 p, Vec3 n, double t, bool quiet) {
+void ClientGame::explode(int w, Vec3 p, Vec3 n, double t, bool quiet, Color tint) {
     struct E {
         int mat;
         float r, ms, light;
@@ -858,6 +919,7 @@ void ClientGame::explode(int w, Vec3 p, Vec3 n, double t, bool quiet) {
     });
     if (e.light > 0) fx_.push_back({-1, p + n * 8, e.c, t, t + 350, e.light, e.light * 0.6f, 0, 0, 0, {}, {}, true});
     if (!quiet) audio_.play(sound(e.s), p, -1, CHAN_AUTO, w == WP_MACHINEGUN || w == WP_HMG || w == WP_CHAINGUN ? 0.6f : 1.0f);
+    leaveMark(w, p, n, t, tint);
 }
 
 // Lightning on a wall: a soft crackle and nothing to see. It comes 20 times a second, so it is thinned out to stay one
@@ -923,12 +985,33 @@ void ClientGame::obituary(const EntityState& e, double t) {
     if (target == rival_.who || (cur_ && target == cur_->ps.clientNum)) rival_ = {};   // it is over: everybody is back
     bool world = att < 0 || att > 63 || att == target;
     if (cur_) fights.death(target, world ? -1 : att, cur_->ps.clientNum);
-    static const int modWeapon[] = {
-        0, WP_SHOTGUN, WP_GAUNTLET, WP_MACHINEGUN, WP_GRENADE, WP_GRENADE, WP_ROCKET, WP_ROCKET, WP_PLASMA, WP_PLASMA,
-        WP_RAILGUN, WP_LIGHTNING, WP_BFG, WP_BFG, 0, 0, 0, 0, 0, 0, 0, 0, WP_NAILGUN, WP_CHAINGUN, WP_PROX, 0, 0,
-        WP_GRAPPLE, 0, 0, 0, WP_LIGHTNING, WP_HMG, WP_RAILGUN
+    // how somebody can die, in the server's order (cgamex86.dll, 0x100199b4)
+    static const struct { int weapon; const char *by, *with, *alone; } ways[] = {
+        {0, "was killed by", "", "died"}, {WP_SHOTGUN, "was gunned down by", "", ""}, {WP_GAUNTLET, "was pummeled by", "", ""},
+        {WP_MACHINEGUN, "was machinegunned by", "", ""}, {WP_GRENADE, "ate", "'s grenade", "tripped on their own grenade"},
+        {WP_GRENADE, "was shredded by", "'s shrapnel", "tripped on their own grenade"},
+        {WP_ROCKET, "ate", "'s rocket", "blew themselves up"}, {WP_ROCKET, "almost dodged", "'s rocket", "blew themselves up"},
+        {WP_PLASMA, "was melted by", "'s plasmagun", "melted themselves"},
+        {WP_PLASMA, "was melted by", "'s plasmagun", "melted themselves"}, {WP_RAILGUN, "was railed by", "", ""},
+        {WP_LIGHTNING, "was electrocuted by", "", ""}, {WP_BFG, "was blasted by", "'s BFG", "should have used a smaller gun"},
+        {WP_BFG, "was blasted by", "'s BFG", "should have used a smaller gun"}, {0, "", "", "sank like a rock"},
+        {0, "", "", "melted"}, {0, "", "", "does a back flip into the lava"}, {0, "", "", "was squished"},
+        {0, "tried to invade", "'s personal space", ""}, {0, "", "", "cratered"}, {0, "", "", "suicides"},
+        {0, "", "", "saw the light"}, {0, "", "", "was in the wrong place"}, {WP_NAILGUN, "was nailed by", "", ""},
+        {WP_CHAINGUN, "got lead poisoning from", "'s Chaingun", ""},
+        {WP_PROX, "was too close to", "'s Prox Mine", "found their own prox mine"},
+        {0, "falls to", "'s Kamikaze blast", "goes out with a bang"}, {0, "was juiced by", "", ""},
+        {WP_GRAPPLE, "was caught by", "", ""}, {0, "", "", "switched teams"}, {0, "was thawed by", "", "was auto-thawed"},
+        {WP_LIGHTNING, "was discharged by", "", "was discharged"}, {WP_HMG, "was ripped up by", "'s HMG", ""},
+        {WP_RAILGUN, "was railed by", "", ""}
     };
-    int w = e.eventParm >= 0 && e.eventParm < int(sizeof modWeapon / 4) ? modWeapon[e.eventParm] : 0;
+    const auto& how = ways[e.eventParm >= 0 && e.eventParm < int(sizeof ways / sizeof *ways) ? e.eventParm : 0];
+    const int w = how.weapon;
+    {   // in the console, for reading up on it later
+        const std::string who = stripColors(clients_[size_t(target)].name);
+        if (world || !*how.by) logf("%s %s.", who.c_str(), *how.alone ? how.alone : "killed themselves");
+        else logf("%s %s %s%s", who.c_str(), how.by, stripColors(clients_[size_t(att)].name).c_str(), how.with);
+    }
     auto col = [&](int c) {
         int q = clients_[size_t(c)].team;
         return q == TEAM_RED ? Color{255, 90, 80} : q == TEAM_BLUE ? Color{90, 150, 255} : Color{235, 235, 235};
@@ -938,7 +1021,13 @@ void ClientGame::obituary(const EntityState& e, double t) {
         world ? Color{} : col(att), col(target), att == me || target == me, att == me && target != me});
     if (obits_.size() > 6) obits_.pop_front();
     if (att == me && !world && con_.find("cg_drawFragMessages")->i) {
-        center_ = "You fragged " + clients_[size_t(target)].name;
+        const bool mate = !isEnemy(target);
+        center_ = "You fragged " + clients_[size_t(target)].name + (mate ? "^7, your teammate" : "");
+        if (!mate && match_.gametype < 3 && !match_.warm) {
+            const int rank = cur_->ps.persistant[PERS_RANK], n = (rank & 0x3fff) + 1, ten = n % 100;
+            center_ += strf("\n%s%d%s place with %d", rank & 0x4000 ? "Tied for " : "", n, ten > 10 && ten < 14 ? "th" : n % 10 == 1 ? "st"
+                : n % 10 == 2 ? "nd" : n % 10 == 3 ? "rd" : "th", cur_->ps.persistant[PERS_SCORE]);
+        }
         centerTime_ = t;
     }
     if (att == me && !world) { killAt_ = t; playKill(); }
@@ -990,6 +1079,11 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
     case 83: {
         int i = es.eventParm;
         if (i < 1 || i >= kNumItems) break;
+        if (me && !foreseeing_) {   // heard already, when you ran into it
+            while (!foreseen_.empty() && (t - foreseen_.front().at > net.ping + 500 || foreseen_.front().at > t + 50)) foreseen_.pop_front();
+            const auto was = std::find_if(foreseen_.begin(), foreseen_.end(), [&](auto& f) { return f.item == i; });
+            if (was != foreseen_.end()) { foreseen_.erase(was); break; }
+        }
         static const char* snd[] = {"", "sound/misc/w_pkup", "sound/misc/am_pkup", "sound/misc/ar2_pkup",
             "sound/items/n_health", "sound/items/holdable", "sound/items/holdable", "sound/items/scout", "",
             "sound/items/key_gold"};
@@ -1004,6 +1098,7 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
             s = "sound/items/m_health";
         else if (i == 29)
             s = "sound/items/damage3";
+        if (ev == 15 && kItems[i].type == 5) s = "sound/items/n_health";   // everybody hears the real one
         if (ev == 16) {
             static const char* named[] = {"", "quad_damage", "battlesuit", "haste", "invisibility", "regeneration"};
             audio_.playLocal(sound(s), 1, SND_ITEMS);
@@ -1015,6 +1110,7 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
             pickup_ = kItems[i].name;
             pickupIcon_ = itemIcons_[i];
             pickupTime_ = t;
+            if (kItems[i].type == 1 && net.live && con_.find("cg_autoswitch")->i) wantWeapon = kItems[i].tag;
         }
         break;
     }
@@ -1062,6 +1158,24 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
         break;
     case 85: gameOver(); break;
     case 88: S("sound/misc/tim_pump", CHAN_BODY); break;
+    case 93:
+    case 94:
+    case 95: {   // start, checkpoint, finish
+        if (!cur_ || es.clientNum != cur_->ps.clientNum) break;
+        if (const int b = con_.find("cg_raceBeep")->i; ev == 95)
+            audio_.playLocal(sound("sound/world/klaxon1"), 1, SND_FEEDBACK);
+        else if (b > 0 && b < 9)
+            audio_.playLocal(sound(b < 7 ? strf("sound/feedback/impact%d", b) : b == 7 ? "sound/world/bell_01" : "sound/misc/chaching"), 1, SND_FEEDBACK);
+        if (ev == 93) {
+            race_.on = true;
+            race_.start = es.time;
+            race_.splitAt = -1e9;
+        } else if (es.generic1) {
+            if (ev == 94) { race_.split = es.time; race_.splitAt = t; }
+            else { race_.last = es.time; race_.on = false; }
+        }
+        break;
+    }
     case 97: if (cur_ && es.clientNum == cur_->ps.clientNum) awardEvent(es.generic1, es.modelindex2); break;
     case 98: say("infected"); break;
     case 99: say("new_high_score"); break;
@@ -1126,7 +1240,7 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
             break;
         }
         railTrail(es.clientNum, es.origin2, es.pos.trBase, t);
-        if (es.eventParm != 255) explode(WP_RAILGUN, es.pos.trBase, byteDir(es.eventParm), t, quiet);
+        if (es.eventParm != 255) explode(WP_RAILGUN, es.pos.trBase, byteDir(es.eventParm), t, quiet, weaponColor(es.clientNum));
         if (!quiet) audio_.play(sound("sound/weapons/railgun/railgf1a"), es.origin2, es.clientNum, CHAN_WEAPON, 1,
             own ? SND_WEAPONS : SND_ENEMY_WEAPONS);
         break;
@@ -1140,7 +1254,8 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
             Vec3 e = o + f * 131072.0f * 0.0625f + rt * (rn() * 700 * 16 * 0.0625f) + up * (rn() * 700 * 16 * 0.0625f);
             Trace tr;
             map_.trace(tr, o, e, {}, {}, CONTENTS_SOLID);
-            if (tr.fraction < 1 && !(tr.surfaceFlags & SURF_NOIMPACT))
+            if (tr.fraction < 1 && !(tr.surfaceFlags & SURF_NOIMPACT)) {
+                leaveMark(WP_SHOTGUN, tr.endpos, tr.plane.n, t, {});
                 fx_.push_back({
                     matBulletEx_,
                     tr.endpos + tr.plane.n * 2,
@@ -1156,6 +1271,7 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
                     {},
                     true
                 });
+            }
         }
         puff(matShot_, o + f * 24, f * 40, 600, 6, 20, {200, 200, 200, 90}, {200, 200, 200, 0});
         break;
@@ -1227,6 +1343,7 @@ void ClientGame::predict(double t) {
         pred_.viewangles = lerpAngles(cur_->ps.viewangles, nxt_->ps.viewangles, f);
         return;
     }
+    const double upTo = snaps_.back().serverTime;
     // other players block where the server last put them, not where they are drawn
     solids_.clear();
     for (auto& e : snaps_.back().entities)
@@ -1236,6 +1353,7 @@ void ClientGame::predict(double t) {
         eventCmd_ = lastShot_ = input.cmds.back().serverTime;
         shotDue_ = 0;
     }
+    const bool items = con_.find("cg_predictItems")->i;
     auto run = [&](PlayerState& ps, const Usercmd& cmd) {
         Pmove pm;
         pm.ps = &ps;
@@ -1250,7 +1368,7 @@ void ClientGame::predict(double t) {
                 Trace k;
                 if (e.solid == 0xffffff) {
                     if (e.eType != ET_MOVER && !e.modelindex) continue;
-                    Vec3 o = evalTrajectory(e.pos, cmd.serverTime);
+                    Vec3 o = evalTrajectory(e.pos, upTo);   // where the update had it: you are moved along afterwards
                     map_.trace(k, a - o, b - o, mn, mx, mask, e.modelindex);
                     if (k.fraction < tr.fraction || k.allsolid) {
                         k.endpos += o;
@@ -1269,6 +1387,7 @@ void ClientGame::predict(double t) {
         };
         pm.run();
         touchPads(ps, pm);
+        if (items) touchItems(ps, cmd.serverTime, cmd.serverTime > eventCmd_ && &cmd != &live, t);
         noteShot(pm, cmd.serverTime);
         if (cmd.serverTime > eventCmd_ && &cmd != &live) ownEvents(pm, cmd.serverTime, t);
         return pm.stepUp;
@@ -1285,6 +1404,7 @@ void ClientGame::predict(double t) {
         bool checked = baseTime_ < 0;
         // on very low ping the server is already ahead: catch up first, so both sides are compared at the same instant
         if (!checked) {
+            base_.origin += carried(base_, baseTime_, upTo);
             for (auto& c : input.cmds)
                 if (c.serverTime > base_.commandTime && c.serverTime <= ps.commandTime) step(run(base_, c));
             lastPredOrg_ = base_.origin;
@@ -1347,7 +1467,7 @@ void ClientGame::predict(double t) {
     map_.trace(tr, pred_.origin, want, mn, mx, MASK_PLAYERSOLID);
     if (!tr.startsolid) pred_.origin = tr.endpos;
     float k = std::max(0.0f, 1 - float(t - errTime_) / 100);
-    pred_.origin += errOffset_ * k;
+    pred_.origin += errOffset_ * k + carried(pred_, upTo, t);
     for (int i = 0; i < 3; i++)
         pred_.viewangles[i] = std::remainder(input.rawAngles[i] + shortToAngle(i16(base_.delta_angles[i])), 360.0f);
 }
@@ -1369,6 +1489,65 @@ void ClientGame::touchPads(PlayerState& ps, const Pmove& pm) const {
     }
     if (pad && !still) const_cast<Pmove&>(pm).add(EV_JUMP_PAD);
     if (!still) ps.jumppad_ent = pad;
+}
+
+// Lifts move on between the update and the picture, and whoever stands on one goes with it.
+Vec3 ClientGame::carried(const PlayerState& ps, double from, double to) const {
+    if (ps.groundEntityNum <= 0 || ps.groundEntityNum >= kEntWorld) return {};
+    for (const EntityState* e : solids_)
+        if (e->number == ps.groundEntityNum && e->eType == ET_MOVER) return evalTrajectory(e->pos, to) - evalTrajectory(e->pos, from);
+    return {};
+}
+
+// Small things you run into are gone and heard at once, after the same rules as in the original (cgamex86.dll, 0x100443c0).
+// What people fight over, big armour, mega health and power-ups, waits for the server there, and here too.
+void ClientGame::touchItems(PlayerState& ps, int cmdTime, bool count, double t) {
+    if (ps.pm_type != PM_NORMAL || ps.stats[STAT_HEALTH] <= 0 || match_.warm > 0) return;
+    static const int most[16] = {0, 0, 150, 25, 25, 25, 150, 25, 150, 25, 0, 25, 5, 200, 150, 0};
+    constexpr u64 kContested = 1ull << 2 | 1ull << 3 | 1ull << 4 | 1ull << 8 | 1ull << 28 | 31ull << 29;
+    for (auto& e : snaps_.back().entities) {
+        if (e.eType != ET_ITEM || (e.eFlags & i32(EF_NODRAW)) || e.modelindex < 1 || e.modelindex >= kNumItems) continue;
+        const Vec3 d = ps.origin - evalTrajectory(e.pos, cmdTime);
+        if (std::fabs(d.x) > 36 || std::fabs(d.y) > 36 || d.z < -50 || d.z > 64) continue;
+        const ItemDef& i = kItems[e.modelindex];
+        const int full = ps.stats[STAT_MAX_HEALTH], tag = i.tag & 15;
+        if ((kContested >> e.modelindex & 1) || i.type == 8) continue;
+        if (e.modelindex2 && e.clientNum == ps.clientNum && cmdTime < e.time + 1000) continue;   // you just dropped it
+        bool takes = false;
+        switch (i.type) {
+        case 1: takes = !(ps.pm_flags & 0x80000) && (weaponsGo_ || !(ps.stats[STAT_WEAPONS] & (1 << tag)) || !ps.ammo[tag] || e.modelindex2); break;
+        case 2:
+            takes = match_.gametype == 10 || (tag < 15 && ps.ammo[tag] < most[tag]);
+            if (tag == 15) for (int w = 2; w < 16; w++) takes |= (ps.stats[STAT_WEAPONS] & (1 << w)) && most[w] && ps.ammo[w] < most[w];
+            break;
+        case 3: takes = !tiered_ && ps.stats[STAT_ARMOR] < full * 2; break;
+        case 4: takes = ps.stats[STAT_HEALTH] < (i.tag == 4 ? full * 2 : full); break;
+        case 6: takes = !ps.stats[STAT_HOLDABLE_ITEM]; break;
+        case 7: {
+            const int team = clients_[size_t(ps.clientNum & 63)].team;
+            takes = !ps.stats[STAT_RUNE] && (!(e.generic1 & 2) || team == TEAM_RED) && (!(e.generic1 & 4) || team == TEAM_BLUE);
+            break;
+        }
+        default: takes = i.type == 9; break;
+        }
+        if (!takes) continue;
+        CEnt& c = ents_[size_t(e.number)];
+        if (count && !(t - c.takenAt >= 0 && t - c.takenAt < net.ping + 300)) {
+            c.takenAt = t;
+            foreseen_.push_back({e.modelindex, t});
+            EntityState q{};
+            q.eType = ET_PLAYER;
+            q.number = q.clientNum = ps.clientNum;
+            q.eventParm = e.modelindex;
+            foreseeing_ = true;
+            fireEvent(15, q, ps.origin, t);
+            foreseeing_ = false;
+        }
+        if (i.type == 1) {   // so changing to it need not wait either
+            ps.stats[STAT_WEAPONS] |= 1 << tag;
+            if (!ps.ammo[tag]) ps.ammo[tag] = 1;
+        }
+    }
 }
 
 // Plays what the player just did. Each command counts once, however often it is replayed.
@@ -1706,7 +1885,7 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     const EntityState& e = c.cur;
     const int cl = e.clientNum & 63;
     if (e.eFlags & i32(EF_NODRAW)) return;
-    const bool en = isEnemy(cl), dead = e.eFlags & i32(EF_DEAD);
+    const bool en = isEnemy(cl), dead = e.eFlags & i32(EF_DEAD), unseen = e.powerups & PW_INVIS;
     std::string skin;
     PlayerModel* pm = &modelFor(cl, self, &skin);
     if (!pm->ok) return;
@@ -1714,7 +1893,7 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     Lerp low, up;
     poseAngles(c, *pm, t, self, lg, tr, hr, low, up);
     Axis la3 = anglesToAxis(lg), ta3 = anglesToAxis(tr), ha3 = anglesToAxis(hr);
-    const int style = self ? 0 : std::clamp(con_.find(en ? "cg_enemyStyle" : "cg_teamStyle")->i, 0, kPlayerStyleMax);
+    const int style = self || unseen ? 0 : std::clamp(con_.find(en ? "cg_enemyStyle" : "cg_teamStyle")->i, 0, kPlayerStyleMax);
     const bool bright = skin.starts_with("bright") || skin == "sport" || skin == "color";
     auto colr = [&](const char* part) {
         Color k = unpackColor(parseColor(con_.find(part)->value, 0xffffffff));
@@ -1723,6 +1902,29 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
         return k;
     };
     if (dead && !con_.find("cg_deadBodies")->i) return;
+    if (!unseen) addShadow(c, c.origin, lg.y, t);
+    if (!self && !previewing_ && con_.find("cg_drawSprites")->i) addSign(e, c.origin);
+    if (!dead) addCarried(c, t);
+    // Power-ups lie over the model like a skin. Invisibility takes its place: whoever has it is a glimmer for everybody,
+    // whatever look was chosen for enemies.
+    std::array<int, 5> over{};
+    size_t layers = 0;
+    if (e.powerups & PW_SPAWN) over[layers++] = mSpawn_[(e.event & ~0x300) == 53 ? 0 : 1];
+    if (e.powerups & PW_QUAD) over[layers++] = mQuad_;
+    if (e.powerups & PW_SUIT) over[layers++] = mSuit_;
+    if ((e.powerups & PW_REGEN) && (i64(t) / 100) % 10 == 1) over[layers++] = mRegen_;
+    if (e.powerups & PW_FROZEN) over[layers++] = mIce_[e.generic1 & 2 ? 0 : e.generic1 & 1 ? 1 : 2];
+    auto dress = [&](const RefEntity& r) {
+        if (!unseen) r_.addEntity(r);
+        if (!unseen && !layers) return;
+        RefEntity s = r;
+        s.skin = -1;
+        s.style = s.rim = 0;
+        s.flash = s.detail = 0;
+        s.color = {};
+        if (unseen) { s.material = mUnseen_; r_.addEntity(s); return; }
+        for (size_t i = 0; i < layers; i++) { s.material = over[i]; r_.addEntity(s); }
+    };
     if (!self && !dead && !previewing_ && !muted(cl) && !(e.eFlags & i32(EF_FIRING) && e.weapon == WP_LIGHTNING)) {   // some weapons hum in the hand
         const char* hum = e.weapon == WP_LIGHTNING ? "sound/weapons/melee/fsthum" : e.weapon == WP_RAILGUN
             ? "sound/weapons/railgun/rg_hum" : e.weapon == WP_BFG ? "sound/weapons/bfg/bfg_hum" : nullptr;
@@ -1763,7 +1965,7 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     const bool scaleBB = con_.find("cg_scalePlayerModelsToBB")->i != 0;
     legs.scale = scaleBB ? (pm->isOrbb ? 1.0f : pm->bbScale * modelScale_) : 1.0f;
     if (legs.scale != 1) legs.origin.z += (legs.scale - 1) * 24;
-    r_.addEntity(legs);
+    dress(legs);
     auto attach = [&](RefEntity& ch, const RefEntity& p, const char* tag, const Axis& rel) {
         Tag g;
         if (!r_.lerpTag(g, p.model, p.oldframe, p.frame, 1 - p.backlerp, tag)) return false;
@@ -1779,7 +1981,7 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     tor.backlerp = up.back;
     tor.color = colr(en ? "cg_enemyUpperColor" : "cg_teamUpperColor");
     if (!attach(tor, legs, "tag_torso", ta3)) return;
-    r_.addEntity(tor);
+    dress(tor);
     RefEntity hd = legs;
     hd.model = pm->head;
     hd.skin = pm->skinH;
@@ -1791,27 +1993,9 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
             hd.origin.z += (headScaleOffset_ - 1.0f) * 24.0f;
             hd.scale *= headScale_;
         }
-        r_.addEntity(hd);
+        dress(hd);
     }
-    if (e.powerups & (1 << 4)) {
-        static const int q = r_.registerMaterial("powerups/quad", Surface::Model);
-        for (RefEntity* p : {&legs, &tor, &hd}) {
-            RefEntity s = *p;
-            s.material = q;
-            s.skin = -1;
-            r_.addEntity(s);
-        }
-        r_.addLight(c.origin, 220, {0.2f, 0.3f, 1.0f});
-    }
-    if (e.powerups & (1 << 5)) {
-        static const int q = r_.registerMaterial("powerups/battleSuit", Surface::Model);
-        for (RefEntity* p : {&legs, &tor, &hd}) {
-            RefEntity s = *p;
-            s.material = q;
-            s.skin = -1;
-            r_.addEntity(s);
-        }
-    }
+    if (e.powerups & PW_QUAD) r_.addLight(c.origin, 220, {0.2f, 0.3f, 1.0f});
     if (e.weapon > 0 && e.weapon < WP_COUNT && !dead && weaponModels_[e.weapon] >= 0) {
         RefEntity gun = legs;
         gun.model = weaponModels_[e.weapon];
@@ -1824,7 +2008,7 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
         gun.style = plain == 1 ? std::max(style, 1) : plain == 2 ? 4 : 0;
         if (plain) gun.color = plain == 1 ? col(en ? "cg_enemyUpperColor" : "cg_teamUpperColor") : Color{26, 27, 30};
         if (attach(gun, tor, "tag_weapon", Axis{})) {
-            r_.addEntity(gun);
+            dress(gun);
             if (t - c.fireTime < 25 && e.weapon != WP_LIGHTNING) {   // the lightning gun's only gets in the way
                 RefEntity fl = gun;
                 fl.rim = fl.style = 0;
@@ -1842,7 +2026,7 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
         }
     }
     // never against other people in a live match
-    if (en && !dead && con_.find("cg_showHitbox")->i
+    if (en && !dead && !unseen && con_.find("cg_showHitbox")->i
         && (previewing_ || !net.live || net.ownServer
         || (cur_ && (cur_->ps.pm_type == PM_SPECTATOR || (cur_->ps.pm_flags & PMF_FOLLOW)))))
         hitbox(c.origin, e.solid ? float((e.solid >> 16) & 255) - 32 : 32, col("cg_hitboxColor"));
@@ -1868,7 +2052,7 @@ void ClientGame::predictFire(double t) {
     const bool can = (input.live.buttons & BUTTON_ATTACK) && !(input.live.buttons & BUTTON_TALK)
         && pred_.pm_type == PM_NORMAL && pred_.stats[STAT_HEALTH] > 0 && w > 0 && w < WP_COUNT && input.live.weapon == w
         && pred_.weaponstate != 1 && pred_.weaponstate != 2 && (pred_.ammo[w] != 0 || w == WP_GAUNTLET)
-        && !(pred_.pm_flags & PMF_RESPAWNED);
+        && !(pred_.pm_flags & (PMF_RESPAWNED | PMF_NO_ATTACK));
     if (can)
         pred_.eFlags |= i32(EF_FIRING);
     else
@@ -1891,7 +2075,7 @@ void ClientGame::predictFire(double t) {
                 Trace tr;
                 map_.trace(tr, eye, eye + f * 8192, {}, {}, CONTENTS_SOLID);
                 railTrail(pred_.clientNum, from, tr.endpos, t);
-                if (tr.fraction < 1 && !(tr.surfaceFlags & SURF_NOIMPACT)) explode(w, tr.endpos, tr.plane.n, t);
+                if (tr.fraction < 1 && !(tr.surfaceFlags & SURF_NOIMPACT)) explode(w, tr.endpos, tr.plane.n, t, false, weaponColor(pred_.clientNum));
                 rails_.push_back(t);
             } else if (w == WP_ROCKET)
                 shots_.push_back({w, from, f * 1000, t, false});
@@ -1959,6 +2143,7 @@ void ClientGame::addItem(CEnt& c, double t) {
     const EntityState& e = c.cur;
     int i = e.modelindex;
     if (i < 1 || i >= kNumItems || (e.eFlags & i32(EF_NODRAW))) return;
+    if (t >= c.takenAt && t - c.takenAt < net.ping + 300) return;   // you just took it
     Vec3 p = c.origin;
     int fx = con_.find("cg_itemFx")->i;
     const bool flag = kItems[i].type == 8;
@@ -2095,13 +2280,11 @@ void ClientGame::drawMissile(int w, int num, Vec3 p, Vec3 dir, Vec3 angles, doub
         if (num && !muted(ents_[size_t(num & 1023)].cur.otherEntityNum)) audio_.loop(sound("sound/weapons/plasma/lasfly"), p, num, 0.7f);
         return;
     }
-    if (w == WP_BFG) {
-        sprite(matPlasma_, p, 30, {}, 0, 0);
-        r_.addLight(p, 200, {0.3f, 1.0f, 0.3f});
-        return;
-    }
+    const int owner = num ? ents_[size_t(num & 1023)].cur.otherEntityNum : -1;
     RefEntity r;
-    r.model = w == WP_ROCKET ? mRocket_ : mGrenade_;
+    r.model = w == WP_ROCKET ? mRocket_ : w == WP_NAILGUN ? mNail_ : w == WP_BFG ? mBfg_
+        : w == WP_PROX ? mProx_[owner >= 0 && owner < 64 && clients_[size_t(owner)].team == TEAM_BLUE] : mGrenade_;
+    if (w == WP_BFG) r_.addLight(p, 200, {0.3f, 1.0f, 0.3f});
     r.origin = p;
     r.flags = RF_MINLIGHT;
     if (w == WP_ROCKET) {
@@ -2110,11 +2293,46 @@ void ClientGame::drawMissile(int w, int num, Vec3 p, Vec3 dir, Vec3 angles, doub
         r.axis = anglesToAxis(a);
         r_.addLight(p, 200, own ? glow : Vec3{1.0f, 0.75f, 0.3f});
         sprite(matFlare_, p - dir * 12, 12, own ? k : Color{255, 170, 80, 255});
-        if (num && !muted(ents_[size_t(num & 1023)].cur.otherEntityNum)) audio_.loop(sound("sound/weapons/rocket/rockfly"), p, num);
+        if (num && !muted(owner)) audio_.loop(sound("sound/weapons/rocket/rockfly"), p, num);
+    } else if (w == WP_NAILGUN || w == WP_BFG) {
+        r.axis = anglesToAxis(vecToAngles(dir));
+        if (w == WP_BFG && num && !muted(owner)) audio_.loop(sound("sound/weapons/rocket/rockfly"), p, num);
     } else
         r.axis = anglesToAxis(angles);
     if (own) { r.style = 1; r.color = k; }
     r_.addEntity(r);
+}
+
+// The hook, and the rope to whoever threw it.
+void ClientGame::addHook(CEnt& c, double t) {
+    const EntityState& e = c.cur;
+    const int by = e.otherEntityNum;
+    Vec3 hand = c.origin;
+    if (by == pred_.clientNum)
+        hand = pred_.origin + Vec3{0, 0, float(pred_.viewheight) - 10} - view_.axis.l * 6;
+    else if (by >= 0 && by < 64)
+        hand = ents_[size_t(by)].origin + Vec3{0, 0, 16};
+    if (length(hand - c.origin) >= 64) beamPoly(matBolt_, hand, c.origin, 6, {170, 190, 255, 255}, 45);
+    RefEntity r;
+    r.model = mRocket_;
+    r.origin = c.origin;
+    r.flags = RF_MINLIGHT;
+    Vec3 a = vecToAngles(length(e.pos.trDelta) > 1 ? e.pos.trDelta : c.origin - hand);
+    a.z = float(std::fmod(t * 0.36, 360.0));
+    r.axis = anglesToAxis(a);
+    r_.addEntity(r);
+}
+
+int ClientGame::csModel(int i) {
+    int& m = csModels_[size_t(i & 255)];
+    if (!m) m = r_.registerModel(gs_.cs[size_t(CS_MODELS + (i & 255))]) + 1;
+    return m - 1;
+}
+
+int ClientGame::csSound(int i) {
+    int& s = csSounds_[size_t(i & 255)];
+    if (!s) s = sound(gs_.cs[size_t(CS_SOUNDS + (i & 255))]) + 1;
+    return s - 1;
 }
 
 void ClientGame::addMover(CEnt& c, double t) {
@@ -2124,19 +2342,20 @@ void ClientGame::addMover(CEnt& c, double t) {
     r.axis = anglesToAxis(c.angles);
     r.shaderTime = 0;
     r.flags = 0;
-    if (e.modelindex) {
-        r.model = e.solid == 0xffffff ? r_.registerModel("*" + std::to_string(e.modelindex))
-            : r_.registerModel(gs_.cs[size_t(CS_MODELS + (e.modelindex & 255))]);
+    if (e.modelindex && e.solid != 0xffffff) {
+        r.model = csModel(e.modelindex);
+        r_.addEntity(r);
+    } else if (e.modelindex > 0 && size_t(e.modelindex) < pieces_.size()) {
+        int& m = pieces_[size_t(e.modelindex)];
+        if (!m) m = r_.registerModel("*" + std::to_string(e.modelindex)) + 1;
+        r.model = m - 1;
         r_.addEntity(r);
     }
     if (e.modelindex2) {
-        r.model = r_.registerModel(gs_.cs[size_t(CS_MODELS + (e.modelindex2 & 255))]);
+        r.model = csModel(e.modelindex2);
         r_.addEntity(r);
     }
-    if (e.loopSound > 0 && e.loopSound < 255) {
-        const std::string& n = gs_.cs[size_t(CS_SOUNDS + e.loopSound)];
-        if (!n.empty()) audio_.loop(sound(n), c.origin, e.number, 1, SND_AMBIENT);
-    }
+    if (e.loopSound > 0 && e.loopSound < 255) audio_.loop(csSound(e.loopSound), c.origin, e.number, 1, SND_AMBIENT);
     (void)t;
 }
 
@@ -2266,12 +2485,13 @@ void ClientGame::addEntities(double t) {
             break;
         case ET_ITEM: addItem(c, t); break;
         case ET_MISSILE: addMissile(c, t); break;
+        case ET_GRAPPLE: addHook(c, t); break;
         case ET_MOVER: addMover(c, t); break;
         case ET_GENERAL:
         case ET_TEAM:
             if (e.modelindex && !(e.eFlags & i32(EF_NODRAW))) {
                 RefEntity r;
-                r.model = r_.registerModel(gs_.cs[size_t(CS_MODELS + (e.modelindex & 255))]);
+                r.model = csModel(e.modelindex);
                 r.origin = c.origin;
                 r.axis = anglesToAxis(c.angles);
                 r.frame = r.oldframe = e.frame;
@@ -2291,10 +2511,10 @@ void ClientGame::addEntities(double t) {
                 else if (t >= c.soundAt) {
                     c.soundAt = t + gap;
                     if (e.eventParm > 0 && e.eventParm < 256)
-                        audio_.play(sound(gs_.cs[size_t(CS_SOUNDS + e.eventParm)]), c.origin, e.number, CHAN_ITEM, 1, SND_AMBIENT);
+                        audio_.play(csSound(e.eventParm), c.origin, e.number, CHAN_ITEM, 1, SND_AMBIENT);
                 }
             } else if (e.loopSound > 0 && e.loopSound < 256)
-                audio_.loop(sound(gs_.cs[size_t(CS_SOUNDS + e.loopSound)]), c.origin, e.number, 0.8f, SND_AMBIENT);
+                audio_.loop(csSound(e.loopSound), c.origin, e.number, 0.8f, SND_AMBIENT);
             break;
         default: break;
         }
@@ -2325,8 +2545,21 @@ void ClientGame::offsetView(Vec3& org, Vec3& ang, double t) {
     const double down = t - landAt_;   // a landing: down for 150 ms, up again for 300
     land_ = down < 0 || down >= 450 ? 0 : landChange_ * float(down < 150 ? down / 150 : (450 - down) / 300);
     org.z += float(p.viewheight);
-    if (p.stats[STAT_HEALTH] <= 0 && p.pm_type != PM_SPECTATOR) {
-        ang = {-15, cur_->ps.viewangles.y, 40};
+    if (behind_) {   // of yourself, 80 units back and a little up, or as far as a wall allows
+        const float pitch = angleNormalize180(cur_->ps.viewangles.x), yaw = cur_->ps.viewangles.y;
+        const Vec3 focus = org + anglesToAxis({std::min(pitch, 45.0f), yaw, 0}).f * 512, mn{-4, -4, -4}, mx{4, 4, 4};
+        Vec3 at = org + Vec3{0, 0, 8} - anglesToAxis({pitch * 0.5f, yaw, 0}).f * 80;
+        Trace tr;
+        map_.trace(tr, org, at, mn, mx, CONTENTS_SOLID);
+        if (tr.fraction < 1) {
+            at = tr.endpos;
+            at.z += (1 - tr.fraction) * 32;
+            map_.trace(tr, org, at, mn, mx, CONTENTS_SOLID);
+            at = tr.endpos;
+        }
+        const Vec3 d = focus - at;
+        ang = {-rad2deg(std::atan2(d.z, std::max(std::hypot(d.x, d.y), 1.0f))), yaw, 0};
+        org = at;
         return;
     }
     if (const double k = t - kickAt_; k >= 0 && k < 500) {
@@ -2440,6 +2673,7 @@ void ClientGame::render(double t, double ms) {
     view_.fovY = 2 * rad2deg(std::atan(tanV));
     view_.fovX = 2 * rad2deg(std::atan(tanV * asp));
     Vec3 org = pred_.origin, ang = pred_.viewangles;
+    behind_ = pred_.stats[STAT_HEALTH] <= 0 && pred_.pm_type != PM_SPECTATOR && pred_.pm_type < PM_INTERMISSION;
     offsetView(org, ang, t);
     aimEye_ = pred_.origin + Vec3{0, 0, float(pred_.viewheight)};
     aimDir_ = anglesToAxis(pred_.viewangles).f;
@@ -2453,6 +2687,15 @@ void ClientGame::render(double t, double ms) {
     audio_.frame(org, view_.axis, pred_.clientNum);
     viewWeapon(t);
     addEntities(t);
+    if (behind_ && pred_.stats[STAT_HEALTH] > -40) {   // below that there is nothing left to see
+        self_.cur = asEntity(pred_);
+        self_.origin = pred_.origin;
+        self_.angles = cur_->ps.viewangles;
+        self_.vel = pred_.velocity;
+        addPlayer(self_, pred_.clientNum, t, true);
+    } else if (view_.axis.f.z < -0.3f && pred_.pm_type != PM_SPECTATOR && !pred_.powerups[7])
+        addShadow(self_, pred_.origin, pred_.viewangles.y, t);
+    addMarks(t);
     addShots(t);
     recordAim(t);
     guessHit(t);

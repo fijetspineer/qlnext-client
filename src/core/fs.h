@@ -3,6 +3,7 @@
 #include "core/base.h"
 #include <unordered_map>
 #include <mutex>
+#include <shared_mutex>
 #include <condition_variable>
 #include <thread>
 #include <atomic>
@@ -14,8 +15,10 @@ bool inflateRaw(const u8* in, size_t inSize, u8* out, size_t outSize);
 
 class Vfs {
 public:
-    // Mounts loose files and every pk3 in a directory. Later mounts and later pk3 names win.
+    // Mounts every pk3 in a directory. Later mounts and later pk3 names win.
     int mountDir(const std::string& dir);
+    // While others are reading: packs that arrived later only add what was missing. False when there was nothing new.
+    bool mountMore(const std::string& dir);
     bool mountPk3(const std::string& path);
     bool exists(std::string_view name) const;
     bool read(std::string_view name, Bytes& out) const;
@@ -24,6 +27,7 @@ public:
 
     // later mounts rank higher
     int priority(const std::string& name) const {
+        std::shared_lock l(m_);
         auto it = files_.find(name);
         return it == files_.end() ? -1 : it->second.pak;
     }
@@ -43,10 +47,11 @@ private:
         int pak;
         u32 headerOfs, compSize, size;
         u16 method;
-        std::string loose;
     };
+    static bool openPak(const std::string& path, Pak& out, std::vector<std::pair<std::string, Entry>>& files);
     std::vector<Pak> paks_;
     std::unordered_map<std::string, Entry> files_;
+    mutable std::shared_mutex m_;   // packs are only ever added
 };
 
 class JobPool {

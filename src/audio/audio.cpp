@@ -99,7 +99,7 @@ struct Audio::Impl {
         int self = -1;
         u32 frameNo = 0;
         float volume = 0.5f;
-        float groups[SND_GROUPS] = {1, 1, 1, 1, 1, 1, 1, 1};
+        float groups[SND_GROUPS] = {1, 1, 1, 1, 1, 1, 1, 1, 1};
         bool headphones = false;
     };
     // Where a sound is, in the terms an ear knows.
@@ -124,7 +124,7 @@ struct Audio::Impl {
     Axis ax;
     int self = -1;
     u32 frameNo = 0;
-    float volume = 0.5f, groups[SND_GROUPS] = {1, 1, 1, 1, 1, 1, 1, 1};
+    float volume = 0.5f, groups[SND_GROUPS] = {1, 1, 1, 1, 1, 1, 1, 1, 1};
     bool headphones = false, offline = false;
     // The held tone. The game thread writes `asked` under cmdM, the mixer keeps its own copy.
     struct Held { i64 until = 0; float hz = 520, vol = 0; bool bright = false; } asked, held;
@@ -308,19 +308,22 @@ struct Audio::Impl {
                 gains(*best, best->gl, best->gr);
                 break;
             }
-            case Cmd::PlayLocal:
-                for (auto& s : v)
-                    if (!s.alive) {
-                        s = {};
-                        s.sound = c.sound;
-                        s.vol = c.vol;
-                        s.group = c.group;
-                        s.pitch = c.pitch;
-                        s.local = s.alive = true;
-                        s.gl = s.gr = c.vol * groups[c.group];
-                        break;
-                    }
+            case Cmd::PlayLocal: {
+                Voice* to = nullptr;
+                for (auto& s : v) {   // when all are taken the quietest one in the world makes room: this may be your hit sound
+                    if (!s.alive) { to = &s; break; }
+                    if (!s.local && (!to || s.gl + s.gr < to->gl + to->gr)) to = &s;
+                }
+                if (!to) break;
+                *to = {};
+                to->sound = c.sound;
+                to->vol = c.vol;
+                to->group = c.group;
+                to->pitch = c.pitch;
+                to->local = to->alive = true;
+                to->gl = to->gr = c.vol * groups[c.group];
                 break;
+            }
             case Cmd::Loop: {
                 Voice* f = nullptr;
                 bool found = false;
@@ -663,6 +666,11 @@ int Audio::load(const std::string& n) {
     }
     d->index[n] = id;
     return id;
+}
+
+void Audio::forgetMissing() {
+    std::lock_guard k(d->loadM);
+    std::erase_if(d->index, [](auto& x) { return x.second < 0; });
 }
 
 void Audio::preload(const std::vector<std::string>& names) {

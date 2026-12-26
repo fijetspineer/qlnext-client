@@ -14,13 +14,23 @@ public:
         data_.resize(size_ + 8);
         rewind();
         struct Scan : MessageSink {
+            DemoReader* d;
             int first = 0, last = 0;
+
+            void onGamestate() override {
+                if (!d->map.empty()) return;
+                d->map = lower(infoValue(d->parser.gs.cs[0], "mapname"));
+                d->items = d->parser.gs.cs[715];
+            }
 
             void onSnapshot(const Snapshot& s) override {
                 if (!first) first = s.serverTime;
                 last = s.serverTime;
             }
         } sc;
+        sc.d = this;
+        map.clear();
+        items.clear();
         while (next(sc)) {}
         first = sc.first;
         last = sc.last;
@@ -52,6 +62,7 @@ public:
     }
 
     ServerMessageParser parser;
+    std::string map, items;   // items: what the server used from the Workshop
     int first = 0, last = 0;
     bool ended = false;
 private:

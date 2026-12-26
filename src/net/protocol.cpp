@@ -653,6 +653,16 @@ bool ServerMessageParser::parseSnapshot(Msg& m, int messageNum, MessageSink& sin
 }
 
 // ---- trajectories ------------------------------------------------------------------------------
+static float s_gravity = 800;
+void setWorldGravity(float g) { s_gravity = g; }
+
+// Only the last kind brings its own gravity, and as a floating point number.
+static float fallOf(const Trajectory& t) {
+    float g = s_gravity;
+    if (t.trType == TR_ACCELERATE) memcpy(&g, &t.gravity, 4);
+    return g;
+}
+
 Vec3 evalTrajectory(const Trajectory& t, double at) {
     float dt;
     switch (t.trType) {
@@ -661,10 +671,11 @@ Vec3 evalTrajectory(const Trajectory& t, double at) {
         dt = float((std::min(at, double(t.trTime) + t.trDuration) - t.trTime) * 0.001);
         return t.trBase + t.trDelta * std::max(dt, 0.0f);
     case TR_SINE: return t.trBase + t.trDelta * std::sin(float((at - t.trTime) / std::max(t.trDuration, 1)) * 2 * kPi);
-    case TR_GRAVITY: {
+    case TR_GRAVITY:
+    case TR_ACCELERATE: {
         dt = float((at - t.trTime) * 0.001);
         Vec3 r = t.trBase + t.trDelta * dt;
-        r.z -= 0.5f * float(t.gravity > 0 ? t.gravity : 800) * dt * dt;
+        r.z -= 0.5f * fallOf(t) * dt * dt;
         return r;
     }
     default: return t.trBase;
@@ -676,9 +687,10 @@ Vec3 evalTrajectoryDelta(const Trajectory& t, double at) {
     case TR_LINEAR: return t.trDelta;
     case TR_LINEAR_STOP: return at > double(t.trTime) + t.trDuration ? Vec3{} : t.trDelta;
     case TR_SINE: return t.trDelta * (std::cos(float((at - t.trTime) / std::max(t.trDuration, 1)) * 2 * kPi) * 0.5f);
-    case TR_GRAVITY: {
+    case TR_GRAVITY:
+    case TR_ACCELERATE: {
         Vec3 r = t.trDelta;
-        r.z -= float(t.gravity > 0 ? t.gravity : 800) * float((at - t.trTime) * 0.001);
+        r.z -= fallOf(t) * float((at - t.trTime) * 0.001);
         return r;
     }
     default: return {};

@@ -20,7 +20,16 @@ public:
     struct Address { u32 ip; u16 port, query; };
     void findServers(const std::atomic<bool>& stop,
         const std::function<void(const std::vector<Address>&)>& found) const;
+
+    // Maps and sounds a server uses come from the Workshop. Steam downloads them itself, exactly as it does for Quake Live,
+    // and puts them where that finds them, too. Main thread only.
+    struct Item { bool here = false, busy = false; u64 done = 0, total = 0; };
+    Item item(u64 id) const;
+    bool fetchItem(u64 id) const;
+    std::string itemFolder(u64 id) const;   // empty until it is there
 private:
+    void* workshop() const;
+    mutable void* workshop_ = nullptr;
     void *client_ = nullptr, *user_ = nullptr, *friends_ = nullptr;
     int pipe_ = 0, huser_ = 0;
     u32 ticket_ = 0;
