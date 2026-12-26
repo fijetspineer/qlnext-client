@@ -137,22 +137,23 @@ void Menu::profilePage(Rect q) {
     if (listKeys(sel, int(l.size()), 507, rh, lv.h)) friend_ = l[size_t(sel)].id;
     const float off = ui.scroll(lv, float(l.size()) * rh, 507);
     ui.clip(lv);
-    Rect mark = ui.glide(9430, {q.x, float(sel) * rh, q.w - 10, rh - 2});
-    mark.y += lv.y - off;
-    ui.box(mark, hi);
-    for (size_t i = size_t(std::max(off / rh, 0.0f)); i < l.size(); i++) {
+    auto show = [&](bool on) { for (size_t i = size_t(std::max(off / rh, 0.0f)); i < l.size(); i++) {
         const Rect b{q.x, lv.y + float(i) * rh - off, q.w - 10, rh - 2};
         if (b.y > lv.y + lv.h) break;
         auto& f = l[i];
-        const auto r = ui.row(b, mark);
+        const auto r = ui.tone(b, on);
         face({b.x + 7, b.y + 7, 40, 40}, f.id, "", false);
         std::string what = !i ? "You" : f.playing ? "In Quake Live" : f.elsewhere ? "In another game" : f.online ? "Online" : "Offline";
         if (i && !f.server.empty()) for (auto& s : list_) if (s.address == f.server) what = stripColors(s.name);
         const float w = std::min(ui.width(Font::Body, 20, what), q.w * 0.45f);
         ui.textFit(Font::Strong, kText, b.x + 62, b.y + 14, b.w - w - 100, f.name, f.online || r.on ? r.a : r.c);
         ui.textFit(Font::Body, 20, b.x + b.w - 18 - w, b.y + 15, q.w * 0.45f, what, r.on ? r.b : i && f.playing ? good : r.c);
-        if (ui.clicked(b)) friend_ = f.id;
-    }
+        if (!on && ui.clicked(b)) friend_ = f.id;
+    } };
+    show(false);
+    Rect m = ui.glide(9430, {q.x, float(sel) * rh, q.w - 10, rh - 2});
+    m.y += lv.y - off;
+    ui.mark(m, show);
     ui.unclip();
     const auto& f = l[size_t(sel)];
     if (ui.key == "ENTER" && !ui.editing && sel && !f.server.empty()) { sh.connect(f.server); return; }

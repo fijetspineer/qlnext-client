@@ -1,6 +1,8 @@
 // Draws the scene behind the menu into a picture, to work on its light: test_showroom out.png 1600x900 key=value...
+// With skins=bright,sport every model of the game in each of them on one sheet, to see that nothing is missing.
 #include "render/renderer.h"
 #include "core/fs.h"
+#include "ui/logo.h"
 #include <map>
 
 int main(int argc, char** argv) {
@@ -12,6 +14,11 @@ int main(int argc, char** argv) {
     auto str = [&](const char* k, const char* d) { return a.count(k) ? a[k] : std::string(d); };
     auto num = [&](const char* k, float d) { return a.count(k) ? float(atof(a[k].c_str())) : d; };
     auto vec = [&](const char* k, Vec3 d) { if (a.count(k)) sscanf(a[k].c_str(), "%f,%f,%f", &d.x, &d.y, &d.z); return d; };
+    if (a.count("logo")) {   // the name at this height, or with icon=file the icon of the program
+        const Image im = drawLogo(int(num("logo", 40)));
+        if (a.count("icon") && !saveIcon(a["icon"])) return 1;
+        return savePng(argv[1], im.w, im.h, im.rgba.data(), true) ? 0 : 1;
+    }
     Vfs fs;
     fs.mountGame(findQuakeLive());
     MaterialLib lib;
@@ -89,6 +96,51 @@ int main(int argc, char** argv) {
     s.veilLow = num("vlow", 0.3f);
     s.ms = ms;
     for (int i = 0; i < int(num("bolts", 0)); i++) s.bolts.push_back({{0, 0, 0}, {14.0f + float(i) * 3, float(i % 3 - 1) * 5, float(i % 2) * 5 - 2}, num("wide", 1.1f), 0.22f, {0.5f, 0.8f, 1.6f}, u32(i + 1 + int(num("seed", 0)))});
+    s.dye = vec("dye", {0.2f, 1, 0.2f});
+    if (a.count("skins")) {
+        std::vector<std::string> models, skins;
+        for (auto& f : fs.list("models/players/", "/lower.md3")) models.push_back(f.substr(15, f.size() - 15 - 10));
+        std::sort(models.begin(), models.end());
+        for (size_t i = 0; i <= a["skins"].size();) {
+            size_t e = a["skins"].find(',', i);
+            if (e == std::string::npos) e = a["skins"].size();
+            skins.push_back(a["skins"].substr(i, e - i));
+            i = e + 1;
+        }
+        const int cols = 13, rows = int((models.size() + size_t(cols) - 1) / size_t(cols)) * int(skins.size());
+        Image all;
+        all.w = cols * W;
+        all.h = rows * H;
+        all.rgba.assign(size_t(all.w) * size_t(all.h) * 4, 255);
+        for (i64 end = nowNs() + 400000000LL; !r.pictureReady(s.picture) && nowNs() < end;) sleepUntilNs(nowNs() + 5000000);
+        int slow = 0;
+        for (size_t k = 0; k < skins.size(); k++)
+            for (size_t i = 0; i < models.size(); i++) {
+                const std::string d = "models/players/" + models[i] + "/";
+                auto wear = [&](Scene::Piece& p, const char* n) {
+                    p.model = d + n + ".md3";
+                    p.skin = d + n + "_" + skins[k] + ".skin";
+                    if (!fs.exists(p.skin)) p.skin = d + n + "_default.skin";
+                };
+                wear(s.legs, "lower");
+                wear(s.torso, "upper");
+                wear(s.head, "head");
+                for (int n = 0; n < 600 && !r.figureReady(s); n++) sleepUntilNs(nowNs() + 2000000);
+                slow += !r.figureReady(s);
+                for (int n = 0; n < 2; n++) { r.beginFrame(); r.renderScene(s); r.endFrame(); }
+                const std::string t = std::string(argv[1]) + ".cell.png";
+                r.capture(t);
+                Image im;
+                Bytes b;
+                if (FILE* f = fopen(t.c_str(), "rb")) { fseek(f, 0, SEEK_END); b.resize(size_t(ftell(f))); rewind(f); b.resize(fread(b.data(), 1, b.size(), f)); fclose(f); }
+                if (!decodeImage(b, "cell.png", im)) continue;
+                const int cx = int(i % size_t(cols)) * W, cy = (int(k) * rows / int(skins.size()) + int(i / size_t(cols))) * H;
+                for (int y = 0; y < std::min(im.h, H); y++) memcpy(&all.rgba[(size_t(cy + y) * size_t(all.w) + size_t(cx)) * 4], &im.rgba[size_t(y) * size_t(im.w) * 4], size_t(im.w) * 4);
+                remove(t.c_str());
+            }
+        printf("%d models, %d of them never got ready\n", int(models.size() * skins.size()), slow);
+        return savePng(argv[1], all.w, all.h, all.rgba.data()) ? 0 : 1;
+    }
     r.pictureReady(s.picture);
     for (i64 end = nowNs() + 400000000LL; !r.pictureReady(s.picture) && nowNs() < end;) sleepUntilNs(nowNs() + 5000000);
     for (int i = 0; i < 400 && !r.figureReady(s); i++) {

@@ -111,6 +111,7 @@ struct Scene {
     Piece legs, torso, head, gun;   // without legs nobody is there
     Vec3 at;
     float size = 1, round = 1;
+    Vec3 dye{1, 1, 1};   // what bright skins are coloured with, as it looks on the screen
     Vec3 eye;
     Axis look;
     float fov = 30, shiftX = 0, shiftY = 0;   // of its middle, in halves of the screen

@@ -187,9 +187,14 @@ public:
         if (std::fabs(m.x - to.x) + std::fabs(m.y - to.y) + std::fabs(m.w - to.w) < 0.3f) m = to;
         return m;
     }
-    static bool under(Rect mark, Rect q) {   // whether most of it lies under the marker
-        const float x = std::min(mark.x + mark.w, q.x + q.w) - std::max(mark.x, q.x), y = std::min(mark.y + mark.h, q.y + q.h) - std::max(mark.y, q.y);
-        return x > q.w * 0.5f && y > q.h * 0.5f;
+    // The marker, and once more what lies below it, dark: letters turn exactly where it covers them, also on its way.
+    // show(true) draws in dark whatever show(false) has drawn already.
+    template <class Show> void mark(Rect m, Show show) {
+        if (m.w <= 0 || m.h <= 0) return;
+        box(m, theme::hi);
+        clip(m);
+        show(true);
+        unclip();
     }
 
     void rule(float x, float y, float w) { box({x, y, w, 1}, theme::hair); }
@@ -236,9 +241,9 @@ public:
         if (on || warm) box(q, on ? theme::hi : theme::hover);
         return {on, warm, on ? theme::ink : theme::hi, on ? theme::ink : theme::dim, on ? theme::inkDim : theme::mute};
     }
-    // The same where a marker glides from line to line and is drawn already.
-    Line row(Rect q, Rect mark) {
-        const bool on = under(mark, q), warm = hot(q);
+    // The same for lists with a marker that glides, see mark(): once for what is there, once for what it covers.
+    Line tone(Rect q, bool on) {
+        const bool warm = hot(q);
         if (warm) touch(q);
         if (!on && warm) box(q, theme::hover);
         return {on, warm, on ? theme::ink : theme::hi, on ? theme::ink : theme::dim, on ? theme::inkDim : theme::mute};
@@ -287,6 +292,11 @@ public:
         for (char c : n) h = (h ^ u8(c)) * 16777619u;
         return int(h | 1);
     }
+
+    // Controls remember how far a movement is by this. In lists that scroll it is the setting they belong to: by their place on
+    // the screen every one would take over from its neighbour.
+    int scope = 0;
+    int spot(Rect q) const { return scope ? scope : int(q.x) * 4096 + int(q.y); }
 
     // Eased value per control: exponential approach, so it is smooth at any frame rate and interruptible.
     float anim(int i, float target, float ms = 70) {

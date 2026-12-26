@@ -124,7 +124,7 @@ bool loadImage(const Vfs& fs, std::string_view name, Image& o) {
     return !p.empty() && fs.read(p, b) && decodeImage(b, p, o);
 }
 
-bool savePng(const std::string& path, int w, int h, const u8* rgba) {
+bool savePng(const std::string& path, int w, int h, const u8* rgba, bool alpha) {
     auto* f = wic();
     if (!f) return false;
     Com<IWICStream> s;
@@ -137,15 +137,17 @@ bool savePng(const std::string& path, int w, int h, const u8* rgba) {
         || FAILED(e->Initialize(s.p, WICBitmapEncoderNoCache)) || FAILED(e->CreateNewFrame(&fr, nullptr))
         || FAILED(fr->Initialize(nullptr)) || FAILED(fr->SetSize(UINT(w), UINT(h))))
         return false;
-    WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR;
+    WICPixelFormatGUID pf = alpha ? GUID_WICPixelFormat32bppBGRA : GUID_WICPixelFormat24bppBGR;
     fr->SetPixelFormat(&pf);
-    Bytes row(size_t(w) * 3 * size_t(h));
+    const size_t n = alpha ? 4 : 3;
+    Bytes row(size_t(w) * n * size_t(h));
     for (size_t i = 0; i < size_t(w) * size_t(h); i++) {
-        row[i * 3] = rgba[i * 4 + 2];
-        row[i * 3 + 1] = rgba[i * 4 + 1];
-        row[i * 3 + 2] = rgba[i * 4];
+        row[i * n] = rgba[i * 4 + 2];
+        row[i * n + 1] = rgba[i * 4 + 1];
+        row[i * n + 2] = rgba[i * 4];
+        if (alpha) row[i * n + 3] = rgba[i * 4 + 3];
     }
-    return SUCCEEDED(fr->WritePixels(UINT(h), UINT(w) * 3, UINT(row.size()), row.data())) && SUCCEEDED(fr->Commit())
+    return SUCCEEDED(fr->WritePixels(UINT(h), UINT(w) * UINT(n), UINT(row.size()), row.data())) && SUCCEEDED(fr->Commit())
         && SUCCEEDED(e->Commit());
 }
 

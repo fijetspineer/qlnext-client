@@ -14,7 +14,7 @@ bool decodeImage(const Bytes& file, std::string_view name, Image& out);
 // Resolves a script path to a real file, trying the extensions the game uses.
 std::string resolveImage(const Vfs& fs, std::string_view name);
 bool loadImage(const Vfs& fs, std::string_view name, Image& out);
-bool savePng(const std::string& path, int w, int h, const u8* rgba);
+bool savePng(const std::string& path, int w, int h, const u8* rgba, bool alpha = false);
 
 enum class WaveFn : u8 { None, Sin, Square, Triangle, Sawtooth, InvSawtooth, Noise };
 struct Wave {

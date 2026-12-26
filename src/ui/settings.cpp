@@ -186,7 +186,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             T("Muzzle Light", "Firing guns light up the walls around them.", "cg_weaponLight"),
             T("Crosshair Names", "", "cg_enemyCrosshairNames"),
             T("Signs Over Players", "Writing, connection trouble and medals.", "cg_drawSprites"),
-            T("Hitbox Overlay", "In demos, while watching and on your own server. Never in matches against others.", "cg_showHitbox"),
+            T("Hitbox Overlay", "In demos, while watching and against bots. Never against other players.", "cg_showHitbox"),
             K("Hitbox Colour", "", "cg_hitboxColor", "cg_showHitbox"),
             H("Teammates"),
             T("Team Overlay", "", "cg_drawTeamOverlay"),
@@ -603,6 +603,8 @@ float Menu::settingRow(Rect q, const Setting& s) {
     const bool open = (s.type == Setting::Colour || s.type == Setting::Model || s.type == Setting::Picture) && colorVar_ == s.var;
     const float h = rowHeight(s), right = q.x + q.w - 16, cw = 340, y = q.y + 8;
     const Rect b{q.x, q.y, q.w, h};
+    struct Own { Ui& u; ~Own() { u.scope = 0; } } own{ui};
+    ui.scope = ui.id(s.var, 9);
     if (ui.moved && ui.hot(b)) focus_ = &s;
     const bool on = focus_ == &s;
     const float lit = ui.anim(ui.id(s.var, 5), on ? 1.0f : 0.0f, 36);
@@ -620,6 +622,7 @@ float Menu::settingRow(Rect q, const Setting& s) {
     else if (s.type == Setting::Toggle) {
         const bool v = !c->value.empty() && c->value != "0";
         if (ui.toggle(right, q.y + 12, v)) put(s, v ? "0" : "1");
+        if (s.var == "cg_showHitbox" && sh.isLive && !sh.game->net.ownServer) ui.text(Font::Body, kNote, right - 68, q.y + 15, "Not in this match", mute, 2);
     } else if (s.type == Setting::Button) {
         if (ui.button({right - 150, y - 1, 150, 36}, s.fmt)) startPlacing();
     } else if (s.type == Setting::Slider) {
@@ -1262,21 +1265,22 @@ void Menu::soundPane(Rect q) {
     const float rh = 48, off = ui.scroll(lv, float(it.size()) * rh, 9520);
     ui.clip(lv);
     const std::string cur = var(v);
-    Rect mark{};
-    for (size_t i = 0; i < it.size(); i++) if (cur == it[i].second) mark = ui.glide(9525, {q.x, float(i) * rh, q.w - 14, rh - 2});
-    mark.y += lv.y - off;
-    if (mark.w > 0) ui.box(mark, hi);
-    for (size_t i = 0; i < it.size(); i++) {
+    Rect m{};
+    for (size_t i = 0; i < it.size(); i++) if (cur == it[i].second) m = ui.glide(9525, {q.x, float(i) * rh, q.w - 14, rh - 2});
+    m.y += lv.y - off;
+    auto show = [&](bool on) { for (size_t i = 0; i < it.size(); i++) {
         const Rect b{q.x, lv.y + float(i) * rh - off, q.w - 14, rh - 2};
-        const auto l = ui.row(b, mark);
+        const auto l = ui.tone(b, on);
         ui.textFit(Font::Strong, kText, b.x + 16, b.y + 10, b.w - 60, it[i].first, l.a);
         if (l.warm || l.on) ui.icon("\uE768", 15, b.x + b.w - 24, b.y + 23, l.on ? ink : hi);   // press to hear it
-        if (ui.clicked(b)) {
+        if (!on && ui.clicked(b)) {
             set(v, it[i].second);
             if (var(sw) == "0" || var(sw).empty()) set(sw, "1");
             sh.game->previewSound(killSound_);
         }
-    }
+    } };
+    show(false);
+    ui.mark(m, show);
     ui.unclip();
 }
 

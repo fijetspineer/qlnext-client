@@ -24,7 +24,7 @@ cbuffer Part : register(b1) {
     float4 scroll;   // moves the texture; z, w: scale
     float round, relief, shine, rough;   // round: how much of the corners is smoothed away
     float glow, detail;
-    float holes, lacquer;   // its alpha cuts holes; it shows how much of the shiny ground is painted over
+    float holes, lacquer;   // see Showroom::Coat; tint is the dye, its w says where: 1 everywhere, 2 where the alpha says so
 };
 
 Texture2D tex0 : register(t0);
@@ -192,8 +192,11 @@ float tri(Texture2D t, float3 p, float3 n) {   // fine grain without seams
 float4 PsFig(FigOut i, bool face : SV_IsFrontFace) : SV_Target {
     float3 n = normalize(i.nrm), v = normalize(eye.xyz - i.wpos);
     float4 t = tex0.Sample(sWrap, i.uv);
-    if (holes > 0) clip(t.a - 0.5);
-    float3 base = lin(t.rgb) * tint.rgb;
+    float cover = 1;
+    if (holes > 0) { cover = saturate((t.a - 0.5) / max(fwidth(t.a), 1e-3) + 0.5); clip(cover - 0.02); }
+    float dye = tint.w > 1.5 ? smoothstep(0.42, 0.58, t.a) : tint.w;
+    float3 base = lin(t.rgb) * lerp(1, lin(tint.rgb), dye);
+    if (dot(n, v) < -0.25) n = -n;   // the back of something thin
     // its own painting tells where cloth folds and metal has edges
     float2 du = ddx(i.uv), dv = ddy(i.uv);
     float h0 = dot(t.rgb, kLuma), hx = dot(tex0.Sample(sWrap, i.uv + du).rgb, kLuma), hy = dot(tex0.Sample(sWrap, i.uv + dv).rgb, kLuma);
@@ -202,8 +205,9 @@ float4 PsFig(FigOut i, bool face : SV_IsFrontFace) : SV_Target {
     n = normalize(abs(det) * n - relief * sign(det) * ((hx - h0) * r1 + (hy - h0) * r2));
     float fine = tri(tex1, i.wpos * 0.11, n);
     float peak = max(t.r, max(t.g, t.b)), low = min(t.r, min(t.g, t.b)), grey = 1 - saturate((peak - low) / max(peak, 0.02) * 1.6);
-    float metal = saturate(grey * smoothstep(0.16, 0.55, peak)) * shine, bare = lacquer * (1 - t.a);
+    float metal = saturate(grey * smoothstep(0.16, 0.55, peak)) * shine, bare = lacquer > 1.5 ? 1 : lacquer * (1 - t.a);
     metal = lerp(metal, 1, bare);
+    metal *= 1 - 0.75 * dye;
     base = lerp(base, max(base, 0.16), bare);
     float a = clamp(rough + (fine - 0.5) * 0.35 * detail - metal * 0.12, 0.16, 1);
     a = lerp(a, 0.22, bare);
@@ -229,15 +233,15 @@ float4 PsFig(FigOut i, bool face : SV_IsFrontFace) : SV_Target {
     float3 g = glowAt.xyz - i.wpos;
     float far2 = dot(g, g), fall = 1 / (1 + far2 / (glowAt.w * glowAt.w * 0.08)) * saturate(1 - far2 / (glowAt.w * glowAt.w));
     c += lamp(n, v, g / sqrt(max(far2, 1e-3)), glowCol.rgb * fall, rest, f0, a, 0.35);
-    c += base * glow;
-    return float4(c, 1);
+    c += base * (glow + 0.30 * dye);   // bright skins shine a little by themselves
+    return float4(c, holes > 0 ? cover : t.a);
 }
 
 float4 PsShine(FigOut i) : SV_Target {   // lies on the picture as light
     float3 v = normalize(eye.xyz - i.wpos);
     float4 t = tex0.Sample(sWrap, i.uv);
     if (holes > 0) clip(t.a - 0.5);
-    float3 c = lin(t.rgb) * tint.rgb * glow;
+    float3 c = lin(t.rgb) * lerp(1, lin(tint.rgb), min(tint.w, 1)) * glow;
     [branch] if (relief > 0) {   // a reflection instead
         float3 r = reflect(-v, normalize(i.nrm)), q = float3(dot(r, right.xyz), dot(r, up.xyz), dot(r, front.xyz));
         c = texA.SampleLevel(sEdge, saturate(0.5 + float2(q.x, -q.y) * 0.45), 2).rgb * plateK.z * 0.5

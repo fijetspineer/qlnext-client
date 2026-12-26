@@ -33,6 +33,9 @@ void ClientGame::pose(Scene& s, const std::string& who, int weapon, double t, bo
     s.size = m->bbScale;
     s.at = {0, 0, (m->bbScale - 1) * 24};
     s.round = model == "orbb" ? 0.6f : 1.0f;
+    // Everybody sees bright skins in the colours of their own settings. Here they get your rail colour.
+    const Color c = crosshairWheel(con_.find("color1")->i);
+    s.dye = Vec3{float(c.r), float(c.g), float(c.b)} * (1 / 255.0f);
 }
 
 std::string ClientGame::weaponPath(int w) {

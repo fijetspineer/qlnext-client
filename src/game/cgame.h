@@ -546,6 +546,7 @@ private:
     std::vector<ScoreLine> scores_;
     int crossClient_ = -1;
     double crossTime_ = -1e9;
+    u32 hitboxEdits_ = 0;
     float hudScale_ = 1;
     std::vector<float> speeds_;   // of the last five seconds
     double speedAt_ = 0;

@@ -224,7 +224,7 @@ void registerGameVars(Console& con) {
         {"cg_gibs", "1", ""},
         {"cg_hitTiming", "1",
             "1 plays hit sounds the moment your shot touches an enemy on screen, 0 waits for the server"},
-        {"cg_showHitbox", "0", "true hitbox in demos, while spectating and on your own server"},
+        {"cg_showHitbox", "0", "true hitbox in demos, while watching and against bots, never against other players"},
         {"cg_hitboxColor", "0xff3c3cff", ""},
         {"cg_gunBob", "1", "weapon sway"},
         {"cg_muzzleFlash", "1", "the flash at your own weapon"},
@@ -2619,6 +2619,9 @@ void ClientGame::render(double t, double ms) {
     previewing_ = false;
     now_ = t;
     hudScale_ = std::clamp(con_.find("cg_hudScale")->f, 0.5f, 2.0f);
+    if (const Cvar* h = con_.find("cg_showHitbox"); h->edits != std::exchange(hitboxEdits_, h->edits)   // switched on where it stays off: say why
+        && h->i && net.live && !net.ownServer && pred_.pm_type != PM_SPECTATOR && !(pred_.pm_flags & PMF_FOLLOW))
+        print("Hitboxes show in demos, while watching and against bots, never against other players.");
     r_.beginFrame();
     if (!ready()) {
         r_.rect(0, 0, float(r_.width()), float(r_.height()), {12, 12, 14, 255});

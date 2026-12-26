@@ -953,6 +953,28 @@ int main(int argc, char** argv) {
     game.lastAim = followLate(48);
     frame(5);
     useStyle(con, kMapStyles[3].commands);
+    if (part == "scroll") {   // a list while it moves: every control has to keep its own state
+        con.set("ui_advanced", "1");
+        menu.open(Menu::Settings);
+        menu.tab = Menu::Sound;
+        ui.mouse = {-50, -50};
+        frame(60);
+        for (int i = 0; i < 4; i++) {
+            ui.scrollTo(530 + Menu::Sound * 10, float(i + 1) * 260);
+            frame(2);
+            check(r.capture(out + strf("scroll%d.png", i)), "picture");
+            frame(40);
+        }
+        menu.tab = Menu::Hud;   // and the next page right after it
+        frame(2);
+        check(r.capture(out + "scroll4.png"), "picture");
+        for (const std::string who : {"keel/bright", "bones/bright"}) {   // your fighter in the skin that takes a colour
+            con.set("model", who);
+            menu.tab = Menu::Player;
+            shot(who.substr(0, who.find('/')));
+        }
+        return fails ? 1 : 0;
+    }
     if (part == "home") {   // the first page, with several arenas
         for (int i : {1, 4}) {
             menu.open(Menu::Home);

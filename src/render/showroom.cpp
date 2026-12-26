@@ -9,7 +9,7 @@ namespace {
         float eye[4], right[4], up[4], front[4], keyDir[4], keyCol[4], backDir[2][4], backCol[2][4], glowAt[4], glowCol[4], sky[4], ground[4],
             plateA[4], plateB[4], plateK[4], tone[4], lens[4], size[4], veil[4], haze[4], sun[4];
     };
-    struct PartCb { float tint[4], scroll[4], round, relief, shine, rough, glow, detail, holes, lacquer; };
+    struct PartCb { float tint[4], scroll[4], round, relief, shine, rough, glow, detail, holes, lacquer; };   // tint: the dye, and how it is used
     void set(float* o, Vec3 v, float w = 0) { o[0] = v.x; o[1] = v.y; o[2] = v.z; o[3] = w; }
     void set(float* o, float a, float b, float c, float d) { o[0] = a; o[1] = b; o[2] = c; o[3] = d; }
 
@@ -97,6 +97,12 @@ void Showroom::start(ID3D11Device* dev, ID3D11DeviceContext1* ctx, const Vfs* fs
     t.BlendOp = t.BlendOpAlpha = D3D11_BLEND_OP_ADD;
     t.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
     dev->CreateBlendState(&b, &add_);
+    t.SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    t.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    dev->CreateBlendState(&b, &over_);
+    t.BlendEnable = FALSE;
+    b.AlphaToCoverageEnable = TRUE;   // smooth edges on holes
+    dev->CreateBlendState(&b, &holes_);
 }
 
 void Showroom::target(Target& t, DXGI_FORMAT f, int w, int h, int samples) {
@@ -389,19 +395,43 @@ const std::vector<Showroom::Coat>& Showroom::coats(const std::string& name) {   
     if (!fresh) return v;
     const Material m = lib_->compile(*fs_, name, Surface::Model);
     if (m.nodraw) return v;
-    bool ground = false;   // something shiny lies below the painting
+    Paint* ground = nullptr;   // something shiny lies below the painting
+    bool shape = false;
     for (auto& s : m.stages) {
         if (s.images.empty() || resolveImage(*fs_, s.images[0]).empty()) continue;
+        const bool adds = s.blended && s.dst == Blend::One, mirror = s.tcGen == TcGen::Environment, test = s.alphaTest != AlphaTest::None,
+            paints = s.blended && s.dst == Blend::InvSrcAlpha;
         Coat c;
-        const bool adds = s.blended && s.dst == Blend::One, mirror = s.tcGen == TcGen::Environment;
-        if (mirror && !adds) { ground = true; continue; }
-        c.holes = s.alphaTest != AlphaTest::None;
-        c.lacquer = ground && s.blended && s.src == Blend::SrcAlpha;
-        c.kind = mirror ? 2 : adds ? 1 : 0;
-        if (!c.kind) std::erase_if(v, [](const Coat& o) { return !o.kind; });   // the last painting is on top
         c.tex = figureTexture(s.images[0]);
-        c.glow = adds ? s.rgbWave.fn == WaveFn::None ? 1.0f : std::max(s.rgbWave.base, 0.4f) : 0;
+        c.dyed = s.rgbGen == RgbGen::Entity;
+        c.holes = test;
+        c.late = shape;
+        if (adds) {
+            c.kind = mirror ? Mirror : Light;
+            c.late = true;
+            c.glow = s.rgbWave.fn == WaveFn::None ? 1.0f : std::max(s.rgbWave.base, 0.4f);
+        } else if (mirror) {
+            if (!shape) ground = c.tex;
+            continue;
+        } else if (paints) {
+            if (ground && !shape) { c.lacquer = 1; shape = true; }
+            else { c.kind = Over; c.late = true; }
+        } else if (test && shape) {   // bright skins: the same painting again, in your colour where its alpha says so
+            Coat* same = nullptr;
+            for (auto& o : v) if (o.kind == Solid && o.tex == c.tex && !o.holes) same = &o;
+            if (same && c.dyed) { same->dyed = 2; continue; }
+        } else {   // covers whatever was painted before
+            v.clear();
+            c.late = false;
+            shape = true;
+        }
         v.push_back(c);
+    }
+    if (ground && !shape) {   // glasses and the like: nothing but shine
+        Coat c;
+        c.tex = ground;
+        c.lacquer = 2;
+        v.insert(v.begin(), c);
     }
     return v;
 }
@@ -499,14 +529,14 @@ void Showroom::draw(const Scene& s, ID3D11RenderTargetView* to, int w, int h) {
             for (u32 i : q.idx) idx.push_back(base + i);
             for (auto& k : coats(mat)) {
                 if (!ready(*k.tex) || !k.tex->srv) continue;
-                Piece x{first, u32(q.idx.size()), k.tex->srv.p, k.kind, {}};
+                Piece x{first, u32(q.idx.size()), k.tex->srv.p, k.kind, k.late, {}};
                 PartCb pc{};
-                set(pc.tint, 1, 1, 1, 1);
+                set(pc.tint, s.dye, float(k.dyed));
                 pc.holes = k.holes;
                 pc.lacquer = k.lacquer;
                 set(pc.scroll, 0, 0, 1, 1);
                 pc.round = gun ? 0 : s.round;
-                pc.relief = k.kind == 2 ? 1 : k.kind ? 0 : gun ? 0.30f : 0.26f;
+                pc.relief = k.kind == Mirror ? 1 : k.kind == Light ? 0 : gun ? 0.30f : 0.26f;
                 pc.shine = gun ? 1.0f : 0.6f;
                 pc.rough = gun ? 0.42f : 0.64f;
                 pc.glow = k.glow;
@@ -643,16 +673,17 @@ void Showroom::draw(const Scene& s, ID3D11RenderTargetView* to, int w, int h) {
         c->VSSetShader(vsFig_.p, nullptr, 0);
         c->HSSetShader(hs_.p, nullptr, 0);
         c->DSSetShader(ds_.p, nullptr, 0);
-        for (int kind = 0; kind < (shadow ? 1 : 3); kind++)
+        for (int late = 0; late < (shadow ? 1 : 2); late++)
             for (auto& p : pieces) {
-                if (p.kind != kind) continue;
+                if (p.late != bool(late)) continue;
                 put(part_.p, p.part, sizeof(PartCb));
                 if (!shadow) {
+                    const bool lit = p.kind == Solid || p.kind == Over, cut = reinterpret_cast<const PartCb*>(p.part)->holes > 0;
                     ID3D11ShaderResourceView* t[2] = {p.tex, grain_.p};
                     c->PSSetShaderResources(0, 2, t);
-                    c->PSSetShader(kind ? psShine_.p : psFig_.p, nullptr, 0);
-                    c->OMSetBlendState(kind ? add_.p : nullptr, nullptr, ~0u);
-                    c->OMSetDepthStencilState(kind ? look_.p : solid_.p, 0);
+                    c->PSSetShader(lit ? psFig_.p : psShine_.p, nullptr, 0);
+                    c->OMSetBlendState(p.kind == Over ? over_.p : lit ? cut ? holes_.p : nullptr : add_.p, nullptr, ~0u);
+                    c->OMSetDepthStencilState(p.kind == Solid ? solid_.p : look_.p, 0);
                 }
                 c->DrawIndexed(p.count, p.first, 0);
             }

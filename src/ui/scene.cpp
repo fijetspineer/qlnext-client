@@ -1,5 +1,6 @@
 // What stands behind the pages, the bar at the top, and the first page.
 #include "ui/menu.h"
+#include "ui/logo.h"
 using namespace theme;
 
 // ---- the scene -----------------------------------------------------------------------------------------------------------
@@ -173,6 +174,16 @@ std::vector<int> Menu::pagesNow() const {
     return {Home, Play, Stats, Demos, Settings};
 }
 
+void Menu::logo(float x, float y, float height) {
+    const int px = std::max(int(std::round(height * ui.s)), 8);
+    if (px != logo_.px) {
+        const Image im = drawLogo(px);
+        logo_ = {px, im.w, im.h, ui.r.addPicture(im.w, im.h, im.rgba.data())};
+    }
+    if (logo_.id >= 0)   // pixel for pixel
+        ui.r.image(std::round(x * ui.s) - 1 + ui.ox, std::round(y * ui.s) - 1 + ui.oy, float(logo_.w), float(logo_.h), logo_.id, ui.seen({255, 255, 255, 255}));
+}
+
 void Menu::topBar() {
     static const std::map<int, const char*> names = {{Home, "Play"}, {Play, "Servers"}, {Match, "Match"}, {Stats, "Stats"}, {Demos, "Demos"}, {Settings, "Settings"}};
     const auto pages = pagesNow();
@@ -189,10 +200,9 @@ void Menu::topBar() {
     if (sh.inGame) {
         if (ui.button({kEdge - 16, 26, 196, 50}, sh.isLive ? "Game" : "Demo", Ui::Primary, true, "Esc")) sh.resume();
         x = kEdge + 224;
-    } else {   // the name, with a stroke of lightning
-        for (auto& [x0, y0, x1, y1] : {std::array<float, 4>{x + 13, 28, x + 3, 52}, {x + 3, 51, x + 15, 49}, {x + 15, 48, x + 5, 74}}) ui.line(x0, y0, x1, y1, 4, accent);
-        ui.caps(Font::Display, 38, x + 32, 28, "qlnext", hi, 0, 0.05f);
-        x += tight ? 200 : 236;
+    } else {
+        logo(x, 34, 30);
+        x += tight ? 214 : 250;
     }
     const float size = 25, gap = tight ? 30 : 44;
     float ux = 0, uw = 0;
@@ -264,17 +274,19 @@ void Menu::columnItems(const std::vector<Item>& items, int sel) {   // what the 
     std::vector<Rect> at;
     float y = q.y;
     for (auto& i : items) { if (i.gap) y += 16; at.push_back({q.x, y, q.w, h - 2}); y += h; }
-    Rect m;
-    if (sel >= 0) { m = ui.glide(9200 + page, at[size_t(sel)]); ui.box(m, hi); }
     int to = -1;
-    for (size_t k = 0; k < items.size(); k++) {
-        const Rect& b = at[k];
-        const bool on = sel >= 0 && Ui::under(m, b), warm = ui.hot(b);
-        if (warm && !on) ui.box(b, hover);
-        ui.textFit(Font::Strong, kText, b.x + 16, b.y + b.h / 2 - 12.5f, b.w - (items[k].note.empty() ? 28 : 72), items[k].name, on ? ink : warm ? hi : dim);
-        if (!items[k].note.empty()) ui.text(Font::Strong, kNote, b.x + b.w - 14, b.y + b.h / 2 - 11, items[k].note, on ? inkDim : mute, 2);
-        if (ui.clicked(b) && int(k) != sel) to = int(k);
-    }
+    auto show = [&](bool on) {
+        for (size_t k = 0; k < items.size(); k++) {
+            const Rect& b = at[k];
+            const bool warm = !on && ui.hot(b);
+            if (warm && int(k) != sel) ui.box(b, hover);
+            ui.textFit(Font::Strong, kText, b.x + 16, b.y + b.h / 2 - 12.5f, b.w - (items[k].note.empty() ? 28 : 72), items[k].name, on ? ink : warm ? hi : dim);
+            if (!items[k].note.empty()) ui.text(Font::Strong, kNote, b.x + b.w - 14, b.y + b.h / 2 - 11, items[k].note, on ? inkDim : mute, 2);
+            if (!on && ui.clicked(b) && int(k) != sel) to = int(k);
+        }
+    };
+    show(false);
+    if (sel >= 0) ui.mark(ui.glide(9200 + page, at[size_t(sel)]), show);
     if (to >= 0) openItem(to);
 }
 

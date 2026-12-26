@@ -318,15 +318,14 @@ void Menu::playPage() {
     if (int k = si; listKeys(k, int(v.size()), 501, rh, lv.h)) { si = k; selected_ = v[size_t(k)]->address; }
     const float off = ui.scroll(lv, float(v.size()) * rh, 501);
     ui.clip(lv);
-    Rect mark{q.x, 0, q.w - 10, 0};
-    if (si >= 0) { mark = ui.glide(9400, {q.x, float(si) * rh, q.w - 10, rh - 2}); mark.y += lv.y - off; ui.box(mark, hi); }
-    for (size_t i = size_t(std::max(off / rh, 0.0f)); i < v.size(); i++) {
+    bool joins = false;
+    auto show = [&](bool on) { for (size_t i = size_t(std::max(off / rh, 0.0f)); i < v.size(); i++) {
         const float ry = lv.y + float(i) * rh - off;
         if (ry > lv.y + lv.h) break;
         auto& s = *v[i];
         const Rect b{q.x, ry, q.w - 10, rh - 2};
         const bool nobody = s.humans() == 0, full = s.humans() >= s.maxPlayers;
-        const auto l = ui.row(b, mark);
+        const auto l = ui.tone(b, on);
         const Color c1 = nobody ? l.c : l.a;
         float right = cm - 16;
         if (s.password || favs_.count(s.address)) { right -= 20; ui.icon(s.password ? "\uE72E" : "\uE735", 15, right + 8, ry + 24, l.c); }
@@ -340,16 +339,19 @@ void Menu::playPage() {
         const float w = ui.text(Font::Body, kText, cp, ry + 11, strf(" / %d", s.maxPlayers), l.c, 2);
         ui.text(Font::Strong, kText, cp - w, ry + 11, std::to_string(s.humans()), l.on ? l.a : full ? warn : c1, 2);
         ui.text(Font::Strong, kText, cl, ry + 11, std::to_string(s.ping), l.on ? l.a : pingColor(s.ping, nobody ? l.c : l.b), 2);
-        if (ui.clicked(b)) {
-            if (lastClick_ == s.address && ui.doubleClick) {
-                ui.unclip();
-                sh.connect(s.address);
-                return;
-            }
+        if (!on && ui.clicked(b)) {
+            joins = lastClick_ == s.address && ui.doubleClick;
             selected_ = lastClick_ = s.address;
         }
+    } };
+    show(false);
+    if (si >= 0) {
+        Rect m = ui.glide(9400, {q.x, float(si) * rh, q.w - 10, rh - 2});
+        m.y += lv.y - off;
+        ui.mark(m, show);
     }
     ui.unclip();
+    if (joins) { sh.connect(selected_); return; }
     if (v.empty())
         ui.text(Font::Body, kText, cn, lv.y + 12, sh.browser->busy() ? "Asking the servers" : !f.empty() ? "No server has that in its name, map or address." : filter_ == 5
             ? "No favourites yet. Press F on a server to keep it here." : empty ? "Everybody is somewhere else right now." : "No servers of this kind right now.", mute);
@@ -635,29 +637,28 @@ void Menu::demosPage(Rect q) {
     if (listKeys(si, int(demos_.size()), 504, rh, lv.h) || demoSel_.empty()) demoSel_ = demos_[size_t(si)].path;
     const float off = ui.scroll(lv, float(demos_.size()) * rh, 504);
     ui.clip(lv);
-    Rect mark = ui.glide(9410, {q.x, float(si) * rh, q.w - 10, rh - 2});
-    mark.y += lv.y - off;
-    ui.box(mark, hi);
-    for (size_t i = size_t(std::max(off / rh, 0.0f)); i < demos_.size(); i++) {
+    bool plays = false;
+    auto show = [&](bool on) { for (size_t i = size_t(std::max(off / rh, 0.0f)); i < demos_.size(); i++) {
         const float ry = lv.y + float(i) * rh - off;
         if (ry > lv.y + lv.h) break;
         auto& d = demos_[i];
         const Rect b{q.x, ry, q.w - 10, rh - 2};
-        const auto l = ui.row(b, mark);
+        const auto l = ui.tone(b, on);
         ui.textFit(Font::Strong, kText, cm, ry + 11, ct - cm - 16, d.map, l.a);
         ui.text(Font::Body, kText, ct, ry + 11, d.mode, l.b);
         ui.text(Font::Body, kText, cw, ry + 11, ago(d.time), l.b);
         ui.text(Font::Body, kText, cs, ry + 11, d.mb < 1 ? strf("%.0f KB", d.mb * 1024) : strf("%.1f MB", d.mb), l.b, 2);
-        if (ui.clicked(b)) {
-            if (demoSel_ == d.path && ui.doubleClick) {
-                ui.unclip();
-                sh.playDemo(d.path);
-                return;
-            }
+        if (!on && ui.clicked(b)) {
+            plays = demoSel_ == d.path && ui.doubleClick;
             demoSel_ = d.path;
         }
-    }
+    } };
+    show(false);
+    Rect m = ui.glide(9410, {q.x, float(si) * rh, q.w - 10, rh - 2});
+    m.y += lv.y - off;
+    ui.mark(m, show);
     ui.unclip();
+    if (plays) { sh.playDemo(demoSel_); return; }
     const auto& d = demos_[size_t(si)];
     if (d.installed) picture_ = d.map;
     auto in2 = ui.enter(110, 40, 0, 320);

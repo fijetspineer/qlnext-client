@@ -57,7 +57,7 @@ void Ui::cap(float right, float cy, std::string_view k, Color c, Color edge) {
 bool Ui::button(Rect q, std::string_view label, Kind k, bool enabled, std::string_view shortcut) {
     const bool h = enabled && hot(q);
     if (h) { touch(q); main_ = k == Primary; }
-    const float t = anim(id("button", int(q.x) * 4096 + int(q.y) + int(label.size())), h ? 1.0f : 0.0f, 32), cut = k == Primary ? std::min(q.h * 0.30f, 20.0f) : 0;
+    const float t = anim(id("button", spot(q) + int(label.size())), h ? 1.0f : 0.0f, 32), cut = k == Primary ? std::min(q.h * 0.30f, 20.0f) : 0;
     Color fg = k == Danger ? bad : hi;
     if (!enabled) {
         plate(q, panel, cut);
@@ -104,7 +104,7 @@ bool Ui::toggle(float right, float y, bool on) {   // off to the left and dark, 
     const Rect q{right - 54, y, 54, 26}, r0{q.x - 10, q.y - 10, q.w + 20, q.h + 20};
     const bool h = hot(r0);
     if (h) touch(r0);
-    const float k = anim(id("switch", int(q.x) * 4096 + int(q.y)), on ? 1.0f : 0.0f, 34), t = anim(id("switchh", int(q.x) * 4096 + int(q.y)), h ? 1.0f : 0.0f, 30);
+    const float k = anim(id("switch", spot(q)), on ? 1.0f : 0.0f, 34), t = anim(id("switchh", spot(q)), h ? 1.0f : 0.0f, 30);
     plate(q, mix(mix(Color{255, 255, 255, 34}, {255, 255, 255, 70}, t), hi, k), 7, 5);
     plate({q.x + 3 + k * 26, q.y + 3, 22, 20}, mix(mix(dim, hi, t), ink, k), 5, 5);
     return h && pressed;
@@ -114,15 +114,22 @@ int Ui::segments(Rect q, const std::vector<std::string>& opt, int sel) {
     int out = -1;
     box(q, {255, 255, 255, 22});
     const float w = q.w / float(opt.size()), size = std::clamp(q.h * 0.46f, 18.0f, 20.0f);
-    Rect m{q.x, q.y, 0, q.h};
-    if (sel >= 0) { m = glide(id("segments", int(q.x) * 4096 + int(q.y)), {q.x + float(sel) * w, q.y, w, q.h}); box(m, hi); }
-    for (size_t n = 0; n < opt.size(); n++) {
-        const Rect c{q.x + float(n) * w, q.y, w, q.h};
-        const bool on = sel >= 0 && under(m, c), ho = hot(c);
-        if (ho) touch(c);
-        if (ho && !on) box(c, hover);
-        textFit(Font::Strong, size, c.x + w / 2, c.y + c.h / 2 - size * 0.58f, w - 12, opt[n], on ? ink : ho ? hi : dim, 1);
-        if (ho && pressed && int(n) != sel) out = int(n);
+    auto show = [&](bool on) {
+        for (size_t n = 0; n < opt.size(); n++) {
+            const Rect c{q.x + float(n) * w, q.y, w, q.h};
+            const bool ho = !on && hot(c);
+            if (ho) touch(c);
+            if (ho && int(n) != sel) box(c, hover);
+            textFit(Font::Strong, size, c.x + w / 2, c.y + c.h / 2 - size * 0.58f, w - 12, opt[n], on ? ink : ho ? hi : dim, 1);
+            if (ho && pressed && int(n) != sel) out = int(n);
+        }
+    };
+    show(false);
+    if (sel >= 0) {   // measured from the control, so it stays on it when that moves
+        Rect m = glide(id("segments", spot(q)), {float(sel) * w, 0, w, q.h});
+        m.x += q.x;
+        m.y += q.y;
+        mark(m, show);
     }
     return out;
 }
@@ -159,16 +166,24 @@ int Ui::choice(float x, float y, const std::vector<std::string>& opt, int sel, f
     const float x0 = x;
     for (auto& o : opt) { at.push_back({x, y, width(Font::Strong, size, o) + pad * 2, h}); x += at.back().w; }
     box({x0, y, x - x0, h}, {255, 255, 255, 14});
-    Rect m;
-    if (sel >= 0 && size_t(sel) < at.size()) { m = glide(id("choice", int(x0) * 4096 + int(y)), at[size_t(sel)]); box(m, hi); }
     int out = -1;
-    for (size_t n = 0; n < opt.size(); n++) {
-        const Rect& c = at[n];
-        const bool on = m.w > 0 && under(m, c), ho = hot(c);
-        if (ho) touch(c);
-        if (ho && !on) box(c, hover);
-        text(Font::Strong, size, c.x + c.w / 2, y + h / 2 - size * 0.58f, opt[n], on ? ink : ho ? hi : dim, 1);
-        if (ho && pressed && int(n) != sel) out = int(n);
+    auto show = [&](bool on) {
+        for (size_t n = 0; n < opt.size(); n++) {
+            const Rect& c = at[n];
+            const bool ho = !on && hot(c);
+            if (ho) touch(c);
+            if (ho && int(n) != sel) box(c, hover);
+            text(Font::Strong, size, c.x + c.w / 2, y + h / 2 - size * 0.58f, opt[n], on ? ink : ho ? hi : dim, 1);
+            if (ho && pressed && int(n) != sel) out = int(n);
+        }
+    };
+    show(false);
+    if (sel >= 0 && size_t(sel) < at.size()) {
+        const Rect& to = at[size_t(sel)];
+        Rect m = glide(id("choice", spot({x0, y, 0, 0})), {to.x - x0, 0, to.w, to.h});
+        m.x += x0;
+        m.y += y;
+        mark(m, show);
     }
     return out;
 }
@@ -201,7 +216,7 @@ bool Ui::slider(Rect q, float& v, float lo, float top, float step, int i, const 
         const float k = std::clamp((at().x - tx) / tw, 0.0f, 1.0f), n = std::round((lo + k * (top - lo)) / step) * step;
         if (n != v) { v = std::clamp(n, lo, top); ch = true; }
     } else if (h && wheel != 0 && key == "CTRLWHEEL") { v = std::clamp(v + (wheel > 0 ? step : -step), lo, top); ch = true; }
-    const float k = std::clamp((v - lo) / (top - lo), 0.0f, 1.0f), t = anim(i + 77, h || d ? 1.0f : 0.0f, 30);
+    const float k = std::clamp((v - lo) / (top - lo), 0.0f, 1.0f), t = anim(id("slide", i), h || d ? 1.0f : 0.0f, 30);
     // the number is the exact way in, so it looks like something to type into
     box(val, typing ? ink : over ? hover : Color{255, 255, 255, 22}, 0, typing ? hi : clear, 2);
     if (typing)
@@ -226,7 +241,7 @@ bool Ui::field(Rect q, std::string& v, std::string_view hint) {
     }
     if (h) touch(q);
     box(q, e ? Color{0, 0, 0, 150} : h ? hover : Color{255, 255, 255, 22});
-    const float k = anim(id("field", int(q.x) * 4096 + int(q.y)), e ? 1.0f : 0.0f, 40);   // a line runs along below it while you type
+    const float k = anim(id("field", int(reinterpret_cast<uintptr_t>(&v) >> 3)), e ? 1.0f : 0.0f, 40);   // a line runs along below it while you type
     box({q.x, q.y + q.h - 2, q.w, 2}, h || e ? theme::hair : clear);
     if (k > 0) box({q.x, q.y + q.h - 2, q.w * k, 2}, hi);
     clip({q.x + 14, q.y, q.w - 26, q.h});
@@ -251,7 +266,7 @@ float Ui::scroll(Rect v, float content, int i) {
     const float mx = std::max(content - v.h, 0.0f);
     float& to = scrollTo_[i];
     if (hot(v) && wheel != 0 && key != "CTRLWHEEL") to -= wheel * 120;
-    if (mx <= 0) { to = 0; return anim(i + 8, 0, 45); }
+    if (mx <= 0) { to = 0; return anim(id("scroll", i), 0, 45); }
     const float th = std::max(v.h * v.h / content, 44.0f), bx = v.x + v.w - 6;
     const Rect grabArea{bx - 8, v.y, 22, v.h};
     const bool h = hot(grabArea);
@@ -262,8 +277,8 @@ float Ui::scroll(Rect v, float content, int i) {
     }
     if (drag_ == i && down) to = std::clamp((at().y - grab_ - v.y) / (v.h - th), 0.0f, 1.0f) * mx;
     to = std::clamp(to, 0.0f, mx);
-    const float p = anim(i + 8, to, 45);
-    const float t = anim(i + 9, h || drag_ == i ? 1.0f : 0.0f, 40);
+    const float p = anim(id("scroll", i), to, 45);
+    const float t = anim(id("scrollbar", i), h || drag_ == i ? 1.0f : 0.0f, 40);
     box({bx + 2, v.y, 2, v.h}, {255, 255, 255, 16});
     box({bx + 1 - t, v.y + (v.h - th) * (p / mx), 4 + 2 * t, th}, mix(Color{255, 255, 255, 90}, hi, t));
     return std::round(p * s) / s;

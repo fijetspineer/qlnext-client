@@ -155,15 +155,12 @@ void Menu::statsPage(Rect q) {
         fightSel_ = si;
         const float off = ui.scroll(lv, float(N) * rh, 503);
         ui.clip(lv);
-        Rect mark = ui.glide(9420, {q.x, float(si) * rh, q.w - 10, rh - 2});
-        mark.y += lv.y - off;
-        ui.box(mark, hi);
-        for (size_t k = size_t(std::max(off / rh, 0.0f)); k < N; k++) {
+        auto show = [&](bool on) { for (size_t k = size_t(std::max(off / rh, 0.0f)); k < N; k++) {
             const float ry = lv.y + float(k) * rh - off;
             if (ry > lv.y + lv.h) break;
             auto& x = f[N - 1 - k];
             const Rect b{q.x, ry, q.w - 10, rh - 2};
-            const auto l = ui.row(b, mark);
+            const auto l = ui.tone(b, on);
             ui.textFit(Font::Strong, kText, q.x + 16, ry + 9, q.w * 0.28f, l.on ? stripColors(x.opponent) : x.opponent, l.a);
             ui.text(Font::Strong, kText, c[0], ry + 9, strf("%.0f%%", double(x.accuracy())), l.a, 2);
             ui.text(Font::Strong, kText, c[1], ry + 9, x.theirShots > 0 ? strf("%.0f%%", double(x.theirAccuracy())) : "", l.b, 2);
@@ -171,8 +168,12 @@ void Menu::statsPage(Rect q) {
             ui.text(Font::Strong, kText, c[3], ry + 9, std::to_string(x.streak), l.b, 2);
             ui.text(Font::Strong, kText, c[4], ry + 9, x.won > 0 ? "Won" : x.won < 0 ? "Lost" : "Broke off",
                 l.on ? ink : x.won > 0 ? good : x.won < 0 ? bad : mute, 2);
-            if (ui.clicked(b)) fightSel_ = int(k);
-        }
+            if (!on && ui.clicked(b)) fightSel_ = int(k);
+        } };
+        show(false);
+        Rect m = ui.glide(9420, {q.x, float(si) * rh, q.w - 10, rh - 2});
+        m.y += lv.y - off;
+        ui.mark(m, show);
         ui.unclip();
     }
     // right: the shots of the last fight and what they say

@@ -211,6 +211,8 @@ private:
     u32 dice_ = 77;
     float rnd();   // 0 to 1
     double stageAt_ = 0, nextSpark_ = 0, sparkEnd_ = 0;
+    void logo(float x, float y, float height);   // y: top of the capitals
+    struct { int px = 0, w = 0, h = 0, id = -1; } logo_;
     // home
     std::vector<std::string> cards_;
     int card_ = 0;

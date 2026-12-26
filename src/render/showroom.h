@@ -42,10 +42,18 @@ private:
         std::vector<Tag> tags;
     };
     struct Vert { Vec3 pos, nrm; Vec2 uv; };
-    struct Piece { u32 first, count; ID3D11ShaderResourceView* tex; int kind; float part[20]; };   // kind: 0 solid, 1 light, 2 reflection
+    struct Piece { u32 first, count; ID3D11ShaderResourceView* tex; int kind; bool late; float part[20]; };
     struct Paint { View srv; std::future<Image> loading; bool done = false; };
     struct Body { std::unique_ptr<Mesh> mesh; std::future<std::unique_ptr<Mesh>> loading; bool asked = false; };
-    struct Coat { Paint* tex; int kind = 0; float glow = 0; bool holes = false, lacquer = false; };   // one layer of a surface
+    // One layer of a surface. The first solid one makes the shape, everything after it lies on that in its order.
+    enum { Solid, Over, Light, Mirror };   // Over: painted on with its own transparency
+    struct Coat {
+        Paint* tex;
+        int kind = Solid;
+        bool late = false, holes = false;   // drawn after all shapes; its alpha cuts holes
+        float glow = 0, lacquer = 0;   // lacquer 1: its alpha says how much of the shiny ground is painted over, 2: nothing is
+        int dyed = 0;   // 1 all of it, 2 only where its alpha says so
+    };
     struct Shots { Image large, small; };
     struct Plate { View srv; std::future<Shots> loading; bool asked = false; u64 used = 0; Image small; int smallId = -1; };
     static std::unique_ptr<Mesh> readMesh(const Vfs& fs, const std::string& name);
@@ -74,7 +82,7 @@ private:
     Ref<ID3D11SamplerState> wrap_, edge_, cmp_;
     Ref<ID3D11RasterizerState> raster_, slope_;
     Ref<ID3D11DepthStencilState> solid_, look_, off_, near_;
-    Ref<ID3D11BlendState> add_;
+    Ref<ID3D11BlendState> add_, over_, holes_;
     Target many_, whole_, shade_, copy_;
     std::array<Target, 7> chain_;
     std::array<Target, 5> frost_;
