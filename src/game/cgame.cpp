@@ -269,6 +269,7 @@ void registerGameVars(Console& con) {
         {"s_beamHum", "1", "lightning gun hum"},
         {"s_steps", "1", "footsteps and landing"},
         {"s_voices", "1", "pain, jumps, taunts"},
+        {"cg_ownPain", "1", "your own voice when you are hurt, as in Quake Live"},
         {"s_items", "1", "pickups and respawns"},
         {"s_other", "1", "teleporters, jump pads, messages"}
     })
@@ -965,7 +966,10 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
     case 5: step("splash"); break;
     case 6: S("sound/player/land1", CHAN_AUTO, 1, SND_STEPS); break;
     case 7: S(playerSound(cl, "pain100_1"), CHAN_VOICE); break;
-    case 8: S(playerSound(cl, "fall1"), CHAN_AUTO); break;
+    case 8:
+        S(playerSound(cl, "fall1"), CHAN_AUTO);
+        if (cl >= 0 && cl < 64) ents_[size_t(cl)].painTime = t;   // no pain on top of it
+        break;
     case 9: {   // once per contact, even when the server or a dropped update makes it look like several
         double& last = padHeard_[size_t(cl & 63)];
         const bool again = t >= last && t - last < 250;
@@ -1157,7 +1161,7 @@ void ClientGame::fireEvent(int ev, const EntityState& es, Vec3 pos, double t) {
         break;
     }
     case 53: {
-        if (me) break;
+        if (me && !con_.find("cg_ownPain")->i) break;
         int h = es.eventParm;
         if (cl >= 0 && cl < 64) {   // at most twice a second, like the original
             CEnt& c = ents_[size_t(cl)];

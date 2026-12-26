@@ -303,6 +303,8 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
                 {{"Off", "0"}, {"1", "1"}, {"2", "2"}, {"3", "3"}, {"4", "4"}, {"5", "5"}, {"6", "6"}, {"7", "7"}, {"8", "8"}}),
             N("Kill Sound Volume", "", "cg_killVolume", 0, 3, 0.05f, "%.2f", "cg_killBeep"),
             N("Kill Sound Pitch", "", "cg_killTune", 0.4f, 2.5f, 0.05f, "%.2f", "cg_killBeep"),
+            H("Getting Hit"),
+            T("Your Pain Sound", "Your character cries out when you take damage, as in Quake Live. The volume is Player Voice Volume.", "cg_ownPain", "s_voices"),
             H("Announcer"),
             C("Announcer Voice", "Countdown, time left, votes and the end of a match.", "cg_announcer",
                 {{"Off", "0"}, {"Standard", "1"}, {"Evil", "2"}, {"Female", "3"}}),
@@ -418,7 +420,7 @@ const std::vector<Menu::Setting>& Menu::easySettings(int t) {
             {Weapons, {"cg_drawGun", "cg_beam", "cg_beamColor", "cg_beamOpacity", "cg_beamHit", "cg_lightningImpact"}},
             {Crosshairs, {"cg_drawCrosshair", "cg_crosshairSize", "cg_crosshairRGB", "cg_crosshairHitStyle", "cg_crosshairHitRGB", "cg_crosshairHitTime"}},
             {Hud, {"cg_hudStyle", "cg_hudPlaces", "cg_hudPlacesSimple", "cg_speedometer", "cg_drawFPS", "cg_lagometer", "cg_damagePlum", "cg_hudChat"}},
-            {Sound, {"ui_sound", "s_volume", "cg_hitTone", "cg_hitVolume", "s_headphones"}},
+            {Sound, {"ui_sound", "s_volume", "cg_hitTone", "cg_hitVolume", "cg_ownPain", "s_headphones"}},
             {Mouse, {"sensitivity", "cg_fov", "cg_zoomfov", "cg_zoomToggle", "cl_mouseAccel"}},
             {Video, {"r_fullscreen", "com_maxfps", "r_msaa", "r_vsync"}}
         };
