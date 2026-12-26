@@ -173,6 +173,7 @@ struct App : MessageSink {
         s.msaa = aa == 0 ? 1 : std::clamp(aa, 1, 8);
         s.megaAtlas = I("r_megaAtlas") != 0;
         s.renderScale = std::clamp(F("r_renderScale"), 0.5f, 2.0f);
+        s.skyFolder = home + "/skies";
         applyLook(con, s);
         s.vsync = I("r_vsync");
         s.lowLatency = std::clamp(I("r_lowLatency"), 0, 2);
@@ -1226,6 +1227,17 @@ struct App : MessageSink {
             o.lStructSize = sizeof o;
             o.hwndOwner = wnd;
             o.lpstrFilter = L"Sounds\0*.wav;*.ogg;*.mp3;*.flac;*.m4a;*.wma\0All files\0*.*\0";
+            o.lpstrFile = f;
+            o.nMaxFile = 1024;
+            o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+            return GetOpenFileNameW(&o) ? stdfs::path(f).string() : std::string();
+        };
+        sh.pickPicture = [&] {
+            wchar_t f[1024] = {};
+            OPENFILENAMEW o{};
+            o.lStructSize = sizeof o;
+            o.hwndOwner = wnd;
+            o.lpstrFilter = L"Panoramas\0*.jpg;*.jpeg;*.png;*.hdr\0All files\0*.*\0";
             o.lpstrFile = f;
             o.nMaxFile = 1024;
             o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;

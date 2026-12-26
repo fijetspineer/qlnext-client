@@ -23,7 +23,7 @@ struct Shell {
     std::function<void(const std::string&)> waitFor;
     std::string waiting;
     std::function<void()> leave, quit, resume, apply, rebind;
-    std::function<std::string()> pickFile, pickSound;
+    std::function<std::string()> pickFile, pickSound, pickPicture;
     std::function<void(const std::string&)> openFolder, openUrl, copy;
     std::function<void(const std::string& map, int bots, int skill, bool lgOnly)> practice;
     std::function<void()> identity;   // name, model or colour changed
@@ -74,6 +74,7 @@ public:
     Menu(Ui& u, Shell& s) : ui(u), sh(s) {}
     void draw();
     void open(Page p);
+    void unfold(const std::string& var) { colorVar_ = var; }   // opens what a setting has to choose from
     bool escape();   // closes a question or leaves a text field; false when there was nothing to close
     void offerConfig(const std::string& path);   // from the file picker, or dropped on the window
     bool wantsKey() const { return !capture_.empty(); }
@@ -82,14 +83,15 @@ public:
     Rect window() const;   // where the live picture shows through, in units
 private:
     struct Setting {
-        enum T { Toggle, Slider, Choice, Colour, Style, Model, Shape, Header } type;
+        enum T { Toggle, Slider, Choice, Colour, Style, Model, Shape, Picture, Header } type;
         std::string label, help, var;
         std::vector<std::pair<std::string, std::string>> opt;
         float lo = 0, hi = 1, step = 1;
         const char* fmt = "%.0f";
-        std::string need;   // "a&!b&c=3&d>4": only shown while every part holds
+        std::string need;   // "a&!b&c=3/5&d>4": only shown while every part holds
         bool clearable = false;
         std::vector<std::string> also;   // settings that follow this one
+        int art = 0;   // Picture: 0 skies, 1 materials of the map, 2 of players
     };
     struct Ask { std::string title, text, yes; std::function<void()> go; std::string* field = nullptr; };
     struct Hint { std::string key, what; };
@@ -130,6 +132,14 @@ private:
     void networkPane(Rect q);
     void crosshairPane(Rect q);
     void crosshairGrid(Rect q);
+    struct Art { int id = 0; std::string name, about, file; };
+    std::vector<Art> artOf(const Setting& s) const;
+    int artNow(const Setting& s, const std::vector<Art>& l) const;
+    void pickArt(const Setting& s, const Art& a);
+    void artImage(Rect q, const Setting& s, const Art& a);
+    void artGrid(Rect q, const Setting& s);
+    void addSky(const std::string& path);   // a picture of yours
+    void findSkies();
     static const std::vector<int>& crosshairOrder();
     float weaponTop(Rect q, float y);
     void keysTab(Rect q);
@@ -201,6 +211,8 @@ private:
     const Setting* focus_ = nullptr;
     std::set<std::string> folded_, opened_;   // sections, by page and name
     bool onlyChanged_ = false;   // the page with everything that is not at its default
+    std::vector<std::string> skies_;   // pictures in the skies folder
+    i64 skiesAt_ = 0;
     int weapon_ = WP_LIGHTNING, senseGame_ = 0, parts_ = PART_ALL & ~PART_PLAYER, oursParts_ = PART_ALL & ~PART_PLAYER;
     bool killSound_ = false, zoomCross_ = false, configsRead_ = false, canUndo_ = false;
     i64 captureAt_ = 0, soundsAt_ = 0;

@@ -17,6 +17,12 @@ using namespace theme;
 #define PATTERN(where, shape, colour, strength, size) "r_grid " where ";r_gridStyle " shape ";r_gridColor 0x" colour \
     "ff;r_gridStrength " strength ";r_gridSize " size ";"
 #define OUTLINE(colour, width) "cg_enemyOutline " width ";cg_enemyOutlineColor 0x" colour "ff;"
+// materials on the walls, floors and ceilings and a painted sky; bright is how light the map is
+#define LAID(wall, floor, ceiling, sky, bright, colour) "r_picmip 10;r_vertexLight 0;r_bloom 0;r_mapOverBrightCap 215;r_wallMaterial " wall \
+    ";r_floorMaterial " floor ";r_ceilingMaterial " ceiling ";r_sky " sky ";r_worldBrightness " bright ";r_worldSaturation " colour ";"
+#define TINT(amount, wall, floor, ceiling) "r_wallTint " amount ";r_floorTint " amount ";r_ceilingTint " amount ";r_wallColor 0x" wall \
+    "ff;r_floorColor 0x" floor "ff;r_ceilingColor 0x" ceiling "ff;"
+#define OF(style) "cg_enemyStyle " style ";"
 #define FLAT "cg_enemyStyle 1;"
 #define MATTE "cg_enemyStyle 4;"
 #define COMIC "cg_enemyStyle 5;"
@@ -132,7 +138,41 @@ const std::vector<Preset> kPresets = {
         "r_textureQuality 1;r_bloom 0;r_worldSaturation 0.5;r_worldBrightness 0.75;r_wallTint 0.4;"
         "r_wallColor 0x2a7a88ff;r_floorTint 0.4;r_floorColor 0x1c5a68ff;r_ceilingTint 0.4;r_ceilingColor 0x1c5a68ff;"
         "r_sky 1;r_skyColor 0x0c2a34ff", MATTE OUTLINE("140a00", "2") "cg_enemyDetail 0.35", 0xffe2a0, 0xffb020,
-        0x8fb0c0, 0xffffff, 0x1f2cff}
+        0x8fb0c0, 0xffffff, 0x1f2cff},
+    {"Event Horizon", "Dark steel, black hole, cyan enemy",
+        "Bare dark metal under a black hole. Cyan is the one colour that is nowhere else.",
+        LAID("17", "19", "12", "11", "0.8", "0.4") TINT("0.75", "4a4e58", "3a3d46", "3a3d46") "r_materialRelief 0.8",
+        OF("2"), 0xe8ffff, 0x18e0ff, 0x9a90b8, 0xffffff, 0xff2a2a},
+    {"Glacier", "Ice under northern lights, crimson enemy",
+        "Cold walls and a green sky. Red is as far away from both as it gets.",
+        LAID("15", "15", "15", "8", "1.15", "1.1"), OF("12") OUTLINE("2a0408", "1.5"), 0xff4a52, 0xe0142c, 0x5f9ab0, 0x0c1a24, 0xffe600},
+    {"Monastery", "Old stone at golden hour, violet enemy",
+        "Cut stone, cobbles and a low sun behind warm clouds.",
+        LAID("4", "5", "10", "3", "1.05", "0.85"), OF("9") OUTLINE("f4e8ff", "1.5"), 0xa060ff, 0x7a22f0, 0x8a9a78, 0x1a1020, 0x00f0ff},
+    {"Orbit", "White panels, ringed planet, orange enemy",
+        "A clean station high over a gas giant.",
+        LAID("17", "7", "17", "10", "0.95", "0.4") TINT("0.8", "b8bec8", "9aa2b0", "a8afba") "r_materialRelief 0.7", OF("18") OUTLINE("1a0a00", "2"),
+        0xff9a3c, 0xff5a0a, 0x5a7ab8, 0x141820, 0x00c8ff},
+    {"Observatory", "Dark marble under the Milky Way, gold enemy",
+        "Black stone with fine veins and a quiet night sky.",
+        LAID("8", "8", "8", "7", "0.95", "0.7") TINT("0.85", "3c4458", "2e3444", "2e3444"), OF("3") OUTLINE("ffe6a0", "1"), 0xffe9b0, 0xffb81e,
+        0x8a94b0, 0xffffff, 0xff1f3d},
+    {"Red Dust", "Sandstone, red planet, turquoise enemy",
+        "Everything is warm here except for the one you are looking for.",
+        LAID("16", "22", "16", "13", "0.95", "0.9"), OF("13"), 0xc8fff4, 0x18e8d0, 0xd0a080, 0xffffff, 0xff1f5a},
+    {"Foundry", "Bolted plates in a storm, yellow enemy",
+        "Plates, rivets and heavy clouds. The enemy is painted like a warning sign.",
+        LAID("11", "19", "14", "4", "0.95", "0.4"), OF("7") OUTLINE("0a0a0a", "2"), 0xfff04a, 0xffc400, 0x7890a8, 0xffffff, 0xff2a2a},
+    {"Supernova", "Slate in front of a nebula, lime enemy",
+        "The sky has all the colour, the room has none, and the enemy glows out of it.",
+        LAID("22", "22", "1", "9", "1", "0.4"), OF("2"), 0xf4ffd0, 0xa8ff1e, 0x9a80d8, 0xffffff, 0xff3a1e},
+    {"Totality", "Black slate, solar eclipse, white enemy",
+        "The moon covers the sun, and the enemy is what still shines.",
+        LAID("1", "22", "1", "12", "0.9", "0.5") TINT("0.7", "3a3440", "2c2832", "2c2832"), OF("22") OUTLINE("0a0608", "1.5"), 0xffb060, 0xff7a20,
+        0x807898, 0xffffff, 0x00e5ff},
+    {"Survey", "Map lines, studio light, red enemy",
+        "Quiet lines on paper that show your speed, and a drawing of an enemy.",
+        LAID("20", "20", "2", "14", "0.95", "0.6") "r_skyColor 0xb8c0c8ff;r_corners 0.3;r_materialSize 2.2", OF("15"), 0xff4030, 0xf01810, 0x7a8a98, 0x101418, 0x00b8ff}
 };
 
 using Values = std::map<std::string, std::string>;
@@ -232,7 +272,7 @@ void Menu::togglePresetPart(int part) {
 
 // ---- page --------------------------------------------------------------------------------------------------------
 // A look in the size of a stamp.
-struct Stamp { Color wall, floor, line, head, body, rim, cross; };
+struct Stamp { Color wall, floor, line, head, body, rim, cross; int on = 0, under = 0, sky = 0, style = 0; float tint = 0; };
 
 template <class Get> static Stamp stampOf(Get get) {
     auto num = [&](const char* k) { return std::clamp(float(atof(get(k).c_str())), 0.0f, 4.0f); };
@@ -250,6 +290,11 @@ template <class Get> static Stamp stampOf(Get get) {
     s.floor = surface("r_floorTint", "r_floorColor", {94, 80, 66, 255}, {178, 178, 176, 255});
     if (const float f = num("r_fade"); f > 0) s.wall = mix(s.wall, rgb("r_fadeColor"), f * 0.45f);
     s.line = mix(s.wall, rgb("r_edgeColor"), num("r_edges"));
+    s.on = atoi(get("r_wallMaterial").c_str());
+    s.under = atoi(get("r_floorMaterial").c_str());
+    s.sky = atoi(get("r_sky").c_str());
+    s.tint = num("r_wallTint");
+    if (s.on) { s.wall = rgb("r_wallColor"); s.floor = rgb("r_floorColor"); }
     s.head = rgb("cg_enemyHeadColor");
     s.body = rgb("cg_enemyUpperColor");
     if (get("cg_enemyStyle") == "6") s.head = s.body = mix(s.body, {0, 0, 0, 255}, 0.85f);
@@ -260,8 +305,16 @@ template <class Get> static Stamp stampOf(Get get) {
 
 static void stamp(Ui& ui, Rect q, const Stamp& p) {
     const float floor = q.y + q.h * 0.66f, x = q.x + q.w * 0.58f;
-    ui.box({q.x, q.y, q.w, floor - q.y}, p.wall);
-    ui.box({q.x, floor, q.w, q.y + q.h - floor}, p.floor);
+    const Color dim0{185, 185, 185, 255};
+    if (p.on)
+        ui.image({q.x, q.y, q.w, floor - q.y}, ui.r.surfaceSample(p.on, p.wall, p.tint), dim0);
+    else
+        ui.box({q.x, q.y, q.w, floor - q.y}, p.wall);
+    if (p.under)
+        ui.image({q.x, floor, q.w, q.y + q.h - floor}, ui.r.surfaceSample(p.under, p.floor, p.tint), dim0);
+    else
+        ui.box({q.x, floor, q.w, q.y + q.h - floor}, p.floor);
+    if (p.sky > 1) ui.image({q.x, q.y, q.w, q.h * 0.30f}, ui.r.skySample(p.sky), {255, 255, 255, 255});
     ui.box({q.x, floor - 1, q.w, 1.5f}, p.line);
     ui.box({q.x + q.w * 0.8f, q.y, 1.5f, floor - q.y}, p.line);
     auto figure = [&](float g, Color head, Color body) {   // g: grown by this much

@@ -45,7 +45,7 @@ struct View {
     float fovX = 100, fovY = 70;
     double timeMs = 0;
     const u8* areamask = nullptr;
-    bool noWorld = false;
+    bool noWorld = false, skyOnly = false;
 };
 
 // Typefaces used by the interface. All ship with Windows.
@@ -67,7 +67,13 @@ struct Look {
     float edge[4] = {0, 0, 0, 0}, edgeWidth = 1.5f;   // lines on the corners of the map
     float fade[4] = {0, 0, 0, 0}, fadeDistance = 1500;   // what the map turns into far away
     float corners = 0;   // walls differ in brightness by direction
-    float saturation = 1, brightness = 1, sky[3] = {}, plainSky = 0, bloom = 0.45f;
+    float saturation = 1, brightness = 1, bloom = 0.45f;
+    int sky = 0, skySeed = 1;   // see kSkies
+    float skyColor[3] = {}, skyTurn = 0, skyLight = 1, skySun = 0, skyClouds = 0;   // turn: degrees
+    std::string skyFile;   // for SKY_PICTURE
+    int material[3] = {};   // walls, floors, ceilings; see kSurfaces
+    float materialSize = 1, materialRelief = 1;
+    bool materials() const { return material[0] || material[1] || material[2]; }
 };
 struct RenderSettings {
     int msaa = 4;
@@ -82,6 +88,8 @@ struct RenderSettings {
     float exposure = 1.0f, gamma = 1.0f, saturation = 1.05f, contrast = 1.0f, sharpen = 0.0f, lightScale = 4.0f,
         fullbright = 0.0f, renderScale = 1.0f;
     int maxFrameLatency = 3;
+    int skyPixels = 2048;   // a side of the cube
+    std::string skyFolder;   // where your own pictures are
     int lowLatency = 2;   // 0 = max FPS (pipelined), 1 = strict 1-frame fence sync, 2 = auto (pipelined when GPU < 0.8 ms)
     struct Rim {
         float line[4] = {};   // colour, then width in pixels at 1440 lines
@@ -152,6 +160,12 @@ public:
     float baseline(Font f, float px) const;   // from the top of a line to where its letters stand, in pixels
     void clip(float x, float y, float w, float h);
     void unclip();
+    // Small pictures of what there is to choose from, painted on the card. They return a material, or -1 while loading.
+    int skySample(int sky);
+    int surfaceSample(int surface, Color tint, float strength);
+    int playerSample(int style, Color c);
+    int fileSample(const std::string& path);   // a picture on the disk
+    bool skyReady() const;   // false while a sky is still being painted
     int addPicture(int w, int h, const u8* rgba);   // one that is not a file of the game; returns its material
     bool imageReady(int material) const;   // false while its texture is still loading
     void endFrame();   // resolve, 2D, present

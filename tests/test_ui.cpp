@@ -1,5 +1,5 @@
 // Interface tests without a window or a network: config import, fight statistics, and every menu page rendered
-// offscreen and clicked through.   test_ui <workdir> [outPrefix] [WxH] [pages|clicks|styles|presets|export]
+// offscreen and clicked through.   test_ui <workdir> [outPrefix] [WxH] [pages|clicks|styles|pickers|presets|export]
 // "pages" and "clicks" are the two halves, to run side by side in different folders; without a word both run.
 #include "ui/menu.h"
 #include "game/looks.h"
@@ -633,7 +633,8 @@ int main(int argc, char** argv) {
     sh.leave = [&] { did = "leave"; };
     sh.quit = [&] { did = "quit"; };
     sh.resume = [&] { did = "resume"; };
-    sh.pickFile = [] { return std::string(); };
+    sh.pickFile = sh.pickPicture = [] { return std::string(); };
+    r.set.skyFolder = dir + "/skies";
     sh.openUrl = [&](auto& u) { did = "url " + u; };
     sh.copy = [&](auto& t) { did = "copy " + t; };
     bool reload = true;
@@ -781,6 +782,37 @@ int main(int argc, char** argv) {
         logf("%s", fails ? "UI: FAILED" : "UI: all passed");
         return fails ? 1 : 0;
     }
+    if (part == "pickers") {   // the pictures to choose skies and materials by, open
+        menu.open(Menu::Settings);
+        menu.tab = Menu::World;
+        con.set("ui_advanced", "0");
+        for (int i = 0; i < 40; i++) frame();
+        for (auto [n, v] : {std::pair{"sky", "9"}, {"sky", "3"}, {"sky", "11"}}) {
+            con.set("r_sky", v);
+            menu.unfold("r_sky");
+            shot(std::string(n) + v);
+        }
+        for (auto f : {"checks.png", "light.hdr"}) {   // your own panoramas, when there are any in the folder
+            if (!stdfs::exists(dir + "/skies/" + f)) continue;
+            con.set("r_skyFile", f);
+            con.set("r_sky", "15");
+            menu.unfold("r_sky");
+            shot(std::string("own_") + f);
+        }
+        con.set("r_sky", "0");
+        menu.unfold("r_wallMaterial");
+        for (auto n : {"r_wallMaterial", "r_floorMaterial", "r_ceilingMaterial"}) con.set(n, "10");
+        shot("world");
+        menu.tab = Menu::Enemies;
+        menu.unfold("cg_enemyStyle");
+        con.set("cg_enemyStyle", "10");
+        shot("enemy");
+        con.set("ui_advanced", "1");
+        menu.tab = Menu::World;
+        menu.unfold("r_floorMaterial");
+        shot("advanced");
+        return fails;
+    }
     if (part == "styles") {   // a picture of every map style and enemy material
         menu.open(Menu::Settings);
         con.set("cg_forceEnemyModel", "keel");
@@ -794,7 +826,7 @@ int main(int argc, char** argv) {
             shot(std::string("style_") + p.name);
         }
         menu.tab = Menu::Enemies;
-        for (int k = 1; k < 7; k++) {
+        for (int k = 1; k <= 22; k++) {
             con.set("cg_enemyStyle", std::to_string(k));
             con.set("cg_enemyOutline", k > 3 ? "2.5" : "0");
             con.set("cg_enemyDetail", k == 4 ? "0.6" : "0");

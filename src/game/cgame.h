@@ -99,7 +99,7 @@ public:
     };
     // one step of a player's animation without drawing it, for the tests; numbers of the model's own animations in anims
     Pose posePlayer(const EntityState& e, Vec3 angles, double t, bool hurt, std::vector<std::array<int, 5>>* anims);
-    enum class Preview { None, Beam, Enemy, Fight };   // Fight: both sides fire
+    enum class Preview { None, Beam, Enemy, Fight, Sky };   // Fight: both sides fire
     // gameTime: during a match, shown instead of it while the menu has a preview
     void renderBackdrop(double ms, Preview p, float sx, float sy, double gameTime = -1);
     // instant hits: agreed with the server, not confirmed, not foreseen

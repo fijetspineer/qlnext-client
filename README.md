@@ -13,7 +13,9 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 - a plain HUD with just your health, or a full one with bars, accuracy and a kill feed
 - Easy settings with a handful of choices per page, Advanced with everything
 - white, dark or plain walls, enemy colours, sharp crosshairs and hit sounds
-- 25 ready-made looks without beams, and one click back to your own
+- 13 painted skies that cost no fps, or your own panorama
+- brick, marble, steel, ice and 18 more materials for the map, 22 for enemies
+- 35 ready-made looks without beams, and one click back to your own
 - audio presets, for example only footsteps, pain and your hit sound
 - Steam pictures in the scoreboard, profiles of the people you play with, and your friends' servers
 - announcer, votes, countdowns and medals like in Quake Live, with your own settings for them
@@ -27,6 +29,10 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 | ![Sound settings](docs/images/sound.jpg) | ![Crosshair settings](docs/images/crosshair.jpg) |
 
 ![Some of the looks](docs/images/looks.jpg)
+
+![Materials and skies](docs/images/materials.jpg)
+
+![The skies](docs/images/skies.jpg)
 
 ![Dark walls](docs/images/close.jpg)
 

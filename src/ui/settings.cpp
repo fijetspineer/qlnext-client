@@ -1,5 +1,6 @@
 // The settings: a table of every option, the rows that show it, and the few tabs that need more than rows.
 #include "ui/menu.h"
+#include "render/styles.h"
 #include <cctype>
 #include <chrono>
 #include <filesystem>
@@ -34,8 +35,11 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
     auto K = [](const char* l, const char* help, std::string var, const char* need = "", bool clear = false) {
         return S{S::Colour, l, help, std::move(var), {}, 0, 1, 1, "", need, clear};
     };
-    static const Opt materials = {{"Texture", "0"}, {"Flat", "1"}, {"Bright", "2"}, {"Matte", "4"}, {"Comic", "5"},
-        {"Rim", "6"}, {"Metal", "3"}};
+    auto P = [](const char* l, const char* help, const char* var, int art) {
+        S s{S::Picture, l, help, var};
+        s.art = art;
+        return s;
+    };
     static const Opt inHand = {{"Original", "0"}, {"Match Body", "1"}, {"Black", "2"}};
     static const std::vector<std::vector<S>> v = {
         {},
@@ -103,6 +107,22 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             K("Ceiling Colour", "", "r_ceilingColor", "r_ceilingTint"),
             N("World Brightness", "Players stay as bright as they are.", "r_worldBrightness", 0.1f, 2.5f, 0.05f, "%.2f"),
             N("World Saturation", "Players keep their colours. 0 is grey.", "r_worldSaturation", 0, 2, 0.05f, "%.2f"),
+            H("Materials"),
+            P("Wall Material", "Lies on every wall. The tint above colours it.", "r_wallMaterial", 1),
+            P("Floor Material", "", "r_floorMaterial", 1),
+            P("Ceiling Material", "", "r_ceilingMaterial", 1),
+            N("Material Size", "Larger is calmer.", "r_materialSize", 0.25f, 4, 0.05f, "%.2f"),
+            N("Material Relief", "How deep joints and grain look. 0 is flat.", "r_materialRelief", 0, 2, 0.05f, "%.2f"),
+            H("Sky"),
+            P("Skybox", "Painted once by your graphics card, so it costs no fps.", "r_sky", 0),
+            K("Sky Colour", "", "r_skyColor", "r_sky=1/14"),
+            N("Sky Variation", "Every number is another version of the same sky.", "r_skySeed", 1, 99, 1, "%.0f", "r_sky>1&!r_sky>13"),
+            N("Sky Direction", "Turns it, so its best side is where you look most.", "r_skyTurn", 0, 355, 5, "%.0f", "r_sky>1"),
+            N("Sky Brightness", "A darker sky makes players in front of it easier to see.", "r_skyBrightness", 0.1f, 2, 0.05f, "%.2f", "!r_sky=1"),
+            N("Sun Height", "In degrees. The colours of the sky follow from it.", "r_skySun", 2, 80, 1, "2=Automatic|%.0f", "r_sky>1&!r_sky>5"),
+            N("Cloud Cover", "", "r_skyClouds", 0.05f, 1, 0.05f, "0.05=Automatic|%.2f", "r_sky>1&!r_sky>6"),
+            C("Sky Resolution", "Pixels on each of its six sides. 4096 needs half a gigabyte on the card.", "r_skyDetail",
+                {{"1024", "1024"}, {"2048", "2048"}, {"4096", "4096"}}, "r_sky>1"),
             H("Lighting"),
             C("Lighting Mode", "Smooth light has no hard shadows.", "r_vertexLight", {{"Shadows", "0"}, {"Smooth", "1"}}),
             N("Lightmap Intensity", "How strong the map's lamps are.", "r_mapOverBrightBits", 0, 4, 1, "%.0f"),
@@ -118,7 +138,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
                 "%.2f"),
             K("Fog Colour", "Looks best close to the colour of the sky.", "r_fadeColor", "r_fade"),
             N("Fog Distance", "Lightning reaches 768 units.", "r_fadeDistance", 300, 6000, 100, "%.0f", "r_fade"),
-            H("Surface Grid and Sky"),
+            H("Surface Grid"),
             C("Grid", "On plain surfaces it makes your own speed easier to feel.", "r_grid", {
                 {"Off", "0"},
                 {"Everywhere", "1"},
@@ -131,8 +151,6 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             N("Grid Opacity", "", "r_gridStrength", 0, 1, 0.05f, "%.2f", "r_grid"),
             N("Grid Line Width", "", "r_gridWidth", 0.5f, 6, 0.25f, "%.2f", "r_grid&!r_gridStyle=3"),
             N("Grid Size", "In game units. A player is 30 wide.", "r_gridSize", 16, 256, 8, "%.0f", "r_grid"),
-            C("Skybox", "", "r_sky", {{"Map Default", "0"}, {"Solid Colour", "1"}}),
-            K("Sky Colour", "", "r_skyColor", "r_sky"),
             H("Items"),
             T("Simple Items", "Icons instead of models.", "cg_simpleItems"),
             T("Fullbright Items", "Items ignore the light of the map, so none hides in a dark corner.", "cg_brightItems"),
@@ -140,9 +158,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
         },
         {
             H("Enemies"),
-            C("Player Material",
-                "Bright adds a light edge, Matte is soft and shaded, Comic has three clean tones, Rim is dark with a "
-                "bright edge.", "cg_enemyStyle", materials),
+            P("Player Material", "What enemies are made of. All of them keep your colours.", "cg_enemyStyle", 2),
             N("Skin Detail", "How much of the model's own texture shows through.", "cg_enemyDetail", 0, 1, 0.05f,
                 "%.2f", "cg_enemyStyle"),
             {S::Model, "Force Model",
@@ -171,7 +187,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             H("Teammates"),
             T("Team Overlay", "A short list at the left edge in team games.", "cg_drawTeamOverlay"),
             T("Teammate Names", "", "cg_teammateNames"),
-            C("Player Material", "", "cg_teamStyle", materials),
+            P("Player Material", "What teammates are made of.", "cg_teamStyle", 2),
             {S::Model, "Force Model", "Give your team another one than the enemies and you never mix them up.",
                 "cg_forceTeamModel"},
             C("Force Skin", "Bright skins take the colours below.", "cg_forceTeamSkin",
@@ -392,8 +408,8 @@ const std::vector<Menu::Setting>& Menu::easySettings(int t) {
     static std::map<int, std::vector<Setting>> all;
     if (all.empty()) {
         static const std::pair<int, std::vector<const char*>> pages[] = {
-            {World, {"ui_look", "r_brightness", "r_shadowLift", "r_worldSaturation"}},
-            {Enemies, {"cg_forceEnemyModel", "cg_enemyUpperColor", "cg_enemyOutline", "cg_enemyOutlineColor", "cg_deadBodies"}},
+            {World, {"ui_look", "r_wallMaterial", "r_sky", "r_skyColor", "r_skySeed", "r_brightness", "r_shadowLift", "r_worldSaturation"}},
+            {Enemies, {"cg_forceEnemyModel", "cg_enemyStyle", "cg_enemyUpperColor", "cg_enemyOutline", "cg_enemyOutlineColor", "cg_deadBodies"}},
             {Weapons, {"cg_drawGun", "cg_beam", "cg_beamColor", "cg_beamOpacity", "cg_beamHit", "cg_lightningImpact"}},
             {Crosshairs, {"cg_drawCrosshair", "cg_crosshairSize", "cg_crosshairRGB", "cg_crosshairHitStyle", "cg_crosshairHitRGB"}},
             {Hud, {"cg_hudStyle", "cg_drawFPS", "cg_lagometer", "cg_damagePlum", "cg_hudChat"}},
@@ -416,6 +432,12 @@ const std::vector<Menu::Setting>& Menu::easySettings(int t) {
                         s.also = {"cg_enemyHeadColor", "cg_enemyLowerColor"};
                     }
                     if (s.var == "cg_forceEnemyModel") s.label = "Enemy Model";
+                    if (s.var == "cg_enemyStyle") s.label = "Enemy Material";
+                    if (s.var == "r_wallMaterial") {
+                        s.label = "World Material";
+                        s.help = "Lies on walls, floors and ceilings. Advanced has one for each.";
+                        s.also = {"r_floorMaterial", "r_ceilingMaterial"};
+                    }
                     if (s.var == "cg_beam") s.label = "Lightning Beam";
                     if (s.var == "cg_drawGun") s.label = "Show Your Weapon";
                     if (s.var == "cg_lagometer") { s.type = Setting::Toggle; s.label = "Connection Graph"; }
@@ -475,7 +497,7 @@ bool Menu::shown(const Setting& s) const {
         Cvar* c = sh.con->find(p.substr(0, eq));
         const bool yes = c && (eq == p.npos ? !c->value.empty() && c->value != "0"
             && (c->f != 0 || !isdigit(u8(c->value[0]))) : p[eq] == '>' ? c->f > float(atof(p.c_str() + eq + 1))
-            : c->value == p.substr(eq + 1));
+            : ("/" + p.substr(eq + 1) + "/").find("/" + c->value + "/") != p.npos);
         if (yes == no) return false;
     }
     return true;
@@ -520,12 +542,19 @@ void Menu::forceModel(const std::string& v, const std::string& m) {   // a skin 
 }
 
 static constexpr int kModelCols = 10, kShapeCols = 10;
+static constexpr int kArtCols[3] = {4, 6, 7};
+static constexpr float kArtRow[3] = {106, 112, 98};
+
+static float artHeight(const auto& s, size_t n) {
+    return 10 + std::ceil(float(n) / float(kArtCols[s.art])) * kArtRow[s.art] + (s.art ? 0.0f : 36.0f);
+}
 
 float Menu::rowHeight(const Setting& s) const {
     if (s.type == Setting::Header) return 58;
     if (s.type == Setting::Shape) return kRow + 4 * 58 + 12;
     if (s.type == Setting::Style) return kRow - 6 + float(styles(s.var).size()) * kStyleRow + 14;
     if (colorVar_ != s.var) return kRow;
+    if (s.type == Setting::Picture) return kRow + artHeight(s, artOf(s).size());
     if (s.type == Setting::Colour) return kRow + 244;
     return s.type == Setting::Model ? kRow + 12 + std::ceil(float(models_.size() + 1) / kModelCols) * 92 : kRow;
 }
@@ -547,6 +576,9 @@ void Menu::adjust(const Setting& s, int dir) {   // from the keyboard
         int k = 0;
         for (size_t i = 0; i < s.opt.size(); i++) if (iequals(c->value, s.opt[i].second)) k = int(i);
         set(s.var, s.opt[size_t(std::clamp(k + dir, 0, int(s.opt.size()) - 1))].second);
+    } else if (s.type == Setting::Picture) {
+        const auto l = artOf(s);
+        pickArt(s, l[size_t(std::clamp(artNow(s, l) + dir, 0, int(l.size()) - 1))]);
     } else if (s.type == Setting::Model) {
         auto& m = playerModels();
         const int k = int(std::find(m.begin(), m.end(), modelOnly(c->value)) - m.begin());
@@ -562,7 +594,7 @@ void Menu::adjust(const Setting& s, int dir) {   // from the keyboard
 
 // A name on the left, its control at the right edge. Nothing has a frame until you point at it.
 float Menu::settingRow(Rect q, const Setting& s) {
-    const bool open = (s.type == Setting::Colour || s.type == Setting::Model) && colorVar_ == s.var;
+    const bool open = (s.type == Setting::Colour || s.type == Setting::Model || s.type == Setting::Picture) && colorVar_ == s.var;
     const float h = rowHeight(s), right = q.x + q.w - 16, cw = 316, y = q.y + 9;
     const Rect b{q.x, q.y, q.w, h};
     if (ui.moved && ui.hot(b)) focus_ = &s;
@@ -620,6 +652,18 @@ float Menu::settingRow(Rect q, const Setting& s) {
             ui.textFit(Font::Body, 16, t.x + 14, t.y + 29, t.w - 28, m.about, mute);
             if (ui.clicked(t)) pickStyle(s, int(k));
         }
+    } else if (s.type == Setting::Picture) {
+        const auto l = artOf(s);
+        const int k = artNow(s, l);
+        const std::string name = k < 0 ? "Your own" : l[size_t(k)].name;
+        const float pw = s.art ? 32.0f : 54.0f, nw = ui.width(Font::Strong, 19, name);
+        const Rect cur{right - nw - pw - 48, y - 2, nw + pw + 54, 36};
+        if (open || ui.hot(cur)) ui.box(cur, hover, theme::round);
+        if (k >= 0) artImage({cur.x + 6, y, pw, 32}, s, l[size_t(k)]);
+        ui.text(Font::Strong, 19, right - 32, y + 5, name, hi, 2);
+        ui.icon(open ? "\uE70E" : "\uE70D", 13, right - 10, y + 16, dim);
+        if (ui.clicked(cur)) colorVar_ = open ? "" : s.var;
+        if (open) artGrid({q.x + 12, q.y + kRow + 4, q.w - 24, h - kRow - 8}, s);
     } else if (s.type == Setting::Model) {
         auto& all = playerModels();
         const std::string now = modelOnly(c->value);
@@ -685,7 +729,7 @@ float Menu::settingRow(Rect q, const Setting& s) {
             }
         }
     }
-    if (on && off && s.type != Setting::Style && s.type != Setting::Shape && !(s.type == Setting::Choice)) {   // back to normal, only where you are
+    if (on && off && s.type != Setting::Style && s.type != Setting::Shape && s.type != Setting::Picture && !(s.type == Setting::Choice)) {   // back to normal, only where you are
         const float used = s.type == Setting::Slider ? cw : s.type == Setting::Toggle ? 46 : s.type == Setting::Colour ? 64 : 230;
         const Rect u{right - used - 42, y + 2, 28, 28};
         const bool ho = ui.hot(u);
@@ -767,6 +811,7 @@ Rect Menu::window() const {
 
 ClientGame::Preview Menu::preview() const {
     using P = ClientGame::Preview;
+    if (window().w > 0 && tab == World && (colorVar_.starts_with("r_sky") || (focus_ && focus_->var.starts_with("r_sky"))) && atoi(var("r_sky").c_str()) > SKY_COLOUR) return P::Sky;
     return window().w <= 0 ? P::None : tab == Presets ? P::Fight : tab == Weapons && weapon_ == WP_LIGHTNING ? P::Beam : P::Enemy;
 }
 
@@ -960,6 +1005,105 @@ void Menu::crosshairGrid(Rect q) {
         if (ui.hot(b)) ui.tooltip(l[i] && l[i] < CROSS_DOT ? strf("Quake Live %d", l[i]) : crosshairName(l[i]));
         if (ui.clicked(b)) set("cg_drawCrosshair", std::to_string(l[i]));
     }
+}
+
+// ---- things to choose by their picture -----------------------------------------------------------------------------
+void Menu::findSkies() {
+    if (nowNs() - skiesAt_ < 1500000000LL) return;
+    skiesAt_ = nowNs();
+    skies_.clear();
+    std::error_code ec;
+    for (auto& e : stdfs::directory_iterator(sh.home + "/skies", ec)) {
+        const std::string x = lower(e.path().extension().string());
+        if (x == ".jpg" || x == ".jpeg" || x == ".png" || x == ".hdr") skies_.push_back(e.path().filename().string());
+    }
+    std::sort(skies_.begin(), skies_.end());
+}
+
+void Menu::addSky(const std::string& f) {
+    std::error_code ec;
+    stdfs::create_directories(sh.home + "/skies", ec);
+    const stdfs::path to = stdfs::path(sh.home) / "skies" / stdfs::path(f).filename();
+    if (!stdfs::equivalent(f, to, ec)) stdfs::copy_file(f, to, stdfs::copy_options::overwrite_existing, ec);
+    if (!stdfs::exists(to, ec)) { ui.toast("Could not copy that picture", bad); return; }
+    skiesAt_ = 0;
+    set("r_skyFile", to.filename().string());
+    set("r_sky", std::to_string(int(SKY_PICTURE)));
+    open(Settings);
+    tab = World;
+    colorVar_ = "r_sky";
+}
+
+std::vector<Menu::Art> Menu::artOf(const Setting& s) const {
+    std::vector<Art> r;
+    if (s.art == 1) for (auto& k : kSurfaces) r.push_back({k.id, k.name, k.about, ""});
+    if (s.art == 2) for (auto& k : kPlayerStyles) r.push_back({k.id, k.name, k.about, ""});
+    if (s.art) return r;
+    for (auto& k : kSkies) r.push_back({k.id, k.name, k.about, ""});
+    for (auto& f : skies_) r.push_back({SKY_PICTURE, stdfs::path(f).stem().string(), f, f});
+    return r;
+}
+
+int Menu::artNow(const Setting& s, const std::vector<Art>& l) const {
+    const int v = atoi(var(s.var).c_str());
+    for (auto& a : s.also) if (atoi(var(a).c_str()) != v) return -1;   // one for each, picked in Advanced
+    for (size_t i = 0; i < l.size(); i++) if (l[i].id == v && (l[i].file.empty() || l[i].file == var("r_skyFile"))) return int(i);
+    return -1;
+}
+
+void Menu::pickArt(const Setting& s, const Art& a) {
+    if (!a.file.empty()) set("r_skyFile", a.file);
+    put(s, std::to_string(a.id));
+}
+
+void Menu::artImage(Rect q, const Setting& s, const Art& a) {
+    const Color white{255, 255, 255, 255};
+    int m = -1;
+    if (s.art == 2 && a.id) {
+        m = ui.r.playerSample(a.id, toColor(var(s.var == "cg_teamStyle" ? "cg_teamUpperColor" : "cg_enemyUpperColor")));
+        const float d = std::min(q.w, q.h);
+        ui.image({q.x + (q.w - d) / 2, q.y + (q.h - d) / 2, d, d}, m, white);
+        return;
+    }
+    if (s.art == 1 && a.id) {
+        const bool f = s.var == "r_floorMaterial", c = s.var == "r_ceilingMaterial";
+        m = ui.r.surfaceSample(a.id, toColor(var(f ? "r_floorColor" : c ? "r_ceilingColor" : "r_wallColor")),
+            std::clamp(float(atof(var(f ? "r_floorTint" : c ? "r_ceilingTint" : "r_wallTint").c_str())), 0.0f, 1.0f));
+    } else if (!s.art && !a.file.empty())
+        m = ui.r.fileSample(sh.home + "/skies/" + a.file);
+    else if (!s.art && a.id == SKY_COLOUR) {
+        ui.box(q, toColor(var("r_skyColor")), theme::round);
+        return;
+    } else if (!s.art && a.id > SKY_COLOUR)
+        m = ui.r.skySample(a.id);
+    ui.box(q, panel, theme::round);
+    if (m >= 0)
+        ui.image(q, m, white, 0, 0, 1, 1, theme::round);
+    else
+        ui.icon(a.file.empty() ? "\uE81E" : "\uE91B", q.h * 0.34f, q.x + q.w / 2, q.y + q.h / 2, mute);   // layers, picture
+}
+
+void Menu::artGrid(Rect q, const Setting& s) {
+    if (!s.art) findSkies();
+    const auto l = artOf(s);
+    const int now = artNow(s, l), cols = kArtCols[s.art];
+    const float w = q.w / float(cols), h = kArtRow[s.art];
+    for (size_t i = 0; i < l.size(); i++) {
+        const Rect t{q.x + float(int(i) % cols) * w, q.y + float(int(i) / cols) * h, w - 6, h - 6};
+        const bool on = int(i) == now;
+        const float side = s.art == 2 ? 6.0f : 0.0f;   // balls stand free
+        if (on || ui.hot(t)) ui.box({t.x - 3, t.y - 3, t.w + 6, t.h + 3}, on ? pick : hover, theme::round);
+        artImage({t.x + side, t.y, t.w - side * 2, t.h - 24}, s, l[i]);
+        ui.textFit(Font::Strong, 15, t.x + t.w / 2, t.y + t.h - 21, t.w - 4, l[i].name, on ? hi : dim, 1);
+        if (ui.hot(t) && !l[i].about.empty()) ui.tooltip(l[i].about);
+        if (ui.clicked(t)) pickArt(s, l[i]);
+    }
+    if (s.art) return;
+    float x = q.x + q.w - 4;
+    const float y = q.y + q.h - 28;
+    if (ui.link(x, y, "Open folder", true)) sh.openFolder(sh.home + "/skies");
+    if (ui.link(x, y, "Add your own", true)) if (std::string f = sh.pickPicture(); !f.empty()) addSky(f);
+    ui.textFit(Font::Body, 16, q.x + 2, y + 1, x - q.x - 20, "Panoramas as .jpg, .png or .hdr", mute);
 }
 
 void Menu::crosshairPane(Rect o) {
@@ -1289,6 +1433,7 @@ void Menu::playerTab(Rect q, Rect p) {
 
 // ---- configs -----------------------------------------------------------------------------------------------------
 void Menu::offerConfig(const std::string& p) {
+    if (const std::string e = lower(stdfs::path(p).extension().string()); e == ".jpg" || e == ".jpeg" || e == ".png" || e == ".hdr") { addSky(p); return; }
     ConfigFile c;
     if (!loadConfig(p, *sh.con, c)) {
         notice = "That file does not contain any Quake Live settings.";

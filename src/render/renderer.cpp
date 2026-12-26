@@ -1,4 +1,6 @@
 #include "render/edges.h"
+#include "render/ref.h"
+#include "render/scenery.h"
 #include "render/renderer.h"
 #include "render/texture_work.h"
 #include "render/font.h"
@@ -10,24 +12,6 @@
 #include <chrono>
 #include <map>
 #include <tuple>
-
-template <class T> class Ref {
-public:
-    T* p = nullptr;
-    Ref() = default;
-
-    Ref(const Ref& o) : p(o.p) {
-        if (p) p->AddRef();
-    }
-
-    Ref(Ref&& o) noexcept : p(o.p) { o.p = nullptr; }
-    Ref& operator=(Ref o) noexcept { std::swap(p, o.p); return *this; } ~Ref() {
-        if (p) p->Release();
-    } T* operator->() const { return p; } T** operator&() {
-        if (p) { p->Release(); p = nullptr; }
-        return &p;
-    } explicit operator bool() const { return p; }
-};
 
 Color colorCode(char c) {
     static const Color t[8] = {
@@ -57,7 +41,7 @@ namespace {
         float lightScale, fullbright, vertexLight, bicubic;
         float lightCap, lightPost, whiteWalls, gridWhere;
         float wall[4], floor[4], ceiling[4], pattern[4], patParm[4], world[4], sky[4], fade[4], edge[4], edgeParm[4], finalParm[4],
-            finalMore[4];
+            finalMore[4], skyParm[4], mat[3][4];
         struct {
             Vec3 pos;
             float radius;
@@ -205,7 +189,7 @@ struct Renderer::Impl {
     bool direct = false, finish = false;   // colours are final while drawing; one more pass sharpens or scales them
     bool sceneDrawn = false;
     Ref<ID3D11VertexShader> vsWorld, vsWorldStatic, vsDepth, vsCandyBaked, vsModel, vsPoly, vsUi, vsFull, vsRects, vsEdge, vsMegaBake;
-    Ref<ID3D11PixelShader> psStage[4], psPlayerStyled[2], psSolid[32], psCandyTrivial, psSky[2], psSkyFlat[2], psEdge[2], psOutline[4],
+    Ref<ID3D11PixelShader> psStage[4], psPlayerStyled[2], psSolid[32], psCandyTrivial, psSky[2], psSkyFlat[2], psSkyCube[2], psSkyView[2], psMaterial[16], psSwatch, psEdge[2], psOutline[4],
         psMaskResolve, psUi, psPost, psPostMs, psFinish, psBright, psBrightMs, psBlur,
         psMegaBake[2], psMegaDilate, psMegaSolid[4], psCmaaBlend;
     bool rimUsed = false;
@@ -646,6 +630,96 @@ struct Renderer::Impl {
 
     // Bloom needs the light as it is, brighter than white. Without it every colour is final the moment it is drawn, and
     // only sharpening, scaling, or CMAA2 need one more pass.
+    // ---- skies and small pictures ----
+    Scenery scenery;
+    std::string mapBox;   // the names of the pictures this map has for its sky
+    struct Sample { int material = -1, w = 0, h = 0; Ref<ID3D11RenderTargetView> to; ID3D11ShaderResourceView* srv = nullptr; u64 is = 0, want = 1; float c[4] = {}; };
+    std::map<u32, Sample> samples;   // 0: skies, 1: map materials, 2: player materials
+    int sampleSeed = 1;
+    struct FileSample { int material = -1; std::future<Image> loading; bool tried = false; };
+    std::map<std::string, FileSample> fileSamples;
+
+    void updateSky(const RenderSettings& set) {
+        SkyWish w;
+        const Look& l = set.look;
+        w.kind = l.sky;
+        if (l.sky == SKY_MAP && !mapBox.empty()) {
+            w.kind = SKY_SIDES;
+            w.file = mapBox;
+        } else if (l.sky == SKY_PICTURE) {
+            w.file = l.skyFile;
+        } else if (l.sky > SKY_COLOUR) {
+            w.seed = l.skySeed;
+            if (l.sky <= SKY_DUSK) { w.sun = l.sky == SKY_DUSK ? 0 : l.skySun; w.clouds = l.skyClouds; }
+            if (l.sky == SKY_STUDIO) memcpy(w.tone, l.skyColor, sizeof w.tone);
+        }
+        if (w.kind > SKY_COLOUR && w.kind != SKY_SIDES) w.size = l.sky == SKY_STUDIO ? 512 : set.skyPixels;
+        scenery.wantSky(w);
+        scenery.work();
+    }
+
+    int sample(u32 id, int w, int h, u64 want, const float c[4]) {
+        Sample& s = samples[id];
+        s.want = want;
+        if (c) memcpy(s.c, c, sizeof s.c);
+        if (s.material >= 0) return s.material;
+        D3D11_TEXTURE2D_DESC t{};
+        t.Width = UINT(w);
+        t.Height = UINT(h);
+        t.ArraySize = 1;
+        t.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        t.SampleDesc.Count = 1;
+        t.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        t.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        D3D11_RENDER_TARGET_VIEW_DESC r{};
+        r.Format = t.Format;
+        r.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        Ref<ID3D11Texture2D> x;
+        Tex tex;
+        if (FAILED(dev->CreateTexture2D(&t, nullptr, &x)) || FAILED(dev->CreateRenderTargetView(x.p, &r, &s.to))
+            || FAILED(dev->CreateShaderResourceView(x.p, nullptr, &tex.srv))) return -1;
+        s.w = w;
+        s.h = h;
+        s.srv = tex.srv.p;
+        return s.material = pictureMaterial(std::move(tex));
+    }
+
+    int pictureMaterial(Tex t) {
+        GpuMaterial g;
+        g.kind = Surface::Ui;
+        g.m.name = "picture";
+        g.m.stages.emplace_back();
+        GpuStage s;
+        s.tex.push_back(int(textures.size()));
+        textures.push_back(std::move(t));   // nothing in the world uses it, so nothing there has to be made again
+        g.stages.push_back(std::move(s));
+        mats.push_back(std::move(g));
+        return int(mats.size()) - 1;
+    }
+
+    void paintSamples() {   // before a frame, a few at a time
+        int n = 8;
+        for (auto& [id, s] : samples) {
+            if (s.is == s.want || !s.to) continue;
+            if (!n--) return;
+            s.is = s.want;
+            const int k = int(id & 0xffff);
+            if (id >> 16 == 0) {
+                SkyWish w;
+                w.kind = k;
+                w.seed = sampleSeed;
+                memcpy(w.tone, s.c, sizeof w.tone);
+                scenery.paintSky(s.to.p, s.w, s.h, w);
+            } else if (id >> 16 == 1)
+                scenery.paintSurface(s.to.p, s.w, k, s.c);
+            else {
+                const float cb[8] = {s.c[0], s.c[1], s.c[2], float(k), float(s.w)};
+                scenery.pass(psSwatch.p, {s.to.p}, s.w, s.h, cb, sizeof cb);
+            }
+            ctx->GenerateMips(s.srv);
+        }
+    }
+
     void choosePath(const RenderSettings& set) {
         direct = !(set.bloom && set.look.bloom > 0);
         finish = direct && (set.sharpen > 0 || rw != w || rh != h || (set.cmaa && cur.msaa == 1));
@@ -713,6 +787,8 @@ struct Renderer::Impl {
             ps(kPsPlayerStyled[i], psPlayerStyled[i]);
             ps(kPsSky[i], psSky[i]);
             ps(kPsSkyFlat[i], psSkyFlat[i]);
+            ps(kPsSkyCube[i], psSkyCube[i]);
+            ps(kPsSkyView[i], psSkyView[i]);
             ps(kPsEdge[i], psEdge[i]);
         }
         vs(kVsWorld[0], vsWorld);
@@ -720,6 +796,8 @@ struct Renderer::Impl {
         vs(kVsDepth[0], vsDepth);
         vs(kVsCandyBaked[0], vsCandyBaked);
         ps(kPsCandyTrivial[0], psCandyTrivial);
+        for (size_t i = 0; i < std::size(psMaterial); i++) ps(kPsMaterial[i], psMaterial[i]);
+        ps(kPsSwatch[0], psSwatch);
         vs(kVsModel[0], vsModel);
         vs(kVsPoly[0], vsPoly);
         vs(kVsUi[0], vsUi);
@@ -1181,6 +1259,7 @@ struct Renderer::Impl {
     // ---- world ----
     void buildMap(const Map* mp) {
         map = mp;
+        mapBox.clear();
         groups.clear();
         fogs.clear();
         visCluster = -2;
@@ -1273,7 +1352,10 @@ struct Renderer::Impl {
                 continue;
             }
             const Material& m = mats[size_t(g.material)].m;
-            if (m.sky) hasSky = true;
+            if (m.sky) {
+                hasSky = true;
+                if (!m.skyBox.empty()) mapBox = m.skyBox;
+            }
             const bool oneOrDetail = m.stages.size() == 1 || (m.stages.size() == 2 && m.stages[1].detail);
             if (g.fog < 0 && !m.sky && m.deforms.empty() && m.sort == float(SORT_OPAQUE) && m.cull == Cull::Front
                 && !m.polygonOffset && oneOrDetail) {
@@ -1511,7 +1593,7 @@ struct Renderer::Impl {
 
     bool isCandyMerged(const RenderSettings& set) const {
         if (!mode.plain || set.fullbright > 0 || candyMaterial < 0) return false;
-        return !mode.relief || cur.picmip > 0;
+        return !mode.relief || mode.laid || cur.picmip > 0;
     }
 
     bool groupIsCandy(const Group& g) const {
@@ -1583,7 +1665,7 @@ struct Renderer::Impl {
     }
 
     bool isMegaMerged(const RenderSettings& set) const {
-        return set.megaAtlas && !mode.plain && !set.vertexLight && !(set.fullbright > 0)
+        return set.megaAtlas && !mode.plain && !mode.laid && !set.vertexLight && !(set.fullbright > 0)
             && megaMaterial >= 0 && megaBakeIb && !megaBakePages.empty();
     }
 
@@ -2149,6 +2231,7 @@ struct Renderer::Impl {
     // ---- what a frame consists of ----
     struct Mode {   // what the settings mean for the map's surfaces this frame
         bool plain = false, tinted = false, relief = false;   // plain: no texture shows, tinted: not even its own colour
+        bool laid = false;   // another material lies on some of it
     } mode;
 
     static bool moves(const Stage& s, size_t pictures) {
@@ -2160,6 +2243,22 @@ struct Renderer::Impl {
     }
 
     // Everything one layer of a surface needs, looked up once.
+    // The sky instead of a map's own layers, or below them: 1 one colour, 2 a painted one
+    Cmd skyCommand(int how, Constants& to) {
+        static const Stage opaque;
+        Cmd c{};
+        c.ps = how == 1 ? psSkyFlat[direct].p : psSkyCube[direct].p;
+        c.tex = white.p;
+        c.nrm = flatNormal.p;
+        c.sm = sWrap.p;
+        c.bs = blend(opaque);
+        c.ds = depth[0][0].p;
+        c.simpleVs = 1;
+        c.solidIdx = 0xff;
+        c.stage = to.pushStage(StageData{});
+        return c;
+    }
+
     Cmd command(const Item& it, size_t n, const RenderSettings& set, double now, Constants& to) {
         auto& mt = mats[size_t(it.material)];
         const Stage& s = mt.m.stages[n];
@@ -2197,14 +2296,14 @@ struct Renderer::Impl {
         }
         StageData sd;
         fillStage(mt.m, s, it, now, sd);
-        if (s.lit && mode.relief && textures[size_t(tx[0])].nrm) sd.flags |= F_BUMP;
+        if (s.lit && mode.relief && !mode.laid && textures[size_t(tx[0])].nrm) sd.flags |= F_BUMP;
         const bool opaque = k == K_WORLD && !s.blended && s.alphaTest == AlphaTest::None && !mt.m.sky,
             relief = sd.flags & F_BUMP;
         c.solid = opaque && s.depthWrite && !s.depthEqual;
         c.simpleVs = it.kind == K_WORLD && mt.m.deforms.empty()
             && (s.tcGen == TcGen::Base || s.tcGen == TcGen::Lightmap) && sd.turb[2] == 0;
         const bool leanPlayer = k == K_MODEL && it.styled && !s.blended && s.alphaTest == AlphaTest::None;
-        c.ps = (mt.m.sky && k != K_MODEL) ? (set.look.plainSky > 0 ? psSkyFlat[direct].p : psSky[direct].p)
+        c.ps = (mt.m.sky && k != K_MODEL) ? psSky[direct].p
             : leanPlayer ? psPlayerStyled[direct].p
             : psStage[size_t(k == K_MODEL) * 2 + size_t(direct)].p;
         bool blank = false, unseen = false;
@@ -2220,8 +2319,8 @@ struct Renderer::Impl {
                 sd.turb[0] = sd.turb[1] = sd.turb[2] = 0;
             }
             const u8 idx = u8(size_t(!unseen) * 8 + size_t(!set.vertexLight) * 4 + size_t(relief) * 2 + size_t(direct));
-            c.ps = psSolid[size_t(idx) * 2].p;
-            if (it.fog < 0) c.solidIdx = idx;
+            c.ps = mode.laid ? psMaterial[size_t((idx & 1) | (idx >> 1 & 6)) * 2].p : psSolid[size_t(idx) * 2].p;
+            if (it.fog < 0) c.solidIdx = mode.laid ? u8(16 + ((idx & 1) | (idx >> 1 & 6))) : idx;
         }
         c.tex = unseen ? white.p : tex.srv.p;
         c.nrm = relief && tex.nrm ? tex.nrm.p : flatNormal.p;
@@ -2239,10 +2338,17 @@ struct Renderer::Impl {
         const int k = it.kind == K_INLINE ? int(K_WORLD) : it.kind;
         Draw dr{&it, raster[k == K_POLY || mt.m.cull == Cull::None ? 2 : mt.m.cull == Cull::Back ? 1
             : 0][mt.m.polygonOffset].p, key, k, it.first, it.count, u32(out.size()), 0};
-        for (size_t i = 0; i < mt.m.stages.size(); i++) {
+        int how = 0;
+        if (mt.m.sky && k == K_WORLD) {
+            const bool cube = scenery.sky();
+            how = set.look.sky == SKY_COLOUR ? 1 : cube && (set.look.sky || !mt.m.skyBox.empty()) ? 2 : mt.m.stages.empty() ? 1 : 0;
+            if (how) { out.push_back(skyCommand(how, to)); dr.cmds++; }
+            how = how && (set.look.sky || how == 1);   // a map's clouds go in front of its pictures
+        }
+        for (size_t i = how ? mt.m.stages.size() : 0; i < mt.m.stages.size(); i++) {
             auto& s = mt.m.stages[i];
             // a restyled player is one solid layer
-            if ((s.detail && !set.textureQuality) || (it.styled && i) || (mt.m.sky && set.look.plainSky && i)) continue;
+            if ((s.detail && !set.textureQuality) || (it.styled && i)) continue;
             if (moving && moves(s, mt.stages[i].tex.size())) moving->push_back({u32(out.size()), &it, i});
             out.push_back(command(it, i, set, now, to));
             dr.cmds++;
@@ -2258,7 +2364,7 @@ struct Renderer::Impl {
         const bool skipPre = (candyMerged || megaMerged) && cur.msaa <= 1;
         u64 key = 1;
         for (int b : {set.textureQuality, int(mode.plain), int(mode.tinted), int(mode.relief), int(set.vertexLight),
-            int(set.fullbright > 0), int(set.look.plainSky > 0), int(direct), int(candyMerged), int(megaMerged), int(skipPre)})
+            int(set.fullbright > 0), std::min(set.look.sky, 2), int(scenery.sky() != nullptr), int(mode.laid), int(direct), int(candyMerged), int(megaMerged), int(skipPre)})
             key = key << 2 | u64(b);
         if (wd.key != key || wd.loaded != texVersion) {
             wd.key = key;
@@ -2432,6 +2538,7 @@ bool Renderer::init(void* hwnd, int w, int h, const Vfs* fs, const MaterialLib* 
     d->cur = set;
     if (!d->createDevice(*this)) return false;
     d->createStates();
+    d->scenery.start(d->dev.p, d->ctx.p, fs);
     d->createTargets();
     d->glyphs.prewarm(h);
     set.msaa = d->cur.msaa;
@@ -2645,6 +2752,7 @@ void Renderer::beginFrame() {
     d->clips.clear();
     d->rimUsed = d->sceneDrawn = false;
     d->rims.clear();
+    d->paintSamples();
     d->frameStart = nowNs();
     stats.draws = stats.triangles = 0;
 }
@@ -2698,6 +2806,7 @@ void Renderer::renderView(const View& v) {
     g.instIds.clear();
     g.ring.clear();
     g.choosePath(set);
+    if ((g.map && !v.noWorld) || v.skyOnly) g.updateSky(set);
     g.sceneDrawn = true;
     g.passes = stats.passes;
     g.marks = 0;
@@ -2757,7 +2866,7 @@ void Renderer::renderView(const View& v) {
         1 / std::max(lk.fadeDistance, 50.0f));
     const bool lined = world && lk.edge[3] > 0;
     if (lined && !g.edgesKnown) g.buildEdges();
-    put(fc.sky, lk.sky[0], lk.sky[1], lk.sky[2], lk.plainSky);
+    put(fc.sky, lk.skyColor[0], lk.skyColor[1], lk.skyColor[2], lk.sky == SKY_COLOUR);
     put(fc.finalParm, set.exposure, set.saturation, set.contrast, 1 / std::max(set.gamma, 0.1f));
     put(fc.finalMore, std::clamp(set.shadowLift, 0.0f, 1.0f), 0, 0, 0);
     auto finishFlat = [&](float col[3]) {
@@ -2783,10 +2892,19 @@ void Renderer::renderView(const View& v) {
         col[2] = finishCh(cb);
     };
     if (g.direct && lined) finishFlat(fc.edge);
-    if (g.direct && lk.plainSky > 0) finishFlat(fc.sky);
+    if (g.direct) finishFlat(fc.sky);
+    {
+        const float a = deg2rad(lk.skyTurn);
+        put(fc.skyParm, std::cos(a), std::sin(a), lk.skyLight, g.scenery.sky() != nullptr);
+        for (int i = 0; i < 3; i++)
+            put(fc.mat[i], 1 / (Scenery::unitsOf(lk.material[i]) * std::max(lk.materialSize, 0.1f)), std::clamp(lk.materialRelief, 0.0f, 3.0f),
+                std::min(lk.materialRelief, 1.0f), lk.material[i] > 0);
+    }
     fc.bump = set.textureQuality ? set.bump : 0;
     g.mode.tinted = !set.whiteWalls && lk.wall[3] >= 1 && lk.floor[3] >= 1 && lk.ceiling[3] >= 1;
-    g.mode.plain = set.whiteWalls || g.mode.tinted;
+    g.mode.laid = lk.materials();
+    if (g.mode.laid) g.mode.tinted = lk.material[0] && lk.material[1] && lk.material[2];   // nothing of the textures is left
+    g.mode.plain = (set.whiteWalls && !g.mode.laid) || g.mode.tinted;
     g.mode.relief = fc.bump > 0;
     fc.spec = set.specular;
     if (world) {
@@ -2802,7 +2920,7 @@ void Renderer::renderView(const View& v) {
 
     if (world) {
         if (g.isMegaMerged(set)) g.bakeMegaAtlas(set);
-        if (g.direct && solidFast && set.vertexLight && g.isCandyMerged(set)) g.bakeCandyVb(set);
+        if (g.direct && solidFast && set.vertexLight && !g.mode.laid && g.isCandyMerged(set)) g.bakeCandyVb(set);
         const i64 vt0 = nowNs();
         g.updateVisibility(v, set);
         stats.visMs = nsToMs(nowNs() - vt0);
@@ -3012,6 +3130,16 @@ void Renderer::renderView(const View& v) {
             }
         }
     }
+    u32 skyStage = 0;
+    if (v.skyOnly) {
+        StageData sd{};
+        for (int i = 0; i < 3; i++) {
+            sd.vec0[i] = f[i];
+            sd.tc0[i] = r[i] / sx;
+            sd.tc1[i] = u[i] / sy;
+        }
+        skyStage = g.ring.pushStage(sd);
+    }
     g.sendRing(g.ring);
     const u32 objBase = g.uploadModelObjs();
     UINT instOfs = 0;
@@ -3048,6 +3176,16 @@ void Renderer::renderView(const View& v) {
     c->PSSetSamplers(0, 3, ss);
     ID3D11ShaderResourceView* sr[3] = {g.white.p, g.lightmapSrv.p, g.gridSrv.p};
     c->PSSetShaderResources(0, 3, sr);
+    {
+        ID3D11ShaderResourceView* up[7] = {g.scenery.sky()};
+        for (int i = 0; i < 3; i++)
+            if (lk.material[i]) {
+                const auto& m = g.scenery.surface(lk.material[i]);
+                up[1 + i] = m.colour.p;
+                up[4 + i] = m.relief.p;
+            }
+        c->PSSetShaderResources(8, 7, up);
+    }
     if (g.objSrv) {
         c->VSSetShaderResources(6, 1, &g.objSrv.p);
         c->PSSetShaderResources(6, 1, &g.objSrv.p);
@@ -3060,7 +3198,7 @@ void Renderer::renderView(const View& v) {
     ID3D11VertexShader* lastVs = nullptr;
     ID3D11PixelShader* lastPs = nullptr;
     bool megaBound = false;
-    const bool candyBaked = world && g.direct && solidFast && set.vertexLight && g.isCandyMerged(set) && g.candyVbReady;
+    const bool candyBaked = world && g.direct && solidFast && set.vertexLight && !g.mode.laid && g.isCandyMerged(set) && g.candyVbReady;
     ID3D11RasterizerState* lr = nullptr;
     u64 lo = ~0ull;
     ID3D11Buffer* from[2] = {g.ring.buf.p, g.kept.buf.p};
@@ -3107,6 +3245,18 @@ void Renderer::renderView(const View& v) {
             c->DrawIndexed(q.count, q.first, 0);
             stats.draws++;
         }
+    }
+    if (v.skyOnly && g.scenery.sky()) {
+        static const Stage opaque;
+        const UINT a = skyStage + g.ring.gpuBase16;
+        c->IASetInputLayout(nullptr);
+        c->VSSetShader(g.vsFull.p, nullptr, 0);
+        c->PSSetShader(g.psSkyView[g.direct].p, nullptr, 0);
+        c->PSSetConstantBuffers1(2, 1, &from[0], &a, &sc);
+        c->OMSetBlendState(g.blend(opaque), nullptr, ~0u);
+        c->OMSetDepthStencilState(g.depth[0][0].p, 0);
+        c->RSSetState(g.raster[2][0].p);
+        c->Draw(3, 0);
     }
     g.mark(0);
     bool lines = lined && g.edges;
@@ -3267,6 +3417,7 @@ void Renderer::renderView(const View& v) {
                 c->PSSetShaderResources(1, 1, &lm);
             }
             ID3D11PixelShader* ps = isMega ? g.psMegaSolid[size_t(g.direct) * 2 + size_t(solidFast)].p
+                : m.solidIdx < 0xff && m.solidIdx > 15 ? g.psMaterial[size_t(m.solidIdx - 16) * 2 + size_t(solidFast)].p
                 : m.solidIdx != 0xff ? g.psSolid[size_t(m.solidIdx) * 2 + size_t(solidFast)].p : m.ps;
             if (ps != lastPs) { lastPs = ps; c->PSSetShader(ps, nullptr, 0); }
             if (m.stage != last.stage || m.fixed != last.fixed) {
@@ -3358,17 +3509,47 @@ int Renderer::addPicture(int w, int h, const u8* rgba) {
         x = nx;
         y = ny;
     }
-    GpuMaterial g;
-    g.kind = Surface::Ui;
-    g.m.name = "picture";
-    g.m.stages.emplace_back();
-    GpuStage s;
-    s.tex.push_back(int(d->textures.size()));
-    d->textures.push_back({d->upload(m), {}});   // nothing in the world uses it, so nothing there has to be made again
-    g.stages.push_back(std::move(s));
-    d->mats.push_back(std::move(g));
-    return int(d->mats.size()) - 1;
+    return d->pictureMaterial({d->upload(m), {}});
 }
+
+static u64 colourKey(const float c[4]) {
+    u64 k = 1469598103934665603ull;
+    for (int i = 0; i < 4; i++) k = (k ^ u64(u32(c[i] * 1023))) * 1099511628211ull;
+    return k | 1;
+}
+
+int Renderer::skySample(int sky) {
+    const Look& l = set.look;
+    const float c[4] = {l.skyColor[0], l.skyColor[1], l.skyColor[2], float(l.skySeed)};
+    d->sampleSeed = l.skySeed;
+    return d->sample(u32(sky), 256, 144, colourKey(c), c);
+}
+
+int Renderer::surfaceSample(int k, Color t, float a) {
+    const float c[4] = {t.r / 255.0f, t.g / 255.0f, t.b / 255.0f, a};
+    return d->sample(1u << 16 | u32(k), 160, 160, colourKey(c), c);
+}
+
+int Renderer::playerSample(int k, Color t) {
+    const float c[4] = {t.r / 255.0f, t.g / 255.0f, t.b / 255.0f, 1};
+    return d->sample(2u << 16 | u32(k), 160, 160, colourKey(c), c);
+}
+
+int Renderer::fileSample(const std::string& path) {
+    auto& f = d->fileSamples[path];
+    if (f.material >= 0) return f.material;
+    if (!f.tried) {
+        for (auto& [n, o] : d->fileSamples) if (o.loading.valid()) return -1;   // one after the other, they can be huge
+        f.tried = true;
+        f.loading = std::async(std::launch::async, Scenery::smallPhoto, path, 256, 144);
+    } else if (f.loading.valid() && f.loading.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const Image im = f.loading.get();
+        if (im.w) return f.material = addPicture(im.w, im.h, im.rgba.data());
+    }
+    return -1;
+}
+
+bool Renderer::skyReady() const { return !d->scenery.busy(); }
 
 float Renderer::baseline(Font f, float px) const { return float(d->glyphs.ascent(f, int(px + 0.5f))); }
 

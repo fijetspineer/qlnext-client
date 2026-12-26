@@ -37,6 +37,8 @@ cbuffer Frame : register(b0) {
     float4 edgeParm;   // width in pixels, picture size, 1 / fade distance
     float4 finalParm;   // exposure, saturation, contrast, 1 / gamma
     float4 finalMore;   // how much dark parts are lifted
+    float4 skyParm;   // turned by: cosine, sine; brightness; 1 when there is a sky to look at
+    float4 matParm[3];   // walls, floors, ceilings: 1 / size, relief, shine, 1 when a material lies on them
     Light lights[16];
 };
 
@@ -117,6 +119,9 @@ SamplerState sClamp : register(s1);
 SamplerState sLinClamp : register(s2);
 ByteAddressBuffer modelVerts : register(t4);
 StructuredBuffer<ObjData> objs : register(t6);
+TextureCube skyCube : register(t8);
+Texture2D matCol[3] : register(t9);   // walls, floors, ceilings
+Texture2D matRel[3] : register(t12);
 
 // ---- from light to the colour on the screen --------------------------------------------------------------------
 static const float3 kLuma = float3(0.299, 0.587, 0.114);
@@ -393,22 +398,96 @@ float fadeAmount(float3 p) {
 }
 
 // ---- player materials ---------------------------------------------------------------------------------------
-float3 modelStyle(uint s, float3 k, float3 n, float3 v) {
-    float ndv = saturate(dot(n, v)), fr = 1 - ndv;
-    if (s == 1) return k;   // flat
-    if (s == 2) return k * (0.75 + 0.25 * ndv) + (k * 1.4 + 0.25) * fr * fr;   // bright
-    if (s >= 4 && s <= 5) {
-        float l = dot(n, float3(0.38, 0.26, 0.885)) * 0.5 + 0.5;   // light from above, the same everywhere
-        if (s == 4) return k * lerp(0.42, 1.08, l * l * (3 - 2 * l));   // matte
-        return k * (l < 0.36 ? 0.5 : l < 0.7 ? 0.78 : 1.06);   // comic: three clean tones
-    }
-    if (s == 6) return k * (0.1 + 1.5 * smoothstep(0.35, 0.85, fr));   // dark with a bright rim
-    // metal
-    float3 r = reflect(-v, n);
+float3 turned(float3 d) { return float3(d.x * skyParm.x + d.y * skyParm.y, d.y * skyParm.x - d.x * skyParm.y, d.z); }
+
+float3 mirror(float3 r, float blur) {   // what a shiny thing sees: your sky in front of a plain bright horizon
     float h = r.z * 0.5 + 0.5 + 0.03 * sin(r.x * 9 + r.y * 7);
     float3 e = h < 0.5 ? lerp(float3(0.05, 0.05, 0.07), 0.42, smoothstep(0.05, 0.5, h))
         : lerp(1.15, float3(0.5, 0.6, 0.78), smoothstep(0.5, 0.95, h));
-    return (e + pow(saturate(dot(r, normalize(float3(0.4, 0.3, 0.85)))), 50) * 1.4) * lerp(1, k * 1.35, 0.8);
+    if (skyParm.w <= 0) return e;
+    float3 c = skyCube.SampleLevel(sLinClamp, turned(r), blur).rgb;
+    return max(c * 1.2, e * 0.62) + pow(max(c.r, max(c.g, c.b)), 6) * 0.5;   // a black sky must not make a black enemy
+}
+float3 hueTurn(float3 c, float a) {   // round the grey axis
+    const float3 g = 0.57735;
+    float s = sin(a), k = cos(a);
+    return max(c * k + cross(g, c) * s + g * dot(g, c) * (1 - k), 0);
+}
+float2 hatchAt(float x, float w) {   // a line as wide as w (0 to 1), smooth, and grey where lines get too small to see
+    float f = fwidth(x), l = abs(frac(x) - 0.5) * 2;
+    return float2(lerp(smoothstep(1 - w - f * 2, 1 - w + f * 2, l), w, saturate(f * 1.6 - 0.35)), f);
+}
+
+// k: your colour, n: normal, f: normal of the whole triangle, v: to the eye, p: place on the model, at: pixel
+float3 modelStyle(uint s, float3 k, float3 n, float3 f, float3 v, float3 p, float2 at) {
+    const float3 lamp = float3(0.38, 0.26, 0.885);   // light from above, the same everywhere
+    float ndv = saturate(dot(n, v)), fr = 1 - ndv, l = dot(n, lamp) * 0.5 + 0.5, soft = l * l * (3 - 2 * l);
+    float tone = 0.25 * l + 0.55 * soft + 0.20 * ndv;
+    // lines need the size of a pixel, which only works outside of branches
+    float2 stripe = hatchAt(p.z / 2.6, 0.42), height = hatchAt(p.z / 3.2 + 0.25, 0.13), up = hatchAt((p.x + p.y) / 2.4 + p.z / 2.4, 0.5),
+        down = hatchAt((p.x - p.y) / 2.4 - p.z / 2.4, 0.5);
+    float3 r = reflect(-v, n);
+    float px = length(fwidth(p));
+    [branch] switch (s) {
+    case 1: return k;   // flat
+    case 2: return k * (0.75 + 0.25 * ndv) + (k * 1.4 + 0.25) * fr * fr;   // bright
+    case 4: return k * lerp(0.42, 1.08, soft);   // matte
+    case 5: return k * (l < 0.36 ? 0.5 : l < 0.7 ? 0.78 : 1.06);   // comic: three clean tones
+    case 6: return k * (0.1 + 1.5 * smoothstep(0.35, 0.85, fr));   // dark with a bright rim
+    case 7: {   // gloss: a softbox and a window in the lacquer
+        float h = saturate(dot(r, lamp));
+        return k * lerp(0.40, 1.0, soft) + smoothstep(0.86, 0.90, h) * 0.62 + pow(h, 9) * 0.12 + pow(fr, 4) * 0.35;
+    }
+    case 8: return k * lerp(0.46, 0.98, soft) + (k * 0.7 + 0.3) * pow(saturate(dot(r, lamp)), 5) * 0.62 + k * fr * fr * 0.25;   // satin
+    case 9: return k * lerp(0.26, 0.62, soft) + (k * 0.8 + 0.2) * pow(fr, 1.7) * (0.45 + 0.75 * l);   // velvet
+    case 10: return mirror(r, 0.6) * lerp(1, k * 1.3 + 0.12, 0.45) + k * 0.10 + pow(fr, 4) * 0.25;   // chrome
+    case 11: {   // pearl
+        float3 c = hueTurn(k, fr * fr * 1.7 + n.z * 0.18);
+        return c * lerp(0.62, 1.02, soft) + pow(saturate(dot(r, lamp)), 12) * 0.30 + (c * 0.5 + 0.5) * fr * fr * 0.38;
+    }
+    case 12: {   // wax
+        float w = saturate((dot(n, lamp) + 0.65) / 1.65);
+        float3 deep = k * k * 0.85 + k * 0.22;
+        return lerp(deep, k * 1.04, w) + k * pow(fr, 2.2) * 0.38 * (1.1 - w) + pow(saturate(dot(r, lamp)), 24) * 0.14;
+    }
+    case 13: {   // low poly
+        float q = dot(f, lamp) * 0.5 + 0.5;
+        return k * lerp(0.36, 1.12, q * q * (3 - 2 * q)) + saturate(dot(f, v) - 0.93) * 0.9 * k;
+    }
+    case 14: {   // halftone
+        float2 g = mul(float2x2(0.866, 0.5, -0.5, 0.866), at / (edgeParm.z > 0 ? edgeParm.z / 1440.0 : 1)) / 6.0;
+        float d = length(frac(g) - 0.5), w = 0.70 - tone * 0.62;
+        return lerp(k * 1.05, k * 0.16, smoothstep(w + 0.09, w - 0.09, d));
+    }
+    case 15: {   // hatching
+        float a = up.x * smoothstep(0.72, 0.56, tone), b = down.x * smoothstep(0.46, 0.32, tone);
+        return lerp(k * 1.04, k * 0.13, saturate(max(a, b) * 0.95 + smoothstep(0.55, 0.92, fr) * 0.8));
+    }
+    case 16: return k * lerp(0.34, 1.10, stripe.x) * lerp(0.72, 1, soft) + k * fr * fr * 0.45;   // scanlines
+    case 17: return lerp(k * lerp(0.20, 0.38, soft), k * 1.15, max(height.x, smoothstep(0.62, 0.86, fr)));   // height lines
+    case 18: return k * lerp(0.24, 1.05, smoothstep(-0.035, 0.035, n.z - 0.06));   // two-tone
+    case 19: return k * lerp(1.12, 0.10, smoothstep(0.42, 0.86, fr));   // core
+    case 20: {   // carbon
+        float2 q = float2(atan2(p.y, p.x) * 5.1, p.z * 0.85) * 0.9;
+        float2 c = floor(q), e = frac(q);
+        bool o = fmod(abs(c.x + c.y), 4) < 2;
+        float w = lerp((o ? 1.25 : 0.62) * (0.80 + 0.20 * sin((o ? e.x : e.y) * 3.14159)), 0.93, saturate(px * 1.3 - 0.35));
+        return k * w * lerp(0.30, 0.80, soft) + smoothstep(0.87, 0.91, saturate(dot(r, lamp))) * 0.42 + pow(fr, 4) * 0.35;
+    }
+    case 21: {   // crystal
+        float3 q = reflect(-v, f), t = refract(-v, f, 0.62);
+        float e = 1 - saturate(dot(f, v));
+        float3 c = k * (0.30 + 0.95 * frac(dot(f, float3(2.9, 4.7, 3.3)) + 0.2));
+        return lerp(c, mirror(t, 3) * (k * 1.2 + 0.1), 0.35) + pow(saturate(dot(q, lamp)), 14) * 0.85 + pow(e, 3) * 0.45;
+    }
+    case 22: return fr < 0.42 ? lerp(1.0, k * 1.12, smoothstep(0.06, 0.42, fr)) : lerp(k * 1.12, k * 0.16, smoothstep(0.42, 0.95, fr));   // heat
+    default: return (mirror(r, 2.2) + pow(saturate(dot(r, normalize(float3(0.4, 0.3, 0.85)))), 50) * 1.4) * lerp(1, k * 1.35, 0.8);   // metal
+    }
+}
+
+float3 facet(float3 w, float3 v) {   // the normal of the triangle itself
+    float3 f = normalize(cross(ddy(w), ddx(w)));
+    return dot(f, v) < 0 ? -f : f;
 }
 
 #if MODEL
@@ -442,7 +521,7 @@ PsModelOut PsStage(VsModelOut i) {
     if (od.objStyle > 0) {
         float3 k = od.entColor.rgb;
         if (od.objDetail > 0) k *= lerp(1, clamp(dot(t.rgb, float3(0.3, 0.59, 0.11)) * 2.4 + 0.12, 0, 1.25), od.objDetail);
-        mo.col = shown(lerp(modelStyle(od.objStyle, k, n, v), 1, od.objFlash), 1, i.pos.xy);
+        mo.col = shown(lerp(modelStyle(od.objStyle, k, n, facet(i.wpos, v), v, i.wpos - float3(od.row0.w, od.row1.w, od.row2.w), i.pos.xy), 1, od.objFlash), 1, i.pos.xy);
         return mo;
     }
     float3 c = t.rgb * color.rgb;
@@ -493,7 +572,7 @@ float4 PsStage(VsOut i) : SV_Target {
     if (objStyle > 0) {
         float3 k = entColor.rgb;
         if (objDetail > 0) k *= lerp(1, clamp(dot(t.rgb, float3(0.3, 0.59, 0.11)) * 2.4 + 0.12, 0, 1.25), objDetail);
-        return shown(lerp(modelStyle(objStyle, k, n, v), 1, objFlash), 1, i.pos.xy);
+        return shown(lerp(modelStyle(objStyle, k, n, facet(i.wpos, v), v, i.wpos - float3(row0.w, row1.w, row2.w), i.pos.xy), 1, objFlash), 1, i.pos.xy);
     }
 
     float3 nb = n;
@@ -579,7 +658,7 @@ PsPlayerOut PsPlayerStyled(VsModelOut i) {
         k *= lerp(1, clamp(dot(t, float3(0.3, 0.59, 0.11)) * 2.4 + 0.12, 0, 1.25), od.objDetail);
     }
     PsPlayerOut mo;
-    mo.col = shown(lerp(modelStyle(od.objStyle, k, n, v), 1, od.objFlash), 1, i.pos.xy);
+    mo.col = shown(lerp(modelStyle(od.objStyle, k, n, facet(i.wpos, v), v, i.wpos - float3(od.row0.w, od.row1.w, od.row2.w), i.pos.xy), 1, od.objFlash), 1, i.pos.xy);
     mo.mask = float2(od.objHalo == 1, od.objHalo == 2);
     return mo;
 }
@@ -624,6 +703,85 @@ PsPlayerOut PsPlayerStyled(VsModelOut i) {
     c *= l;
 #if !FAST
     [branch] if (patColor.a > 0) c = grid(c, i.wpos, n, length(fwidth(i.wpos)) * 0.6);
+    [branch] if (fadeColor.a > 0) c = lerp(c, fadeColor.rgb, fadeAmount(i.wpos));
+    [branch] if (fogColor.a > 0) c = lerp(c, fogColor.rgb, fogAmount(i.wpos));
+#endif
+#if DIRECT
+#if FAST
+    c = pictureFast(c, i.pos.xy, finalParm);
+#else
+    c = picture(c, i.pos.xy, finalParm, finalMore.x);
+#endif
+#else
+    c *= kHdrScale;
+#endif
+    return float4(c, 1);
+}
+
+// ---- the map in another material ------------------------------------------------------------------------------------
+struct Laid { float3 c, n; float gloss; };
+
+Laid laid(int w, float3 p, float3 px, float3 py, float3 n, float4 tint) {
+    // walls run along the nearest of eight directions, so a pattern goes round most corners unbroken and bricks stay level
+    float3 T = float3(1, 0, 0), B = float3(0, w == 2 ? 1 : -1, 0);
+    if (w == 0) {
+        float a = round(atan2(n.y, n.x) * 1.2732395) * 0.7853982;
+        T = float3(-sin(a), cos(a), 0);
+        B = float3(0, 0, -1);
+    }
+    float s = matParm[w].x;
+    float2 uv = float2(dot(p, T), dot(p, B)) * s, dx = float2(dot(px, T), dot(px, B)) * s, dy = float2(dot(py, T), dot(py, B)) * s;
+    float4 c, r;
+    float3 mean = 0.5;   // only a tint asks for it
+    [branch] if (w == 0) { c = matCol[0].SampleGrad(sWrap, uv, dx, dy); r = matRel[0].SampleGrad(sWrap, uv, dx, dy); [branch] if (tint.a > 0) mean = matCol[0].SampleLevel(sLinClamp, uv, 12).rgb; }
+    else if (w == 1) { c = matCol[1].SampleGrad(sWrap, uv, dx, dy); r = matRel[1].SampleGrad(sWrap, uv, dx, dy); [branch] if (tint.a > 0) mean = matCol[1].SampleLevel(sLinClamp, uv, 12).rgb; }
+    else { c = matCol[2].SampleGrad(sWrap, uv, dx, dy); r = matRel[2].SampleGrad(sWrap, uv, dx, dy); [branch] if (tint.a > 0) mean = matCol[2].SampleLevel(sLinClamp, uv, 12).rgb; }
+    float2 xy = (r.xy * 2 - 1) * matParm[w].y;
+    Laid o;
+    o.c = lerp(c.rgb * 0.50, tint.rgb * dot(c.rgb, kLuma) / max(dot(mean, kLuma), 0.03), tint.a);   // your colour, its pattern
+    o.n = normalize(T * xy.x + B * xy.y + n * sqrt(saturate(1 - dot(xy, xy)) + 0.001));
+    o.gloss = c.a * matParm[w].z;
+    return o;
+}
+
+[earlydepthstencil] float4 PsMaterial(VsOut i) : SV_Target {
+    float3 n = normalize(i.nrm), v = normalize(eye - i.wpos), px = ddx(i.wpos), py = ddy(i.wpos);
+#if LIGHTMAP
+    float3 l = sampleLightmap(i.lm) * lightScale;
+#else
+    float3 l = i.col.rgb * lightScale;
+#endif
+    float lm = max(l.r, max(l.g, l.b));
+    if (lm > lightCap) l *= lightCap / lm;
+    l *= lightPost;
+    int w = n.z > 0.7 ? 1 : n.z < -0.7 ? 2 : 0;
+    float4 tint = w == 1 ? floorColor : w == 2 ? ceilColor : wallColor;
+    Laid m;
+#if TEXTURED
+    float3 t = tex0.Sample(sWrap, i.uv).rgb * color.rgb;
+    [branch] if (matParm[w].w > 0) m = laid(w, i.wpos, px, py, n, tint);
+    else { m.c = lerp(t, tint.rgb, tint.a); m.n = n; m.gloss = 0; }
+#else
+    m = laid(w, i.wpos, px, py, n, tint);
+#endif
+    float3 L = normalize(gridDirTex.SampleLevel(sLinClamp, i.gridUv, 0).xyz * 2 - 1 + n * 0.35);
+    l *= clamp(1 + 0.85 * (dot(m.n, L) - dot(n, L)), 0.45, 1.5);
+    float3 c = m.c;
+    if (worldParm.z > 0) c *= 1 + worldParm.z * (dot(n, float3(0.42, 0.24, 0.3)) - 0.12);
+    c = max(lerp(dot(c, kLuma).xxx, c, worldParm.x), 0) * worldParm.y;
+    float sp = saturate(dot(m.n, normalize(L + v)));
+    sp *= sp; sp *= sp; sp *= sp; sp *= sp; sp *= sp;
+    c += sp * m.gloss * m.gloss * 0.09;
+#if !FAST
+    for (int k = 0; k < numLights; k++) {
+        float3 d = lights[k].pos - i.wpos;
+        float q = dot(d, d) / (lights[k].radius * lights[k].radius);
+        if (q < 1) l += lights[k].color * ((1 - q) * (1 - q)) * saturate(dot(m.n, normalize(d)) * 0.8 + 0.2);
+    }
+#endif
+    c *= l;
+#if !FAST
+    [branch] if (patColor.a > 0) c = grid(c, i.wpos, n, (length(px) + length(py)) * 0.42);
     [branch] if (fadeColor.a > 0) c = lerp(c, fadeColor.rgb, fadeAmount(i.wpos));
     [branch] if (fogColor.a > 0) c = lerp(c, fogColor.rgb, fogAmount(i.wpos));
 #endif
@@ -711,6 +869,21 @@ float4 PsSky(VsOut i) : SV_Target {
     uv = float2(dot(float3(uv, 1), tc0.xyz), dot(float3(uv, 1), tc1.xyz));
     float4 q = tex0.Sample(sWrap, uv) * color;
     return shown(q.rgb, q.a, i.pos.xy);
+}
+
+// A sky from scenery.cpp or a map's six pictures. It is a finished picture already: what comes after must not dull it.
+float4 PsSkyCube(VsOut i) : SV_Target {
+    float3 c = skyCube.Sample(sLinClamp, turned(i.wpos - eye)).rgb * skyParm.z;
+    float m = max(c.r, max(c.g, c.b));
+    if (m > 0.75) c *= (0.75 - 0.41667 * log(1 - (min(m, 0.985) - 0.75) * 4)) / m;   // undoes the soft shoulder of tonemap()
+    return shown(c, 1, i.pos.xy);
+}
+
+float4 PsSkyView(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {   // the whole picture, for the menu
+    VsOut i = (VsOut)0;
+    i.pos = pos;
+    i.wpos = eye + vec0.xyz + tc0.xyz * (uv.x * 2 - 1) - tc1.xyz * (uv.y * 2 - 1);
+    return PsSkyCube(i);
 }
 
 float4 PsSkyFlat(VsOut i) : SV_Target {
@@ -1185,4 +1358,17 @@ float4 PsCmaaBlend(FsOut i) : SV_Target {
 
     float3 cStep = isHoriz ? (is1Steep ? cN : cS) : (is1Steep ? cW : cE);
     return float4(lerp(cM, cStep, blendW), 1.0);
+}
+
+// ---- a ball in one of the player materials, for the menu ------------------------------------------------------------------
+cbuffer Ball : register(b3) {   // the numbers of the frame are not there and read as 0
+    float4 ballColor;   // a: which material
+    float4 ballSize;
+};
+float4 PsSwatch(float4 at : SV_Position) : SV_Target {
+    float2 q = (at.xy / ballSize.x * 2 - 1) * 1.06;
+    float r = dot(q, q), e = 2.2 / ballSize.x;
+    float3 n = float3(q.x, -sqrt(saturate(1 - r)), -q.y), v = float3(0, -1, 0), f = normalize(floor(n * 2.6) + 0.5);
+    float3 c = modelStyle(uint(ballColor.a), ballColor.rgb, n, f, v, n * 15, at.xy);
+    return float4(saturate(c), smoothstep(1 + e, 1 - e, sqrt(r)));
 }

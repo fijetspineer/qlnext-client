@@ -1,4 +1,5 @@
 #include "game/cgame.h"
+#include "render/styles.h"
 #include "game/bytedirs.h"
 
 const char* const kWeaponNames[WP_COUNT] = {
@@ -190,7 +191,7 @@ void registerGameVars(Console& con) {
         {"cg_gunY", "0", ""},
         {"cg_gunZ", "0", ""},
         {"cg_impactSparks", "1", "blood where bullets hit players"},
-        {"cg_enemyStyle", "0", "0 textured, 1 flat, 2 bright, 3 metal, 4 matte, 5 comic, 6 rim"},
+        {"cg_enemyStyle", "0", "0 textured, 1 flat, 2 bright, 3 metal, 4 matte, 5 comic, 6 rim, up to 22 see the menu"},
         {"cg_teamStyle", "0", "same for teammates"},
         {"cg_enemyOutline", "0", "line around visible enemies, 0-6 pixels"},
         {"cg_enemyOutlineColor", "0x000000ff", ""},
@@ -1688,7 +1689,7 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     Lerp low, up;
     poseAngles(c, *pm, t, self, lg, tr, hr, low, up);
     Axis la3 = anglesToAxis(lg), ta3 = anglesToAxis(tr), ha3 = anglesToAxis(hr);
-    const int style = self ? 0 : std::clamp(con_.find(en ? "cg_enemyStyle" : "cg_teamStyle")->i, 0, 6);
+    const int style = self ? 0 : std::clamp(con_.find(en ? "cg_enemyStyle" : "cg_teamStyle")->i, 0, kPlayerStyleMax);
     const bool bright = skin.starts_with("bright") || skin == "sport" || skin == "color";
     auto colr = [&](const char* part) {
         Color k = unpackColor(parseColor(con_.find(part)->value, 0xffffffff));
@@ -2586,6 +2587,20 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
     if (pv == Preview::None && !inGame) { audio_.frame({}, {}, -2); return; }   // the page covers everything
     if (!mapLoaded_) {
         r_.box(0, 0, float(r_.width()), float(r_.height()), {{20, 24, 32, 255}, {9, 11, 15, 255}, {}, 0, 0, false});
+        return;
+    }
+    if (pv == Preview::Sky) {
+        if (!inGame) { mixer(); audio_.frame({}, {}, -2); }
+        View v;
+        const float a = float(r_.width()) / float(r_.height()), wide = std::tan(deg2rad(52)), high = wide / a;
+        v.fovX = 104;
+        v.fovY = 2 * rad2deg(std::atan(high));
+        v.timeMs = t;
+        v.noWorld = v.skyOnly = true;
+        // its best side in the middle of the window, and slowly a little to both sides
+        v.axis = anglesToAxis({-15 - rad2deg(std::atan((sy - 0.5f) * 2 * high)),
+            con_.find("r_skyTurn")->f + rad2deg(std::atan((sx - 0.5f) * 2 * wide)) + 9 * float(std::sin(t * 0.00016)), 0});
+        r_.renderView(v);
         return;
     }
     previewing_ = true;

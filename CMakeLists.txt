@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(qlnext VERSION 0.19.1 LANGUAGES CXX RC)
+project(qlnext VERSION 0.20.0 LANGUAGES CXX RC)
 find_program(QLNEXT_GCC_AR gcc-ar)
 find_program(QLNEXT_GCC_RANLIB gcc-ranlib)
 if(QLNEXT_GCC_AR AND QLNEXT_GCC_RANLIB)
@@ -46,7 +46,14 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/gen/shaders.gen.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
   COMMAND hlslc ${CMAKE_SOURCE_DIR}/src/render/shaders.hlsl ${CMAKE_BINARY_DIR}/gen/shaders.gen.h
   DEPENDS hlslc src/render/shaders.hlsl)
-add_library(render STATIC src/render/renderer.cpp src/render/texture_work.cpp src/render/edges.cpp ${CMAKE_BINARY_DIR}/gen/shaders.gen.h)
+foreach(part sky surfaces)
+  add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/gen/${part}.gen.h
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
+    COMMAND hlslc ${CMAKE_SOURCE_DIR}/src/render/${part}.hlsl ${CMAKE_BINARY_DIR}/gen/${part}.gen.h
+    DEPENDS hlslc src/render/${part}.hlsl)
+endforeach()
+add_library(render STATIC src/render/renderer.cpp src/render/scenery.cpp src/render/texture_work.cpp src/render/edges.cpp
+  ${CMAKE_BINARY_DIR}/gen/shaders.gen.h ${CMAKE_BINARY_DIR}/gen/sky.gen.h ${CMAKE_BINARY_DIR}/gen/surfaces.gen.h)
 target_include_directories(render PRIVATE ${CMAKE_BINARY_DIR}/gen)
 target_link_libraries(render PUBLIC core d3d11 dxgi dxguid gdi32 user32)
 add_executable(test_render tests/test_render.cpp)
