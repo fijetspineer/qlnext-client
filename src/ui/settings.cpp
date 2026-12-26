@@ -228,6 +228,8 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             H("General"),
             C("HUD Style", "Simple is the plain one with white numbers. Full adds bars, accuracy, scores and a kill feed.", "cg_hudStyle",
                 {{"Simple", "0"}, {"Full", "1"}}),
+            S{S::Button, "Element Positions", "Drag everything on the screen to where you want it.", "cg_hudPlaces", {}, 0, 1, 1, "Move", "cg_hudStyle"},
+            S{S::Button, "Element Positions", "Drag everything on the screen to where you want it.", "cg_hudPlacesSimple", {}, 0, 1, 1, "Move", "!cg_hudStyle"},
             C("HUD Layout", "Lightning shows only what matters while tracking. Automatic picks it on LG servers.", "ui_hud",
                 {{"Automatic", "0"}, {"Lightning", "1"}, {"Classic", "2"}}, "cg_hudStyle"),
             C("Health Display", "A full bar is always 200. Red is what you lost in the last second, green what you won. Rings sit around the crosshair.", "cg_hudVitals", {
@@ -242,7 +244,6 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             N("Panel Opacity", "How dark the panels are.", "cg_hudOpacity", 0, 1, 0.05f, "%.2f", "cg_hudStyle"),
             K("Text Colour", "", "cg_hudColor", "cg_hudStyle", true),
             K("Accent Colour", "Your damage, accuracy and score.", "cg_hudAccent", "cg_hudStyle", true),
-            N("Vertical Offset", "", "cg_hudRise", 0, 300, 10, "%.0f", "cg_hudStyle"),
             H("Lightning Gun"),
             T("Accuracy Panel", "Accuracy, damage and the last 40 shots of the current fight.", "cg_lgPanel", "!ui_hud=2&cg_hudStyle"),
             T("Fight Summary", "", "cg_lgRecap", "cg_hudStyle"),
@@ -264,16 +265,14 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             T("Frag Messages", "", "cg_drawFragMessages", "cg_hudStyle"),
             T("Chat Messages", "Typing still works when it is off.", "cg_hudChat"),
             C("Weapon Bar", "", "cg_weaponBar", {{"Off", "0"}, {"Bottom", "1"}, {"Left", "2"}, {"Right", "3"}}, "!ui_hud=1&cg_hudStyle"),
-            C("Speedometer", "", "cg_speedometer", {{"Off", "0"}, {"Number", "1"}, {"Graph", "2"}}, "cg_hudStyle"),
+            C("Speedometer", "How fast you move. The graph shows the last five seconds, with a line at running speed.", "cg_speedometer", {{"Off", "0"}, {"Number", "1"}, {"Graph", "2"}}),
             C("Network Graph", "", "cg_lagometer", {{"Off", "0"}, {"Text", "1"}, {"Graph", "2"}}),
             T("FPS Counter", "", "cg_drawFPS"),
             T("Local Time", "", "cg_drawClock", "cg_hudStyle"),
             C("Key Overlay", "Useful for looking at your strafes again.", "cg_drawInputCmds",
                 {{"Off", "0"}, {"On", "1"}, {"Spectating", "2"}}, "cg_hudStyle"),
             C("Match Timer", "Time left needs a match with a time limit.", "cg_levelTimerDirection", {{"Countdown", "1"}, {"Elapsed", "0"}}),
-            N("Key Overlay Size", "", "cg_drawInputCmdsSize", 10, 60, 1, "%.0f", "cg_drawInputCmds&cg_hudStyle"),
-            N("Key Overlay X", "", "cg_drawInputCmdsX", 0, 640, 5, "%.0f", "cg_drawInputCmds&cg_hudStyle"),
-            N("Key Overlay Y", "", "cg_drawInputCmdsY", 20, 480, 5, "%.0f", "cg_drawInputCmds&cg_hudStyle")
+            N("Key Overlay Size", "", "cg_drawInputCmdsSize", 10, 60, 1, "%.0f", "cg_drawInputCmds&cg_hudStyle")
         },
         {
             H("Output"),
@@ -416,7 +415,7 @@ const std::vector<Menu::Setting>& Menu::easySettings(int t) {
             {Enemies, {"cg_forceEnemyModel", "cg_enemyStyle", "cg_enemyUpperColor", "cg_enemyOutline", "cg_enemyOutlineColor", "cg_deadBodies"}},
             {Weapons, {"cg_drawGun", "cg_beam", "cg_beamColor", "cg_beamOpacity", "cg_beamHit", "cg_lightningImpact"}},
             {Crosshairs, {"cg_drawCrosshair", "cg_crosshairSize", "cg_crosshairRGB", "cg_crosshairHitStyle", "cg_crosshairHitRGB"}},
-            {Hud, {"cg_hudStyle", "cg_drawFPS", "cg_lagometer", "cg_damagePlum", "cg_hudChat"}},
+            {Hud, {"cg_hudStyle", "cg_hudPlaces", "cg_hudPlacesSimple", "cg_speedometer", "cg_drawFPS", "cg_lagometer", "cg_damagePlum", "cg_hudChat"}},
             {Sound, {"ui_sound", "s_volume", "cg_hitTone", "cg_hitVolume", "s_headphones"}},
             {Mouse, {"sensitivity", "cg_fov", "cg_zoomfov", "cg_zoomToggle", "cl_mouseAccel"}},
             {Video, {"r_fullscreen", "com_maxfps", "r_msaa", "r_vsync"}}
@@ -617,6 +616,8 @@ float Menu::settingRow(Rect q, const Setting& s) {
     else if (s.type == Setting::Toggle) {
         const bool v = !c->value.empty() && c->value != "0";
         if (ui.toggle(right, q.y + 12, v)) put(s, v ? "0" : "1");
+    } else if (s.type == Setting::Button) {
+        if (ui.button({right - 110, y - 1, 110, 34}, s.fmt)) startPlacing();
     } else if (s.type == Setting::Slider) {
         const float same = offAt(s.fmt);
         float v = c->f == 0 && same > 0 ? same : c->f;
@@ -735,7 +736,7 @@ float Menu::settingRow(Rect q, const Setting& s) {
         }
     }
     if (on && off && s.type != Setting::Style && s.type != Setting::Shape && s.type != Setting::Picture && !(s.type == Setting::Choice)) {   // back to normal, only where you are
-        const float used = s.type == Setting::Slider ? cw : s.type == Setting::Toggle ? 46 : s.type == Setting::Colour ? 64 : 230;
+        const float used = s.type == Setting::Slider ? cw : s.type == Setting::Toggle ? 46 : s.type == Setting::Button ? 110 : s.type == Setting::Colour ? 64 : 230;
         const Rect u{right - used - 42, y + 2, 28, 28};
         const bool ho = ui.hot(u);
         ui.icon("\uE7A7", 14, u.x + 14, u.y + 14, ho ? hi : mute);
@@ -773,6 +774,7 @@ float Menu::rows(Rect q, const std::vector<const Setting*>& l, int scrollId, flo
         if (ui.key == "RIGHTARROW") adjust(*focus_, 1);
         if (ui.key == "ENTER" && (focus_->type == Setting::Colour || focus_->type == Setting::Model))
             colorVar_ = colorVar_ == focus_->var ? "" : focus_->var;
+        if (ui.key == "ENTER" && focus_->type == Setting::Button) startPlacing();
         if (ui.key == "BACKSPACE" && changed(*focus_)) set(focus_->var, sh.con->find(focus_->var)->def);
     }
     const float off = ui.scroll({q.x, q.y, q.w + 14, q.h}, total + 12, scrollId);
@@ -810,12 +812,14 @@ void Menu::helpText(Rect q) {   // one sentence about where you are
 }
 
 Rect Menu::window() const {
+    if (placing_) return {0, 0, ui.W, ui.H};
     if (page != Settings || !find_.empty() || onlyChanged_ || (tab != Presets && (tab < Video || tab > Hud))) return {};
     return {kPaneX, kBar, ui.W - kPaneX, ui.H - kBar - kHelpH};
 }
 
 ClientGame::Preview Menu::preview() const {
     using P = ClientGame::Preview;
+    if (placing_) return P::Enemy;
     if (window().w > 0 && tab == World && (colorVar_.starts_with("r_sky") || (focus_ && focus_->var.starts_with("r_sky"))) && atoi(var("r_sky").c_str()) > SKY_COLOUR) return P::Sky;
     return window().w <= 0 ? P::None : tab == Presets ? P::Fight : tab == Weapons && weapon_ == WP_LIGHTNING ? P::Beam : P::Enemy;
 }

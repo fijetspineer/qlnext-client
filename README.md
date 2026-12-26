@@ -10,7 +10,7 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 - saves your LG fights: accuracy of both sides, damage, who won, how you aimed and dodged
 - keeps a match as a demo afterwards, even if you weren't recording
 - during a fight you can hear only your opponent
-- a plain HUD with just your health, or a full one with bars, accuracy and a kill feed
+- a plain HUD with just your health, or a full one with bars, accuracy and a kill feed. Drag every part to where you want it
 - Easy settings with a handful of choices per page, Advanced with everything
 - white, dark or plain walls, enemy colours, sharp crosshairs and hit sounds
 - 13 painted skies that cost no fps, or your own panorama

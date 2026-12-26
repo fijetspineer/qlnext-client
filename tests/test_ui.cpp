@@ -861,6 +861,62 @@ int main(int argc, char** argv) {
         }
         return fails ? 1 : 0;
     }
+    if (part == "place") {   // dragging the parts of the HUD to other places
+        auto drag = [&](float x0, float y0, float x1, float y1, const char* during) {
+            ui.mouse = {x0 * ui.s, y0 * ui.s};
+            frame();
+            ui.pressed = ui.down = true;
+            frame();
+            for (int i = 1; i <= 10; i++) {
+                ui.mouse = {(x0 + (x1 - x0) * float(i) / 10) * ui.s, (y0 + (y1 - y0) * float(i) / 10) * ui.s};
+                frame();
+            }
+            if (during) shot(during);
+            ui.down = false;
+            frame(2);
+        };
+        con.set("cg_drawInputCmds", "1");
+        con.set("cg_lagometer", "2");
+        con.set("cg_streakCounter", "1");
+        con.set("cg_speedometer", "2");
+        for (const std::string style : {"1", "0"}) {
+            const std::string n = style == "1" ? "full" : "simple", places = style == "1" ? "cg_hudPlaces" : "cg_hudPlacesSimple";
+            con.set("cg_hudStyle", style);
+            menu.open(Menu::Settings);
+            menu.tab = Menu::Hud;
+            ui.mouse = {-50, -50};
+            frame(2);
+            press("DOWNARROW");
+            shot("place_" + n + "_page");
+            press("ENTER");
+            check(menu.window().x == 0, "the editor opens");
+            shot("place_" + n);
+            if (style == "1") {
+                drag(500, 1020, 203, 706, nullptr);
+                check(con.find(places)->value.starts_with("damage -"), con.find(places)->value.c_str());
+                drag(1420, 1020, 1714, 703, "place_full_drag");   // level with the other one, as far from the middle
+                const auto a = Console::split(con.find(places)->value);
+                check(a.size() == 6 && std::fabs(atof(a[1].c_str()) + atof(a[4].c_str())) < 0.5 && std::fabs(atof(a[2].c_str()) - atof(a[5].c_str())) < 0.5, con.find(places)->value.c_str());
+                drag(960, 1020, 2500, 1500, nullptr);   // never off the screen
+                shot("place_full_moved");
+                const std::string all = con.find(places)->value;
+                for (auto& s : game.hudEditor(false)) check(s.at.x >= -1 && s.at.y >= -1 && s.at.x + s.at.w <= float(W) + 1 && s.at.y + s.at.h <= float(H) + 1, "inside the screen");
+                press("BACKSPACE");
+                check(con.find(places)->value.find("health") == std::string::npos && !con.find(places)->value.empty(), "one goes back");
+                con.set(places, "health 200 -300");
+                for (auto& s : game.hudEditor(true)) if (s.part == HUD_ARMOR) check(std::fabs(s.at.y - s.home.y + 300 * ui.s) < 2, "armour goes with health");
+                frame();
+                con.set(places, all);
+            } else {
+                drag(962, 900, 300, 500, nullptr);
+                shot("place_simple_moved");
+                check(con.find(places)->value.starts_with("health -"), con.find(places)->value.c_str());
+            }
+            check(menu.escape() && menu.window().x > 0, "Escape goes back to the settings");
+            shot("place_" + n + "_after");
+        }
+        return fails ? 1 : 0;
+    }
     if (part == "presets") {   // every preset on its page
         menu.open(Menu::Settings);
         menu.tab = Menu::Presets;

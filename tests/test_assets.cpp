@@ -128,7 +128,22 @@ int main() {
         return float(rng >> 8) / 16777216.0f;
     };
     Vec3 mn = m.models[0].mins, sz = m.models[0].maxs - mn;
-    int hits = 0, inside = 0, grazing = 0;
+    int hits = 0, inside = 0, grazing = 0, behind = 0;
+    // Curves only stop what comes from the side you see, in the game as well.
+    auto fromBehind = [&](Vec3 from, Vec3 at) {
+        float best = 1e9f;
+        bool back = false;
+        for (auto& s : m.surfaces) {
+            if (s.type != 2 || s.mins.x > at.x + 16 || s.mins.y > at.y + 16 || s.mins.z > at.z + 33 || s.maxs.x < at.x - 16
+                || s.maxs.y < at.y - 16 || s.maxs.z < at.z - 25)
+                continue;
+            for (u32 k = 0; k < s.numIndexes; k++) {
+                const MapVertex& v = m.verts[m.indexes[s.firstIndex + k]];
+                if (const float d = length(v.pos - at); d < best) { best = d; back = dot(from - v.pos, v.normal) < 0; }
+            }
+        }
+        return back;
+    };
     float worst = 0;
     constexpr int N = 200000;
     std::vector<std::array<Vec3, 2>> rays;
@@ -160,12 +175,35 @@ int main() {
             if (!k.startsolid) break;
             depth = s;
         }
+        if (depth > 0.13f && fromBehind(r[0], tr.endpos)) { behind++; continue; }
         worst = std::max(worst, depth);
         (depth > 0.13f ? inside : grazing)++;
     }
     logf("%s collision: %.0f ns per player sweep, %d hits, %d ended inside a wall, %d within the clip "
-        "epsilon (worst overlap %.2f units)", inside ? "FAIL" : "ok  ", per, hits, inside, grazing, double(worst));
+        "epsilon (worst overlap %.2f units), %d came from behind a curve", inside ? "FAIL" : "ok  ", per, hits, inside, grazing,
+        double(worst), behind);
     fails += inside != 0;
+
+    // Whoever a curve has stopped stays stopped. Not told by this: whether it stops them where the game's own curve does.
+    Map curved;
+    int spots = 0, passed = 0;
+    if (curved.load(fs, "maps/leviathan.bsp"))
+        for (auto& s : curved.surfaces) {
+            if (s.type != 2 || !(curved.shaders[size_t(s.shader)].contents & CONTENTS_SOLID) || s.maxs.z - s.mins.z < 56) continue;
+            for (u32 k = 0; k < s.numIndexes; k += 111) {
+                const MapVertex& v = curved.verts[curved.indexes[s.firstIndex + k]];
+                if (std::fabs(v.normal.z) > 0.1f) continue;
+                const Vec3 n = normalize({v.normal.x, v.normal.y, 0}), a{v.pos.x + n.x * 44, v.pos.y + n.y * 44, (s.mins.z + s.maxs.z) / 2};
+                Trace tr, on;
+                curved.trace(tr, a, a - n * 60, {-15, -15, -24}, {15, 15, 32}, MASK_PLAYERSOLID);
+                if (tr.startsolid || tr.fraction == 1) continue;
+                spots++;
+                curved.trace(on, tr.endpos, tr.endpos - n * 16, {-15, -15, -24}, {15, 15, 32}, MASK_PLAYERSOLID);
+                passed += on.fraction > 0.05f;
+            }
+        }
+    logf("%s curves: a player pressed against them stays outside at %d of %d places", passed ? "FAIL" : "ok  ", spots - passed, spots);
+    fails += passed != 0;
     logf(fails ? "ASSETS: %d FAILED" : "ASSETS: all passed", fails);
     return fails != 0;
 }

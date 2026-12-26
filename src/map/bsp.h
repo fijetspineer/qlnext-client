@@ -17,6 +17,14 @@ struct Plane {
     float d = 0;
     u8 type = 3, signbits = 0;
 };
+inline Plane makePlane(Vec3 n, float d) {
+    Plane p{n, d, 3, 0};
+    for (int i = 0; i < 3; i++) {
+        if (n[i] == 1.0f) p.type = u8(i);
+        if (n[i] < 0) p.signbits |= u8(1 << i);
+    }
+    return p;
+}
 
 struct Trace {
     bool allsolid = false, startsolid = false;
@@ -98,13 +106,14 @@ private:
     };
     struct Patch {
         u32 contents, flags;
-        int firstFacet, numFacets;
+        int firstFacet, numFacets, firstHull, numHulls;   // for lines, for players
         Vec3 mins, maxs;
     };
     struct Facet { int first, count; Vec3 mins, maxs; };
     struct Work;
     void tessellate(int surfIndex, const MapVertex* ctl, int w, int h, u32 contents, u32 flags);
     void addFacet(Vec3 a, Vec3 b, Vec3 c);
+    void curveHull(const MapVertex* ctl, int w, int h, Patch& out);
     void traceSides(Work& w, const BrushSide* s, int n, u32 contents, u32 flags, bool facet) const;
     void traceLeaf(Work& w, const Leaf& l) const;
     void traceNode(Work& w, int num, float p1f, float p2f, Vec3 p1, Vec3 p2) const;

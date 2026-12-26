@@ -83,7 +83,7 @@ public:
     Rect window() const;   // where the live picture shows through, in units
 private:
     struct Setting {
-        enum T { Toggle, Slider, Choice, Colour, Style, Model, Shape, Picture, Header } type;
+        enum T { Toggle, Slider, Choice, Colour, Style, Model, Shape, Picture, Header, Button } type;
         std::string label, help, var;
         std::vector<std::pair<std::string, std::string>> opt;
         float lo = 0, hi = 1, step = 1;
@@ -106,6 +106,8 @@ private:
     void statsPage(Rect q);
     void demosPage(Rect q);
     void settingsPage(Rect q);
+    void hudEditor();   // the whole screen, to drag the parts of the HUD around
+    void startPlacing() { placing_ = true; held_ = -1; dragging_ = false; undoPlaces_.clear(); }
     struct Person { u64 id = 0; std::string name, model; int client = -1; std::string server; };
     void profilePage(Rect q);
     void profilePane(Rect q, const Person& who);
@@ -213,6 +215,11 @@ private:
     bool onlyChanged_ = false;   // the page with everything that is not at its default
     std::vector<std::string> skies_;   // pictures in the skies folder
     i64 skiesAt_ = 0;
+    bool placing_ = false, dragging_ = false, placeClassic_ = false;
+    int held_ = -1;   // the part that was clicked last
+    Vec2 grabAt_, grabMove_;
+    float barY_ = 330;
+    std::vector<std::pair<std::string, std::string>> undoPlaces_;   // what "Reset All" took away
     int weapon_ = WP_LIGHTNING, senseGame_ = 0, parts_ = PART_ALL & ~PART_PLAYER, oursParts_ = PART_ALL & ~PART_PLAYER;
     bool killSound_ = false, zoomCross_ = false, configsRead_ = false, canUndo_ = false;
     i64 captureAt_ = 0, soundsAt_ = 0;

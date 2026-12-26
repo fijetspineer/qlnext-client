@@ -22,13 +22,14 @@ void Menu::open(Page p) {
     capture_.clear();
     find_.clear();
     colorVar_.clear();
-    practice_ = false;
+    practice_ = placing_ = false;
     name_.clear();
 }
 
 bool Menu::escape() {
     if (ask_.go) { ask_ = {}; ui.editing = nullptr; return true; }
     if (ui.editing) { ui.editing = nullptr; return true; }
+    if (placing_) { placing_ = false; return true; }
     if (!colorVar_.empty()) { colorVar_.clear(); return true; }
     if (practice_) { practice_ = false; return true; }
     return false;
@@ -55,6 +56,7 @@ void Menu::draw() {
         }
     }
     if (page == Match && !sh.isLive) page = Play;
+    if (placing_) { ui.blocked = false; hudEditor(); return; }
     ui.blocked = bool(ask_.go);
     // During a match the match page lets you see what is going on. Everything else is opaque.
     const Color back = a(bg, sh.inGame && page == Match ? 226 : 255);

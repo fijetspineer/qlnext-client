@@ -21,15 +21,6 @@ namespace {
         L_INDEX, L_FOGS, L_SURFS, L_LMAPS, L_GRID, L_VIS
     };
 
-    Plane makePlane(Vec3 n, float d) {
-        Plane p{n, d, 3, 0};
-        for (int i = 0; i < 3; i++) {
-            if (n[i] == 1.0f) p.type = u8(i);
-            if (n[i] < 0) p.signbits |= u8(1 << i);
-        }
-        return p;
-    }
-
     MapVertex bez(const MapVertex& a, const MapVertex& b, const MapVertex& c, float t) {
         float s = 1 - t, wa = s * s, wb = 2 * s * t, wc = t * t;
         MapVertex r;
@@ -229,6 +220,7 @@ bool Map::load(const Vfs& fs, const std::string& path) {
 }
 
 // ---- curves -----------------------------------------------------------------------------------
+// Only for shots and other lines, which should end on the curve you see. Players: curve_hull.cpp.
 void Map::addFacet(Vec3 a, Vec3 b, Vec3 c) {
     Vec3 n = cross(c - a, b - a);
     float len = length(n);
@@ -250,25 +242,6 @@ void Map::addFacet(Vec3 a, Vec3 b, Vec3 c) {
         if (dot(en, mid) > ed) { en = -en; ed = -ed; }
         add(en, ed);
     }
-    // Axial and edge bevels keep box sweeps from catching on the corners of thin facets.
-    for (int ax = 0; ax < 3; ax++) {
-        Vec3 x;
-        x[ax] = 1;
-        add(x, f.maxs[ax]);
-        add(-x, -f.mins[ax]);
-    }
-    for (int i = 0; i < 3; i++)
-        for (int ax = 0; ax < 3; ax++)
-            for (int s = -1; s <= 1; s += 2) {
-                Vec3 x;
-                x[ax] = float(s);
-                Vec3 bn = cross(normalize(p[(i + 1) % 3] - p[i]), x);
-                if (normalizeInPlace(bn) < 0.5f) continue;
-                float bd = dot(bn, p[i]);
-                bool front = false;
-                for (auto& q : p) front |= dot(bn, q) > bd + 0.1f;
-                if (!front) add(bn, bd);
-            }
     add(-n, -dot(n, a));   // closes the hull; traceSides treats it specially
     f.count = int(facetSides_.size()) - f.first;
     facets_.push_back(f);
@@ -321,7 +294,7 @@ void Map::tessellate(int surf, const MapVertex* c, int w, int h, u32 contents, u
     std::vector<MapVertex> q;
     int qw, qh;
     grid(cs, q, qw, qh);
-    Patch pt{contents, flags, int(facets_.size()), 0, {1e9f, 1e9f, 1e9f}, {-1e9f, -1e9f, -1e9f}};
+    Patch pt{contents, flags, int(facets_.size()), 0, 0, 0, {1e9f, 1e9f, 1e9f}, {-1e9f, -1e9f, -1e9f}};
     for (int y = 0; y + 1 < qh; y++)
         for (int x = 0; x + 1 < qw; x++) {
             Vec3 a = q[size_t(y * qw + x)].pos, b = q[size_t(y * qw + x + 1)].pos, e = q[size_t((y + 1) * qw + x)].pos,
@@ -330,7 +303,8 @@ void Map::tessellate(int surf, const MapVertex* c, int w, int h, u32 contents, u
             addFacet(b, e, f);
         }
     pt.numFacets = int(facets_.size()) - pt.firstFacet;
-    for (int i = 0; i < pt.numFacets; i++) {
+    curveHull(c, w, h, pt);
+    for (int i = 0; i < pt.numFacets + pt.numHulls; i++) {
         pt.mins = vmin(pt.mins, facets_[size_t(pt.firstFacet + i)].mins);
         pt.maxs = vmax(pt.maxs, facets_[size_t(pt.firstFacet + i)].maxs);
     }
@@ -442,7 +416,7 @@ void Map::visibleSurfacesOrdered(Vec3 origin, const Vec3 frustumN[5], const floa
 // ---- swept collision --------------------------------------------------------------------------------
 struct Map::Work {
     Vec3 start, end, mins, maxs, offsets[8], extents, amins, amaxs;
-    bool isPoint;
+    bool isPoint, still;
     u32 mask;
     Trace tr;
     std::vector<u32>* seen;
@@ -457,8 +431,7 @@ void Map::traceSides(Work& w, const BrushSide* s, int n, u32 contents, u32 flags
     for (int i = 0; i < n; i++) {
         const Plane& p = s[i].p;
         float dist = p.d - (w.isPoint ? 0 : dot(w.offsets[p.signbits], p.n));
-        // one-sided surface with a shallow backing
-        if (facet && i == n - 1) dist += 1.0f + (w.isPoint ? 0 : 2 * std::fabs(dot(w.offsets[p.signbits], p.n)));
+        if (facet && w.isPoint && i == n - 1) dist += 1.0f;   // one-sided surface with a shallow backing
         float d1 = dot(w.start, p.n) - dist, d2 = dot(w.end, p.n) - dist;
         if (d2 > 0) getOut = true;
         if (d1 > 0) startOut = true;
@@ -471,7 +444,7 @@ void Map::traceSides(Work& w, const BrushSide* s, int n, u32 contents, u32 flags
             leave = std::min(leave, std::min((d1 + kClipEps) / (d1 - d2), 1.0f));
     }
     if (!startOut) {
-        if (facet) return;
+        if (facet && (w.isPoint || !w.still)) return;   // you can walk out of a curve, but not stand up in one
         w.tr.startsolid = true;
         if (!getOut) {
             w.tr.allsolid = true;
@@ -481,7 +454,7 @@ void Map::traceSides(Work& w, const BrushSide* s, int n, u32 contents, u32 flags
         return;
     }
     if (enter < leave && enter > -1 && enter < w.tr.fraction && lead) {
-        if (facet && (lead == &s[n - 1] || dot(w.end - w.start, s[0].p.n) >= 0)) return;
+        if (facet && (lead == &s[n - 1] || (w.isPoint && dot(w.end - w.start, s[0].p.n) >= 0))) return;
         w.tr.fraction = std::max(enter, 0.0f);
         w.tr.plane = lead->p;
         w.tr.surfaceFlags = facet ? flags : lead->flags;
@@ -509,8 +482,8 @@ void Map::traceLeaf(Work& w, const Leaf& l) const {
         (*w.seen)[brushes_.size() + pi] = w.stamp;
         const Patch& p = patches_[pi];
         if (!(p.contents & w.mask) || apart(p.mins, p.maxs)) continue;
-        for (int k = 0; k < p.numFacets; k++) {
-            const Facet& f = facets_[size_t(p.firstFacet + k)];
+        for (int k = 0, first = w.isPoint ? p.firstFacet : p.firstHull; k < (w.isPoint ? p.numFacets : p.numHulls); k++) {
+            const Facet& f = facets_[size_t(first + k)];
             if (apart(f.mins, f.maxs)) continue;
             traceSides(w, &facetSides_[size_t(f.first)], f.count, p.contents, p.flags, true);
             if (w.tr.fraction == 0) return;
@@ -575,6 +548,7 @@ void Map::trace(Trace& out, Vec3 start, Vec3 end, Vec3 mins, Vec3 maxs, u32 mask
     w.maxs = half;
     w.extents = half;
     w.isPoint = half.x == 0 && half.y == 0 && half.z == 0;
+    w.still = start == end;
     for (int i = 0; i < 8; i++)
         w.offsets[i] = {i & 1 ? half.x : -half.x, i & 2 ? half.y : -half.y, i & 4 ? half.z : -half.z};
     w.amins = vmin(w.start, w.end) - half;

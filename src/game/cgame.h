@@ -50,6 +50,15 @@ struct ScoreLine {
 
 void registerGameVars(Console& con);   // before the settings are read
 
+// The parts of the HUD that can be moved. Names and order in hud_layout.cpp.
+enum HudPart {
+    HUD_HEALTH, HUD_ARMOR, HUD_DAMAGE, HUD_ACCURACY, HUD_WEAPON, HUD_WEAPONS, HUD_SPEED, HUD_KEYS, HUD_MATCH, HUD_PERF, HUD_NET,
+    HUD_TEAM, HUD_CHAT, HUD_FEED, HUD_STREAK, HUD_SUMMARY, HUD_NAME, HUD_ATTACKER, HUD_CENTER, HUD_NOTICE, HUD_VOTE, HUD_MEDALS,
+    HUD_PICKUP, HUD_POWERUPS, HUD_ITEM, HUD_WEAPON_ACC, HUD_WATCH, HUD_PARTS
+};
+struct HudPartInfo { const char *key, *name; bool brief; };   // brief: only there for a moment
+extern const HudPartInfo kHudParts[HUD_PARTS];
+
 class ClientGame {
 public:
     ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const MaterialLib& lib);
@@ -124,7 +133,14 @@ public:
     std::string soundDir;
 
     int weaponIcon(int w) const { return weaponIcons_[w]; }
-    void hudPreview(Rect pixels);   // the HUD with made-up values, for its settings page
+    void hudPreview(Rect pixels) { hudSample(pixels, 1, con_.find("ui_hud")->i == 2); }   // the HUD with made-up values, for its settings page
+    // The whole screen with every part that is switched on, to move them around. at: where it is, home: where it
+    // would be without being moved, both in pixels.
+    struct HudSpot { int part; Rect at, home; };
+    std::vector<HudSpot> hudEditor(bool classic);
+    Vec2& hudMove(int part) { return moves_[size_t(part)]; }   // from its usual place, in 1080ths of the height
+    void hudKeep();   // puts the moves into the settings
+    Vec2 hudShift(int part) const;   // the same in pixels, never beyond the edge of the screen
 
     void previewSound(bool kill) {
         mixer();
@@ -323,7 +339,7 @@ private:
     Color col(const char* var, Color d = {}) const { return toColor(con_.find(var)->value, d); }
     int sound(const std::string& n) { return audio_.load(n); }
     std::vector<std::string> voiceOf(int client);   // everything a player can say
-    int acc_[16] = {};
+    std::array<int, 16> acc_{};
     double accAt_ = -1e9;
     int hudGametype_ = 0, hudWarmup_ = 0, hudLevelStart_ = 0;
     void syncHudCs();
@@ -342,6 +358,21 @@ private:
     void hudScores(double t);
     void hudMessages(double t);
     void hudPerf();
+    void hudSpeed(double t);
+    void hudColors();
+    void hudName(double t);
+    // what is drawn from here on belongs to this part; HUD_PARTS: to none, it stays where it is
+    void part(HudPart p);
+    void layHud(int canvas, Vec2 unit);
+    Vec2 moveOf(int part) const;
+    void hudSample(Rect px, int canvas, bool classic);
+    std::array<Vec2, HUD_PARTS> moves_{};
+    std::array<Rect, HUD_PARTS> boxes_[3]{};   // what each covers at its usual place: in the game, on the settings page, in the editor
+    std::array<bool, HUD_PARTS> seen_{};
+    int canvas_ = 0, part_ = 0;
+    Vec2 origin_, unit_{1, 1};   // unit: pixels for a move by one
+    Rect extent_;
+    u64 movesRev_ = 0;
     void perfStep(double ms);
     void hudPlums(double t);
     void hudSimple(double t, bool playing);
@@ -453,7 +484,8 @@ private:
     int crossClient_ = -1;
     double crossTime_ = -1e9;
     float hudScale_ = 1;
-    std::vector<float> speeds_;
+    std::vector<float> speeds_;   // of the last five seconds
+    double speedAt_ = 0;
     std::unordered_map<std::string, PlayerModel> models_;
     struct Worn {   // what modelFor found last time, and for whom
         PlayerModel* m = nullptr;

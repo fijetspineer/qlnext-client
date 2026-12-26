@@ -297,6 +297,7 @@ void ClientGame::hudNotices(double t) {
         const std::string y = (yes.empty() ? "Yes " : "Yes (" + yes + ") ") + std::to_string(number(gs_.cs[CS_VOTE_YES])),
             n = (no.empty() ? "No " : "No (" + no + ") ") + std::to_string(number(gs_.cs[CS_VOTE_NO]));
         const float w = std::max({u.width(Font::Title, 22, what) + 90, 340.0f}), top = 120;
+        part(HUD_VOTE);
         u.box({0, top, w, 70}, back);
         u.box({0, top, 4, 70}, warn);
         u.text(Font::Title, 22, 18, top + 9, what, hi);
@@ -305,6 +306,7 @@ void ClientGame::hudNotices(double t) {
         u.text(Font::Strong, 18, x, top + 40, n, bad);
     }
     float y = u.H * 0.17f;
+    part(HUD_NOTICE);
     auto line = [&](const std::string& s, float size, Color c) {
         const float w = u.width(Font::Title, size, s) + 32, h = size * 1.5f;
         u.box({cx - w / 2, y, w, h}, back);
@@ -329,6 +331,7 @@ void ClientGame::hudNotices(double t) {
     // medals, side by side, for three seconds
     while (!m.medals.empty() && (t - m.medals.front().at > 3000 || m.medals.front().at > t + 50)) m.medals.pop_front();
     float x = cx - float(m.medals.size()) * 34;
+    part(HUD_MEDALS);
     for (auto& q : m.medals) {
         const double age = t - q.at;
         const u8 al = u8(255 * std::clamp(std::min(age / 80, (3000 - age) / 300), 0.0, 1.0));
@@ -336,4 +339,5 @@ void ClientGame::hudNotices(double t) {
         if (q.count > 1) u.text(Font::Number, 22, x + 34, 198, std::to_string(q.count), a(hi, al), 1);
         x += 68;
     }
+    part(HUD_PARTS);
 }

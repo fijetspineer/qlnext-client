@@ -145,6 +145,9 @@ Checked with `truth=2`: on the target in 96% of 270 hits. Their health is never 
 * Stairs: a step was counted in the unsent part of a tick and again in the tick itself, so the view dipped 8 units.
 * Pushing against a player: collision used the drawn position, not the server's latest one, which pulled the view back
   3-8 units on every update.
+* Curved walls: collision followed the drawn curve, but the server's is coarser and up to 6 units further in. Pressed against a
+  pillar you started inside ours, which stops nobody, and the view went up to 13 units into the wall. `curve_hull.cpp` builds the
+  same solid as the game.
 * Lightning gun: every tick that hit something drew a bullet impact and played a ricochet. The server sends wall hits
   without a weapon number, which means lightning.
 * Clan Arena scoreboard: rows were read with the wrong length and showed players several times.

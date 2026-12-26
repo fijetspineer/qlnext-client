@@ -19,6 +19,7 @@ void ClientGame::hudSimple(double t, bool playing) {
     };
     // ---- what is played, and to how many frags and minutes ----
     if (con_.find("cg_hudTop")->i) {
+        part(HUD_MATCH);
         static const char* modes[] = {"ffa", "duel", "race", "tdm", "ca", "ctf", "1f", "ca", "har", "ft", "dom", "ad", "rr"};
         const int gt = std::clamp(hudGametype_, 0, 12);
         u.image({4.6f, -0.7f, 72.6f, 145}, r_.registerMaterial("ui/assets/hud/scoreboxl", Surface::Ui), {255, 255, 255, 255});
@@ -29,6 +30,7 @@ void ClientGame::hudSimple(double t, bool playing) {
         u.image({5.6f, 109, 25, 28.6f}, r_.registerMaterial("icons/icon_time", Surface::Ui), {255, 255, 255, u8(timed ? 255 : 110)});
         if (timed) say(24, 38, 132, std::to_string(match_.timelimit), kWhite);
     }
+    part(HUD_PERF);
     if (con_.find("cg_drawFPS")->i) say(26.4f, u.W * 0.25125f, 24, strf("%dfps", int(fps_ + 0.5)), {226, 226, 226, 255}, 1);
     if (playing) {
         // ---- names: who hurt you last, and who is in front of you ----
@@ -38,21 +40,27 @@ void ClientGame::hudSimple(double t, bool playing) {
             hurtByAt_ = t;
         }
         hurtEvent_ = p.damageEvent;
+        part(HUD_ATTACKER);
         if (const double age = t - hurtByAt_; hurtBy_ >= 0 && age >= 0 && age < 10000 && clients_[size_t(hurtBy_)].valid)
             say(19.4f, u.W - 23, 128.6f, clients_[size_t(hurtBy_)].name, fade({238, 238, 238, 255}, std::min(1.0, (10000 - age) / 500)), 2);
         // ---- health in the middle; armour and ammunition only where they exist ----
         const int hp = p.stats[STAT_HEALTH], ar = p.stats[STAT_ARMOR], w = p.weapon;
+        part(HUD_HEALTH);
         if (hp > 0 && !eyes) say(80.4f, cx + 2, 958, std::to_string(hp), hp > 25 ? kWhite : Color{255, 64, 56, 255}, 1);
+        part(HUD_ARMOR);
         if (hp > 0 && ar > 0) say(80.4f, cx + 300, 958, std::to_string(ar), {150, 230, 140, 255}, 1);
+        part(HUD_WEAPON);
         if (hp > 0 && w > WP_GAUNTLET && w < WP_COUNT && p.ammo[w] >= 0 && !lgHud_ && !eyes)
             say(80.4f, cx - 300, 958, std::to_string(p.ammo[w]), p.ammo[w] > 5 ? Color{255, 226, 130, 255} : Color{255, 64, 56, 255}, 1);
-    } else if (net.live)
-        say(24, cx, 92, "Watching. Fire follows a player, Escape opens the menu.", {226, 226, 226, 255}, 1);
+    }
+    part(HUD_WATCH);
+    if (!playing && net.live) say(24, cx, 92, "Watching. Fire follows a player, Escape opens the menu.", {226, 226, 226, 255}, 1);
     if (eyes) say(24, cx, 92, clients_[size_t(p.clientNum & 63)].name + (eyesSeen ? "^7's view" : "^7 is not in sight of this recording"), kWhite, 1);
     if (playing && (p.pm_flags & PMF_FOLLOW)) say(24, cx, 92, "Following " + clients_[size_t(p.clientNum & 63)].name, kWhite, 1);
     // ---- the connection: ping as a green hill, red where something was lost ----
     if (net.live && con_.find("cg_lagometer")->i) {
         const float s = 107.6f, x = u.W - s, y = 863.6f, b = 5;
+        part(HUD_NET);
         u.grad({x, y, s, s}, {74, 2, 2, 255}, {44, 0, 0, 255}, false);
         const size_t n = lag_.size(), fit = 54, from = n > fit ? n - fit : 0;
         const float in = s - b, step = in / float(fit);
@@ -64,6 +72,7 @@ void ClientGame::hudSimple(double t, bool playing) {
         u.box({x, y, b, s}, {198, 0, 0, 255});
         say(15.4f, x + 1.5f, 882.4f, std::to_string(net.ping), {240, 214, 214, 255});
     }
+    part(HUD_PARTS);
 }
 
 // Who you look at, over the crosshair.
@@ -76,8 +85,10 @@ void ClientGame::hudSimpleName(double t) {
     const Color c = fade(en ? Color{238, 238, 238, 255} : good, std::min(1.0, (500 - q) / 250));
     const std::string& n = clients_[size_t(crossClient_)].name;
     const float y = u.H / 2 - 110 - u.r.baseline(Font::Classic, 28 * u.s) / u.s;
+    part(HUD_NAME);
     u.text(Font::Classic, 28, u.W / 2 + 1.4f, y + 1.4f, stripColors(n), {26, 22, 30, u8(c.a * 0.8f)}, 1);
     u.text(Font::Classic, 28, u.W / 2, y, n, c, 1);
+    part(HUD_PARTS);
 }
 
 // Votes, countdowns, messages and chat, in the same plain letters.
@@ -89,12 +100,16 @@ void ClientGame::hudSimpleMessages(double t) {
         u.text(Font::Classic, size, x, y, s, c, align);
     };
     const std::string note = noticeLine(t);
+    part(HUD_NOTICE);
     if (!note.empty()) say(34, cx, u.H * 0.17f, note, kWhite, 1);
+    part(HUD_VOTE);
     if (const std::string v = voteLine(t); !v.empty()) say(24, 14, 160, v, {255, 226, 130, 255});
+    part(HUD_CENTER);
     if (const double age = t - centerTime_; age >= 0 && age < 2500 && !center_.empty())
         say(30, cx, u.H * 0.24f, center_.substr(0, center_.find('\n')), fade(kWhite, std::min(1.0, (2500 - age) / 300)), 1);
     int shown = 0;
     float y = u.H - 150;
+    part(HUD_CHAT);
     if (con_.find("cg_hudChat")->i || showChat)
         for (auto it = lines_.rbegin(); it != lines_.rend() && shown < (showChat ? 16 : 4); ++it) {
             const double q = t - it->t, life = it->chat ? 7000 : 3500;
@@ -103,4 +118,5 @@ void ClientGame::hudSimpleMessages(double t) {
             y -= 28;
             shown++;
         }
+    part(HUD_PARTS);
 }

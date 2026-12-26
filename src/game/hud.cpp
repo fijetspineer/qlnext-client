@@ -19,6 +19,13 @@ static constexpr Color kRed{246, 88, 78, 255}, kBlue{96, 150, 255, 255};
 static Color kPanel{17, 18, 19, 214};   // its strength is a setting
 static Color kText = theme::hi, kAccent = theme::accent;   // both can be chosen
 
+void ClientGame::hudColors() {
+    kPanel.a = u8(std::clamp(con_.find("cg_hudOpacity")->f, 0.0f, 1.0f) * 255);
+    kText = col("cg_hudColor", theme::hi);
+    kAccent = col("cg_hudAccent", theme::accent);
+    rise_ = std::clamp(con_.find("cg_hudRise")->f, 0.0f, 400.0f);
+}
+
 // From c over yellow to red, by how much damage you can still take. Armour counts.
 static Color healthColor(int hp, int ar, Color c) {
     const float left = float(survives(hp, ar));
@@ -53,8 +60,10 @@ void ClientGame::hudCrosshair(double t) {
     if (con_.find("cg_streakCounter")->i && fights.streak >= 3 && t - streakAt_ >= 0 && t - streakAt_ < 500) {
         const float k = std::min(float(fights.streak) / 18, 1.0f), sz = std::round((20 + 16 * k) * 0.5f) * 2.0f;
         const std::string n = std::to_string(fights.streak);
+        part(HUD_STREAK);
         u.text(Font::Number, sz, cx + 41.5f, cy - sz * 0.6f + 1.5f, n, {0, 0, 0, 210});
         u.text(Font::Number, sz, cx + 40, cy - sz * 0.6f, n, mix(kText, kAccent, k));
+        part(HUD_PARTS);
     }
     if (const double q = t - hurtDirAt_; con_.find("cg_damageDirection")->i && q >= 0 && q < 900) {
         float turn = -angleNormalize180(hurtYaw_ + 180 - pred_.viewangles.y) / 360 - 0.045f;
@@ -118,6 +127,7 @@ void ClientGame::hudVitals(double t) {
     const Color number = mix(hc, bad, health_.hit * 0.8f), plates = ar ? ac : mute;
     const std::string hn = std::to_string(hp), an = std::to_string(ar);
     const int look = con_.find("cg_hudVitals")->i;
+    part(HUD_HEALTH);
     if (look == 2) {   // around the crosshair, close enough to read without looking down
         const float cy = u.H / 2;
         // piece by piece, from `at` on, in turns: one side forwards, the other backwards
@@ -138,8 +148,9 @@ void ClientGame::hudVitals(double t) {
             value(cx, cy + 121, hn, number, 1);
         } else {
             arc(life, 88, 0.63f, 0.24f);
-            arc(armour, 88, 0.37f, -0.24f);
             value(cx - 74, cy + 68, hn, number, 2);
+            part(HUD_ARMOR);
+            arc(armour, 88, 0.37f, -0.24f);
             value(cx + 74, cy + 68, an, plates, 0);
         }
     } else if (look == 1) {
@@ -151,6 +162,7 @@ void ClientGame::hudVitals(double t) {
             value(cx, hn, number, 1);
         else {
             value(cx - 26, hn, number, 2);
+            part(HUD_ARMOR);
             value(cx + 26, an, plates, 0);
         }
     } else if (look <= 0) {
@@ -169,16 +181,18 @@ void ClientGame::hudVitals(double t) {
             u.text(Font::Number, 54, cx, y + 2, hn, number, 1);
         } else {
             u.box({cx - 1 - w, y, w, h}, back);
-            u.box({cx + 1, y, w, h}, mix(kPanel, back, armor_.hit > 0 ? 1.0f : 0.0f));
             side(true, life, 112, w - 128);
-            side(false, armour, 112, w - 128);
             u.text(Font::Number, 52, cx - 15, y + 3, hn, number, 2);
+            part(HUD_ARMOR);
+            u.box({cx + 1, y, w, h}, mix(kPanel, back, armor_.hit > 0 ? 1.0f : 0.0f));
+            side(false, armour, 112, w - 128);
             u.text(Font::Number, 52, cx + 15, y + 3, an, plates, 0);
         }
     }
 
     const int wp = p.weapon, ammo = wp > 0 && wp < 16 ? p.ammo[wp] : 0;
     int n = 0;
+    part(HUD_POWERUPS);
     for (int i = 4; i < 9; i++)
         if (p.powerups[i] > int(t)) {
             const int left = (p.powerups[i] - int(t) + 999) / 1000;
@@ -190,12 +204,14 @@ void ClientGame::hudVitals(double t) {
         }
     if (const int item = p.stats[STAT_HOLDABLE_ITEM]; item > 0 && item < kNumItems) {
         const Rect q{cx - 1 - w - 8 - 46, y - 54, 46, 46};
+        part(HUD_ITEM);
         u.box(q, kPanel);
         u.image({q.x + 6, q.y + 6, 34, 34}, itemIcons_[item], {255, 255, 255, 255});
     }
     if (lgHud_) return;
     if (wp > 0 && wp < WP_COUNT) {
         const Rect q{cx + 1 + w + 2, y, 140, h};
+        part(HUD_WEAPON);
         u.box(q, kPanel);
         u.image({q.x + 12, y + 11, 40, 40}, weaponIcons_[wp], {255, 255, 255, 255});
         if (wp != WP_GAUNTLET && wp != WP_GRAPPLE)
@@ -213,6 +229,7 @@ void ClientGame::hudVitals(double t) {
             x0 = side == 1 ? cx - cnt * cw / 2 : side == 2 ? 20 : u.W - 20 - cw,
             y0 = side == 1 ? y - ch - 8 : u.H / 2 - cnt * ch / 2;
         const int held = weaponInHand();
+        part(HUD_WEAPONS);
         for (size_t i = 0; i < own.size(); i++) {
             const int k = own[i], am = p.ammo[k];
             const Rect q{side == 1 ? x0 + float(i) * cw : x0, side == 1 ? y0 : y0 + float(i) * ch, cw, ch};
@@ -238,8 +255,8 @@ void ClientGame::hudFight(double t) {
     const Color num = on ? kText : dim;
     if (lgHud_ && con_.find("cg_lgPanel")->i && pred_.stats[STAT_HEALTH] > 0) {
         const Rect d{cx - off - w, y, w, h}, c{cx + off, y, w, h};
+        part(HUD_DAMAGE);
         u.box(d, kPanel);
-        u.box(c, kPanel);
         const float share = f.dealt + f.taken > 0 ? float(f.dealt) / float(f.dealt + f.taken) : 0.5f, bw = w - 28,
             k = u.anim(7001, share, 90);
         // damage: yours against theirs
@@ -248,6 +265,8 @@ void ClientGame::hudFight(double t) {
         u.box({d.x + 14, y + h - 12, bw * k - 1, 5}, any ? kAccent : hair);
         u.box({d.x + 14 + bw * k + 1, y + h - 12, bw * (1 - k) - 1, 5}, any ? dim : hair);
         const int am = pred_.ammo[WP_LIGHTNING];
+        part(HUD_ACCURACY);
+        u.box(c, kPanel);
         u.text(Font::Number, 36, c.x + 14, y + 6, any ? strf("%.0f%%", double(f.accuracy())) : "-", any ? kAccent : dim);
         u.text(Font::Number, 18, c.x + w - 14, y + 8, any ? strf("%d / %d", f.hits, f.shots) : "", dim, 2);
         u.text(Font::Body, 15, c.x + w - 14, y + 28, am > 0 ? strf("%d left", am) : fights.totalShots
@@ -285,6 +304,7 @@ void ClientGame::hudFight(double t) {
     for (auto& [v, n] : cell) tw += u.width(Font::Number, 24, v) + u.width(Font::Body, 17, n) + 8 + 24;
     float x = cx - tw / 2;
     const float ry = 84;
+    part(HUD_SUMMARY);
     u.box({x, ry, tw, 50}, fade({17, 18, 19, 236}, k));
     x += 20;
     x += u.text(Font::Title, 24, x, ry + 12, head, fade(l.won > 0 ? good : l.won < 0 ? bad : dim, k));
@@ -317,6 +337,7 @@ void ClientGame::hudMatch(double t) {
         if (!limit || !con_.find("cg_levelTimerDirection")->i) return played;
         return played < limit ? limit - played + 999 : played - limit;
     };
+    part(HUD_MATCH);
     u.box({cx - cw / 2, y, cw, h}, kPanel);
     u.text(Font::Number, warm ? 24 : 34, cx, y + (warm ? 10 : 4),
         warm < 0 ? "Warmup" : warm > int(t) ? "Starting"
@@ -364,7 +385,8 @@ void ClientGame::hudMatch(double t) {
         note = "Watching " + clients_[size_t(p.clientNum)].name + "^7";
     else if (p.pm_type == PM_SPECTATOR && net.live)
         note = "Watching. Fire follows a player, Escape opens the menu to join.";
-    if (!note.empty() && !(t - fights.lastEnd >= 0 && t - fights.lastEnd < 4600)) {
+    if (!note.empty() && (canvas_ == 2 || !(t - fights.lastEnd >= 0 && t - fights.lastEnd < 4600))) {
+        part(HUD_WATCH);
         const float w = u.width(Font::Strong, 18, note) + 28;
         u.box({cx - w / 2, y + h + 8, w, 32}, kPanel);
         u.text(Font::Strong, 18, cx, y + h + 14, note, kText, 1);
@@ -375,26 +397,31 @@ void ClientGame::hudMatch(double t) {
 // Health and armour come with every update of a teammate. The server sends the same numbers for enemies; those are
 // never shown anywhere.
 void ClientGame::hudTeam(double) {
-    if (!con_.find("cg_drawTeamOverlay")->i || !cur_) return;
-    const int me = pred_.clientNum, team = clients_[size_t(me & 63)].team;
-    if (team != TEAM_RED && team != TEAM_BLUE) return;
-    auto& u = u_;
-    std::vector<const CEnt*> v;
-    for (int i = 0; i < 64; i++) {
-        auto& c = ents_[size_t(i)];
-        if (i != me && clients_[size_t(i)].valid && clients_[size_t(i)].team == team && c.valid
-            && c.cur.eType == ET_PLAYER && c.lastSeen > now_ - 1500)
-            v.push_back(&c);
+    if (!con_.find("cg_drawTeamOverlay")->i) return;
+    struct Mate { std::string name; int health, armor, weapon; bool dead; };
+    std::vector<Mate> v;
+    if (canvas_ == 2)
+        v = {{"Teammate", 125, 50, WP_LIGHTNING, false}, {"Teammate", 60, 0, WP_ROCKET, false}};
+    else {
+        const int me = pred_.clientNum, team = clients_[size_t(me & 63)].team;
+        if (!cur_ || (team != TEAM_RED && team != TEAM_BLUE)) return;
+        for (int i = 0; i < 64; i++) {
+            auto& c = ents_[size_t(i)];
+            if (i != me && clients_[size_t(i)].valid && clients_[size_t(i)].team == team && c.valid
+                && c.cur.eType == ET_PLAYER && c.lastSeen > now_ - 1500)
+                v.push_back({clients_[size_t(c.cur.number)].name, c.cur.health, c.cur.armor, c.cur.weapon,
+                    (c.cur.eFlags & i32(EF_DEAD)) || c.cur.health <= 0});
+        }
     }
     if (v.empty()) return;
+    auto& u = u_;
     const float w = 268, rh = 28, x = 0;
     float y = u.H * 0.42f - float(v.size()) * rh / 2;
-    for (auto* c : v) {
-        const auto& e = c->cur;
-        const bool dead = (e.eFlags & i32(EF_DEAD)) || e.health <= 0;
+    part(HUD_TEAM);
+    for (auto& e : v) {
         u.box({x, y, w, rh - 2}, kPanel);
-        u.textFit(Font::Strong, 17, x + 12, y + 4, 128, clients_[size_t(e.number)].name, dead ? mute : kText);
-        if (dead)
+        u.textFit(Font::Strong, 17, x + 12, y + 4, 128, e.name, e.dead ? mute : kText);
+        if (e.dead)
             u.text(Font::Body, 16, x + w - 12, y + 5, "dead", mute, 2);
         else {
             if (e.weapon > 0 && e.weapon < WP_COUNT)
@@ -440,6 +467,7 @@ void ClientGame::hudMessages(double t) {
         const double k = std::min(1.0, (2500 - age) / 300);
         float y = u.H * 0.24f;
         size_t i = 0;
+        part(HUD_CENTER);
         while (i <= center_.size()) {
             size_t e = center_.find('\n', i);
             if (e == center_.npos) e = center_.size();
@@ -455,11 +483,13 @@ void ClientGame::hudMessages(double t) {
     if (const double q = t - pickupTime_; !lgHud_ && q >= 0 && q < 2200 && con_.find("cg_drawItemPickups")->i) {
         const double k = std::min(1.0, (2200 - q) / 300);
         const float w = u.width(Font::Strong, 21, pickup_) + 62, y = u.H - 76;
+        part(HUD_PICKUP);
         u.box({0, y, w + 12, 46}, fade(kPanel, k));
         u.image({12, y + 7, 32, 32}, pickupIcon_, fade({255, 255, 255, 255}, k));
         u.text(Font::Strong, 21, 54, y + 10, pickup_, fade(kText, k));
     }
     float y = 0;
+    part(HUD_FEED);
     if (con_.find("cg_hudKillFeed")->i)
         for (auto& o : obits_) {
             const double q = t - o.t;
@@ -483,6 +513,7 @@ void ClientGame::hudMessages(double t) {
         }
     int shown = 0;
     float cy = u.H - (lgHud_ ? 140 : 160);
+    part(HUD_CHAT);
     if (con_.find("cg_hudChat")->i || showChat)
         for (auto it = lines_.rbegin(); it != lines_.rend() && shown < (showChat ? 16 : 7); ++it) {
             const double q = t - it->t;
@@ -497,6 +528,7 @@ void ClientGame::hudMessages(double t) {
             cy -= 28;
             shown++;
         }
+    part(HUD_PARTS);
 }
 
 void ClientGame::hudPlums(double t) {
@@ -539,19 +571,6 @@ void ClientGame::hudNames(double t) {
         if (tr.fraction >= 1) { crossClient_ = hit; crossTime_ = t; }
     }
     const int me = clients_[size_t(pred_.clientNum & 63)].team;
-    const double q = t - crossTime_;
-    if (crossClient_ >= 0 && q >= 0 && q < 500 && con_.find("cg_hudStyle")->i) {
-        const bool en = isEnemy(crossClient_);
-        if (!en || con_.find("cg_enemyCrosshairNames")->i) {
-            const double k = std::min(1.0, (500 - q) / 250);
-            std::string n = clients_[size_t(crossClient_)].name;
-            if (const auto& e = ents_[size_t(crossClient_)].cur; !en && e.health > 0)
-                n += strf("^7  %d / %d", e.health, std::max(e.armor, 0));
-            const float w = u.width(Font::Strong, 18, n) + 20, y = u.H / 2 + 46;
-            u.box({u.W / 2 - w / 2, y, w, 27}, fade({17, 18, 19, 170}, k));
-            u.text(Font::Strong, 18, u.W / 2, y + 3, n, fade(en ? kText : good, k), 1);
-        }
-    }
     if (con_.find("cg_teammateNames")->i && (me == TEAM_RED || me == TEAM_BLUE))
         for (auto& e : others_->entities)
             if (e.eType == ET_PLAYER && e.number != pred_.clientNum && !(e.eFlags & i32(EF_DEAD))
@@ -564,6 +583,24 @@ void ClientGame::hudNames(double t) {
                     u.text(Font::Strong, 16, x / u.s, y / u.s - 1, n, good, 1);
                 }
             }
+}
+
+// Who you look at, below the crosshair.
+void ClientGame::hudName(double t) {
+    const double q = t - crossTime_;
+    if (crossClient_ < 0 || q < 0 || q >= 500) return;
+    const bool en = isEnemy(crossClient_);
+    if (en && !con_.find("cg_enemyCrosshairNames")->i) return;
+    auto& u = u_;
+    const double k = std::min(1.0, (500 - q) / 250);
+    std::string n = clients_[size_t(crossClient_)].name;
+    if (const auto& e = ents_[size_t(crossClient_)].cur; !en && e.health > 0)
+        n += strf("^7  %d / %d", e.health, std::max(e.armor, 0));
+    const float w = u.width(Font::Strong, 18, n) + 20, y = u.H / 2 + 46;
+    part(HUD_NAME);
+    u.box({u.W / 2 - w / 2, y, w, 27}, fade({17, 18, 19, 170}, k));
+    u.text(Font::Strong, 18, u.W / 2, y + 3, n, fade(en ? kText : good, k), 1);
+    part(HUD_PARTS);
 }
 
 // ---- scoreboard --------------------------------------------------------------------------------------------------
@@ -680,17 +717,19 @@ void ClientGame::hudAccuracy(double t) {
     auto& u = u_;
     const float x = u.W - 210;
     float y = u.H * 0.3f;
+    part(HUD_WEAPON_ACC);
     for (int w = 1; w < WP_COUNT; w++) {
-        if (acc_[w] <= 0) continue;
+        if (acc_[size_t(w)] <= 0) continue;
         u.box({x, y, 210, 38}, kPanel);
         u.image({x + 12, y + 5, 28, 28}, weaponIcons_[w], {255, 255, 255, 255});
-        u.text(Font::Number, 26, u.W - 16, y + 3, strf("%d%%", acc_[w]), w == WP_LIGHTNING ? kAccent : kText, 2);
+        u.text(Font::Number, 26, u.W - 16, y + 3, strf("%d%%", acc_[size_t(w)]), w == WP_LIGHTNING ? kAccent : kText, 2);
         y += 40;
     }
     if (y == u.H * 0.3f) {
         u.box({x, y, 210, 38}, kPanel);
         u.text(Font::Strong, 18, x + 14, y + 9, "No hits yet", dim);
     }
+    part(HUD_PARTS);
 }
 
 // ---- performance, speed, keys --------------------------------------------------------------------------------------
@@ -758,29 +797,17 @@ void ClientGame::hudPerf() {
     }
     if (!cachedLine.empty()) {
         const float w = u.width(Font::Number, 17, cachedLine) + 24;
+        part(HUD_PERF);
         u.box({u.W - w, u.H - 27, w, 27}, kPanel);
         u.text(Font::Number, 17, u.W - 12, u.H - 23, cachedLine, trouble ? bad : dim, 2);
     }
     if (lag > 1 && net.live) {   // the last twelve seconds: ping, red where something got lost
         const float gw = 236, gh = 40, x = u.W - gw, y = u.H - 27 - gh;
+        part(HUD_NET);
         u.box({x, y, gw, gh}, kPanel);
         for (size_t i = 0; i < lag_.size(); i++) {
             const float v = std::clamp(float(lag_[i].ping) / 150, 0.03f, 1.0f) * (gh - 6);
             u.box({x + gw - float(lag_.size() - i) * 2, y + gh - v, 1.6f, v}, lag_[i].loss > 0 ? bad : lag_[i].ping > 100 ? warn : dim);
-        }
-    }
-    if (const int m = con_.find("cg_speedometer")->i; m && pred_.stats[STAT_HEALTH] > 0) {
-        const float s = std::sqrt(pred_.velocity.x * pred_.velocity.x + pred_.velocity.y * pred_.velocity.y),
-            y = u.H / 2 + 92;
-        u.box({cx - 34, y, 68, 30}, {17, 18, 19, 170});
-        u.text(Font::Number, 23, cx, y + 1, strf("%.0f", double(s)), kText, 1);
-        if (m > 1) {
-            speeds_.push_back(s);
-            if (speeds_.size() > 200) speeds_.erase(speeds_.begin());
-            u.box({cx - 104, y + 34, 208, 58}, {17, 18, 19, 170});
-            for (size_t i = 1; i < speeds_.size(); i++)
-                u.line(cx - 100 + float(i - 1), y + 88 - std::min(speeds_[i - 1] / 1000, 1.0f) * 50,
-                    cx - 100 + float(i), y + 88 - std::min(speeds_[i] / 1000, 1.0f) * 50, 2, kAccent);
         }
     }
     if (const int keys = con_.find("cg_drawInputCmds")->i; (keys == 1 || (keys && pred_.pm_flags & PMF_FOLLOW)) && pred_.stats[STAT_HEALTH] > 0) {
@@ -788,6 +815,7 @@ void ClientGame::hudPerf() {
         const float k = std::clamp(con_.find("cg_drawInputCmdsSize")->f, 8.0f, 64.0f) * 1.4f, g = k + 2,
             x0 = cx + (con_.find("cg_drawInputCmdsX")->f - 320) * 2.25f - g * 1.5f,
             y0 = std::min(con_.find("cg_drawInputCmdsY")->f * 2.25f, u.H - 34 - 68 - 14 - g) - g;
+        part(HUD_KEYS);
         auto key = [&](float c, float r, const char* ic, bool on) {
             u.box({x0 + c * g, y0 + r * g, k, k}, on ? kText : kPanel);
             u.icon(ic, k * 0.42f, x0 + c * g + k / 2, y0 + r * g + k / 2, on ? ink : mute);
@@ -801,16 +829,53 @@ void ClientGame::hudPerf() {
         else if (pred_.upmove < 0)
             key(2, 0, "\uE74B", true);
     }
+    part(HUD_PARTS);
+}
+
+// How fast you move over the ground, and the last five seconds of it with a line at running speed.
+void ClientGame::hudSpeed(double t) {
+    const int m = con_.find("cg_speedometer")->i;
+    if (!m || pred_.stats[STAT_HEALTH] <= 0) return;
+    auto& u = u_;
+    const bool plain = !con_.find("cg_hudStyle")->i;
+    const float s = std::sqrt(pred_.velocity.x * pred_.velocity.x + pred_.velocity.y * pred_.velocity.y), cx = u.W / 2,
+        y = u.H / 2 + 92;
+    const std::string n = strf("%.0f", double(s));
+    part(HUD_SPEED);
+    if (plain) {
+        u.text(Font::Classic, 30, cx + 1.4f, y + 1.4f, n, {26, 22, 30, 204}, 1);
+        u.text(Font::Classic, 30, cx, y, n, {255, 247, 250, 255}, 1);
+    } else {
+        u.box({cx - 34, y, 68, 30}, kPanel);
+        u.text(Font::Number, 23, cx, y + 1, n, kText, 1);
+    }
+    if (canvas_ == 0 && (t < speedAt_ || t - speedAt_ >= 25)) {   // by time, so it looks the same at every frame rate
+        if (t < speedAt_ || t - speedAt_ > 1000) speeds_.clear();
+        speedAt_ = t;
+        speeds_.push_back(s);
+        if (speeds_.size() > 200) speeds_.erase(speeds_.begin());
+    }
+    if (m > 1) {
+        const Rect g{cx - 104, y + 34, 208, 58};
+        const float run = pred_.speed > 0 ? float(pred_.speed) : 320.0f;
+        float top = run * 2;
+        for (float v : speeds_) top = std::max(top, v);
+        auto at = [&](float v) { return g.y + g.h - 4 - v / top * (g.h - 8); };
+        u.box(g, plain ? Color{17, 18, 19, 120} : kPanel);
+        u.box({g.x + 4, at(run), g.w - 8, 1}, a(kText, 60));
+        const float x0 = g.x + g.w - 4 - float(speeds_.size());
+        for (size_t i = 1; i < speeds_.size(); i++)
+            u.line(x0 + float(i - 1), at(speeds_[i - 1]), x0 + float(i), at(speeds_[i]), 2, plain ? Color{255, 247, 250, 255} : kAccent);
+    }
+    part(HUD_PARTS);
 }
 
 void ClientGame::hud(double t, double ms) {
     matchFrame(t);
     if (!con_.find("cg_drawStatus")->i) return;
     u_.begin(float(ms), hudScale_);
-    kPanel.a = u8(std::clamp(con_.find("cg_hudOpacity")->f, 0.0f, 1.0f) * 255);
-    kText = col("cg_hudColor", theme::hi);
-    kAccent = col("cg_hudAccent", theme::accent);
-    rise_ = std::clamp(con_.find("cg_hudRise")->f, 0.0f, 400.0f);
+    layHud(0, {float(r_.height()) / 1080, float(r_.height()) / 1080});
+    hudColors();
     // Automatic layout: an LG server is one where the player carries a lightning gun but no other main weapon.
     if (const int mode = con_.find("ui_hud")->i; mode)
         lgHud_ = mode == 1;
@@ -829,6 +894,7 @@ void ClientGame::hud(double t, double ms) {
             hudSimpleName(t);
             if (playing) hudCrosshair(t);
             hudSimple(t, playing);
+            if (playing) hudSpeed(t);
             hudTeam(t);
             hudAccuracy(t);
         }
@@ -840,6 +906,7 @@ void ClientGame::hud(double t, double ms) {
     if (!board) {
         hudItems(t);
         hudNames(t);
+        hudName(t);
         if (playing) {
             hudCrosshair(t);
             if (con_.find("cg_hudVitals")->i < 3 && !eyes) hudVitals(t);
@@ -847,150 +914,16 @@ void ClientGame::hud(double t, double ms) {
         if (con_.find("cg_hudTop")->i) hudMatch(t);
         hudTeam(t);
         if (playing && !eyes) hudFight(t);
+        part(HUD_WATCH);
         if (eyes)
             u_.text(Font::Strong, 20, u_.W / 2, 96, clients_[size_t(pred_.clientNum & 63)].name + (eyesSeen ? "^7's view" : "^7 is not in sight of this recording"), kText, 1);
         hudNotices(t);
         hudAccuracy(t);
     }
+    part(HUD_PARTS);
     hudPlums(t);
     hudMessages(t);
     hudPerf();
+    if (playing) hudSpeed(t);
     if (board) hudScores(t);
-}
-
-// Sample values, so every part can be judged while it is being set up.
-void ClientGame::hudPreview(Rect px) {
-    const PlayerState keep = pred_;
-    const LgFight now = fights.now, last = fights.last;
-    const auto recent = fights.recent;
-    const int end = fights.lastEnd, streak = fights.streak;
-    const auto obits = obits_;
-    const double hurt = hurtAt_, dir = hurtDirAt_;
-    const bool lg = lgHud_, live = net.live;
-    const Vital vitals[2] = {health_, armor_};
-    const int of = vitalsOf_;
-    const bool seen = armorSeen_;
-    const Client me = clients_[0];
-    const double t = now_;
-    pred_ = {};
-    pred_.pm_type = PM_NORMAL;
-    // a short fight over and over: a beam, two pickups, a rocket
-    const int mode = con_.find("ui_hud")->i;
-    const double at = std::fmod(t, 8000.0);
-    const bool plates = mode == 2 || (mode == 0 && std::fmod(t, 16000.0) >= 8000);
-    int hits = 0;
-    for (int i = 0; i < 44 && 1200 + i * 50 < at; i++) hits += i % 5 != 2 && i % 7 != 3;
-    int hp = plates ? 125 - hits * 2 : 200 - hits * 6, ar = plates ? std::max(150 - hits * 4, 0) : 0;
-    if (at > 4400) hp += 25;
-    if (at > 5000) hp += 50;
-    if (at > 6200) { hp -= plates ? 90 : 80; ar = std::max(ar - 40, 0); }
-    pred_.stats[STAT_HEALTH] = std::max(hp, 18);
-    pred_.stats[STAT_ARMOR] = ar;
-    health_ = pvHealth_;
-    armor_ = pvArmor_;
-    vitalsOf_ = pred_.clientNum;
-    armorSeen_ = plates;
-    pred_.stats[STAT_WEAPONS] = 1 << WP_GAUNTLET | 1 << WP_MACHINEGUN | 1 << WP_LIGHTNING | 1 << WP_ROCKET | 1
-        << WP_RAILGUN;
-    pred_.weapon = WP_LIGHTNING;
-    pred_.ammo[WP_LIGHTNING] = 96;
-    pred_.ammo[WP_ROCKET] = 12;
-    pred_.ammo[WP_RAILGUN] = 5;
-    pred_.ammo[WP_MACHINEGUN] = 100;
-    pred_.velocity = {320, 60, 0};
-    pred_.rightmove = 127;
-    pred_.persistant[PERS_SCORE] = 7;
-    clients_[0].valid = true;
-    clients_[0].name = con_.find("name") && !con_.find("name")->value.empty() ? con_.find("name")->value : "You";
-    fights.last = LgFight{};
-    fights.last.opponent = "^2Rival";
-    fights.last.shots = 118;
-    fights.last.hits = 56;
-    fights.last.dealt = 336;
-    fights.last.taken = 210;
-    fights.last.streak = 14;
-    fights.last.won = 1;
-    fights.lastEnd = int(t) - 1000;
-    fights.streak = 9;
-    streakAt_ = t;
-    fights.recent.clear();
-    for (int i = 0; i < 40; i++) fights.recent.push_back(i % 5 != 2 && i % 7 != 3);
-    net.live = false;
-    obits_ = {
-        {"^2Rival", clients_[0].name, WP_ROCKET, t - 1500, kText, kText, true, false},
-        {clients_[0].name, "^2Rival", WP_LIGHTNING, t - 1000, kText, kText, true, true}
-    };
-    hurtAt_ = -1e9;
-    hurtYaw_ = 60;
-    hurtDirAt_ = t - 100;
-    kPanel.a = u8(std::clamp(con_.find("cg_hudOpacity")->f, 0.0f, 1.0f) * 255);
-    kText = col("cg_hudColor", theme::hi);
-    kAccent = col("cg_hudAccent", theme::accent);
-    rise_ = std::clamp(con_.find("cg_hudRise")->f, 0.0f, 400.0f);
-    lgHud_ = con_.find("ui_hud")->i != 2;
-    u_.begin(16, 1);
-    // the whole width of a screen has to fit into this part of it
-    const float scale = std::clamp(con_.find("cg_hudScale")->f, 0.5f, 2.0f);
-    u_.r.clip(px.x, px.y, px.w, px.h);
-    u_.window(px, px.w / 1240 * scale);
-    const bool simple = !con_.find("cg_hudStyle")->i;
-    if (simple) {
-        const auto lag = lag_;
-        const auto limits = match_;
-        lag_.clear();
-        for (int i = 0; i < 54; i++) lag_.push_back({i < 34 ? 24 + i * 2 : 92 - (i - 34) * 2, 0});
-        net.live = true;
-        const int ping = std::exchange(net.ping, 42);
-        match_.fraglimit = 50;
-        match_.timelimit = 0;
-        hurtBy_ = 1;
-        hurtByAt_ = t;
-        hurtEvent_ = pred_.damageEvent;
-        const Client other = std::exchange(clients_[1], clients_[0]);
-        clients_[1].name = "Rival";
-        hudSimple(t, true);
-        clients_[1] = other;
-        hurtBy_ = -1;
-        net.ping = ping;
-        match_ = limits;
-        lag_ = lag;
-        net.live = false;
-    } else {
-        if (con_.find("cg_hudVitals")->i < 3) hudVitals(t);
-        if (con_.find("cg_hudTop")->i) hudMatch(t);
-        hudFight(t);
-    }
-    const auto lines = lines_;
-    lines_ = {{"^2Rival^7: gg", t - 1000, true}};
-    const auto plums = std::move(plums_);
-    plums_.clear();
-    const std::string center = std::move(center_);
-    center_.clear();
-    if (simple) hudSimpleMessages(t); else hudMessages(t);
-    lines_ = lines;
-    plums_ = plums;
-    center_ = center;
-    if (!simple) hudPerf();
-    if (con_.find("cg_streakCounter")->i && !simple)
-        u_.text(Font::Number, 28, u_.W / 2 + 40, u_.H / 2 - 16, "9", mix(kText, kAccent, 0.5f));
-    u_.r.unclip();
-    u_.window({0, 0, float(r_.width()), float(r_.height())}, u_.s);
-    pred_ = keep;
-    fights.now = now;
-    fights.last = last;
-    fights.recent = recent;
-    fights.lastEnd = end;
-    fights.streak = streak;
-    obits_ = obits;
-    hurtAt_ = hurt;
-    hurtDirAt_ = dir;
-    lgHud_ = lg;
-    net.live = live;
-    pvHealth_ = health_;
-    pvArmor_ = armor_;
-    health_ = vitals[0];
-    armor_ = vitals[1];
-    vitalsOf_ = of;
-    armorSeen_ = seen;
-    clients_[0] = me;
 }

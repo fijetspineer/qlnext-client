@@ -41,6 +41,7 @@ public:
     std::string key;   // last non-text key pressed this frame
     std::string* editing = nullptr;
     std::string tip;
+    Rect* extent = nullptr;   // while set, grows over everything drawn (start with a width below 0)
     bool blocked = false, cursorHand = false;   // blocked: a question is open, only it takes clicks
     explicit Ui(Renderer& rr) : r(rr) {}
 
@@ -72,44 +73,65 @@ public:
         H = px0.h / s;
     }
 
+    void cover(Rect q) {
+        if (!extent) return;
+        Rect& e = *extent;
+        if (e.w < 0) { e = q; return; }
+        const float x1 = std::max(e.x + e.w, q.x + q.w), y1 = std::max(e.y + e.h, q.y + q.h);
+        e.x = std::min(e.x, q.x);
+        e.y = std::min(e.y, q.y);
+        e.w = x1 - e.x;
+        e.h = y1 - e.y;
+    }
+
     void box(Rect q, Color c, float rad = 0, Color border = theme::clear, float bw = 1) {
+        cover(q);
         r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h),
             {c, c, border, rad * s, border.a ? std::max(bw * s, 1.0f) : 0, false});
     }
 
     void grad(Rect q, Color a, Color b, bool horizontal) {
+        cover(q);
         r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), {a, b, theme::clear, 0, 0, horizontal});
     }
 
     void rule(float x, float y, float w) { box({x, y, w, 1}, theme::hair); }
 
     float text(Font f, float size, float x, float y, std::string_view t, Color c, int align = 0) {
-        return r.label(f, size * s, x * s + ox, y * s + oy, t, c, align) / s;
+        const float w = r.label(f, size * s, x * s + ox, y * s + oy, t, c, align) / s;
+        cover({x - w * float(align) / 2, y, w, size * 1.2f});
+        return w;
     }
 
     float width(Font f, float size, std::string_view t) const { return r.labelWidth(f, size * s, t) / s; }
 
     void textFit(Font f, float size, float x, float y, float maxW, std::string_view t, Color c, int align = 0) {
-        r.label(f, size * s, x * s + ox, y * s + oy, r.ellipsize(f, size * s, t, maxW * s), c, align);
+        text(f, size, x, y, r.ellipsize(f, size * s, t, maxW * s), c, align);
     }
 
     float paragraph(Font f, float size, float x, float y, float w, std::string_view t, Color c);   // returns the new y
 
     void icon(const char* g, float size, float cx, float cy, Color c) {
-        r.label(Font::Icon, size * s, cx * s + ox, (cy - size / 2) * s + oy, g, c, 1);
+        text(Font::Icon, size, cx, cy - size / 2, g, c, 1);
     }
 
     void image(Rect q, int mat, Color c, float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1, float rad = 0) {
+        cover(q);
         r.image(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), mat, c, rad * s, u0, v0, u1, v1);
     }
 
     void row(Rect q, bool on, bool warm) { if (on || warm) box(q, on ? theme::pick : theme::panel, theme::round); }   // a line of a list
 
     void line(float x0, float y0, float x1, float y1, float w, Color c) {
+        cover({std::min(x0, x1), std::min(y0, y1), std::fabs(x1 - x0), std::fabs(y1 - y0)});
         r.line(x0 * s + ox, y0 * s + oy, x1 * s + ox, y1 * s + oy, std::max(w * s, 1.0f), c);
     }
 
-    void ring(float cx, float cy, float rad, float w, float a, float b, Color c) {
+    void ring(float cx, float cy, float rad, float w, float a, float b, Color c) {   // a and b in turns, clockwise from the top
+        for (int i = 0; extent && i <= 8; i++) {
+            const float t = (a + (b - a) * float(i) / 8) * 6.2831853f, k = rad + w;
+            cover({cx + k * std::sin(t) - 1, cy - k * std::cos(t) - 1, 2, 2});
+        }
         r.ring(cx * s + ox, cy * s + oy, rad * s, w * s, a, b, c);
     }
 

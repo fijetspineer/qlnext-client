@@ -1352,7 +1352,9 @@ struct App : MessageSink {
             ui.drawTooltip();
         }
         if (overlay == ChatOv) {
-            const float y = ui.H - 104, w = 780;
+            const Vec2 to = game->hudShift(HUD_CHAT);   // stays with the messages
+            const float w = 780, y = std::clamp(ui.H - 104 + to.y / ui.s, 0.0f, ui.H - 40);
+            ui.ox = std::clamp(to.x, 0.0f, (ui.W - w) * ui.s);
             ui.box({0, y, w, 40}, theme::bg);
             const bool all = chatCmd == "say";
             const float l = ui.text(Font::Strong, 19, 12, y + 9, all ? "Everyone" : "Team",
@@ -1362,6 +1364,7 @@ struct App : MessageSink {
             ui.text(Font::Body, 20, 26 + l - off, y + 8, typed, theme::hi);
             if ((nowNs() / 530000000) % 2 == 0) ui.box({28 + l + tw - off, y + 9, 2, 22}, theme::hi);
             ui.unclip();
+            ui.ox = 0;
         }
         if (overlay == ConsoleOv) console();
         if (overlay != None) {

@@ -55,7 +55,7 @@ static const std::set<std::string> kOnlyHere = {
     "cg_enemystyle", "cg_explosionsize", "cg_gibs", "cg_gunbob", "cg_gunsize", "cg_hitboxcolor", "cg_hitmarker",
     "cg_hitpitch", "cg_hitsound", "cg_hittiming", "cg_hittune",
     "cg_hitvolume", "cg_hudaccent", "cg_hudarmorcolor", "cg_hudchat", "cg_hudcolor", "cg_hudhealthcolor",
-    "cg_hudkillfeed", "cg_hudopacity", "cg_hudrise", "cg_hudscale", "cg_hudstyle", "cg_hudtop", "cg_hudvitals", "cg_killsound",
+    "cg_hudkillfeed", "cg_hudopacity", "cg_hudplaces", "cg_hudplacessimple", "cg_hudrise", "cg_hudscale", "cg_hudstyle", "cg_hudtop", "cg_hudvitals", "cg_killsound",
     "cg_killtune", "cg_killvolume", "cg_lgpanel", "cg_lgrecap", "cg_predictweapons", "cg_projectilecolor",
     "cg_railwidth", "cg_showhitbox", "cg_streakcounter", "cg_teamdetail", "cg_teamgun", "cg_teamoutline",
     "cg_teamoutlinecolor", "cg_teamstyle", "cg_weaponlight", "r_aspect", "r_bloom",

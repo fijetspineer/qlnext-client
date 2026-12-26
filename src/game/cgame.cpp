@@ -245,6 +245,8 @@ void registerGameVars(Console& con) {
         {"cg_hudStyle", "0", "0 simple, 1 full"},
         {"cg_hudVitals", "0", "0 bars, 1 numbers only, 2 rings around the crosshair, 3 hidden"},
         {"cg_hudRise", "0", "move health and armour up"},
+        {"cg_hudPlaces", "", "what was moved on the full HUD: name, right, down, in 1080ths of the height"},
+        {"cg_hudPlacesSimple", "", "the same for the simple one"},
         {"cg_hudHealthColor", "", "health bar, empty for white with blue above 100"},
         {"cg_hudArmorColor", "", "armour bar, empty for green"},
         {"cg_hudTop", "1", "clock and score"},
