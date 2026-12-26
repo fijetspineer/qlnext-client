@@ -517,13 +517,13 @@ void ClientGame::hudPlums(double t) {
     }}
 
 void ClientGame::hudNames(double t) {
-    if (!cur_) return;
+    if (!cur_ || !others_) return;
     auto& u = u_;
     const Vec3 f = view_.axis.f;
     float best = 1;
     int hit = -1;
     // only what is actually in line of sight
-    for (auto& e : cur_->entities)
+    for (auto& e : others_->entities)
         if (e.eType == ET_PLAYER && !(e.eFlags & i32(EF_DEAD)) && e.number != pred_.clientNum) {
             if (e.powerups & (1 << 7) ) continue;
             Trace k;
@@ -553,7 +553,7 @@ void ClientGame::hudNames(double t) {
         }
     }
     if (con_.find("cg_teammateNames")->i && (me == TEAM_RED || me == TEAM_BLUE))
-        for (auto& e : cur_->entities)
+        for (auto& e : others_->entities)
             if (e.eType == ET_PLAYER && e.number != pred_.clientNum && !(e.eFlags & i32(EF_DEAD))
                 && clients_[size_t(e.clientNum & 63)].team == me) {
                 float x, y, d;
@@ -842,11 +842,13 @@ void ClientGame::hud(double t, double ms) {
         hudNames(t);
         if (playing) {
             hudCrosshair(t);
-            if (con_.find("cg_hudVitals")->i < 3) hudVitals(t);
+            if (con_.find("cg_hudVitals")->i < 3 && !eyes) hudVitals(t);
         }
         if (con_.find("cg_hudTop")->i) hudMatch(t);
         hudTeam(t);
-        if (playing) hudFight(t);
+        if (playing && !eyes) hudFight(t);
+        if (eyes)
+            u_.text(Font::Strong, 20, u_.W / 2, 96, clients_[size_t(pred_.clientNum & 63)].name + (eyesSeen ? "^7's view" : "^7 is not in sight of this recording"), kText, 1);
         hudNotices(t);
         hudAccuracy(t);
     }

@@ -173,6 +173,7 @@ public:
     bool capture(const std::string& png);
 private:
     struct Impl;
+    void submitView();
     std::unique_ptr<Impl> d;
 };
 Color colorCode(char c);

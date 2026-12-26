@@ -254,6 +254,8 @@ void registerGameVars(Console& con) {
         {"r_aspect", "0", "0 native, 1 stretched 4:3, 2 stretched 5:4, 3 stretched 16:10"},
         {"cg_hitSound", "", "empty for the original, tone:<name>, or file:<name> from the sounds folder"},
         {"cg_hitVolume", "1", "0-2"},
+        {"cg_hitTone", "0", "lightning hits: 0 a beep each, 1 one soft tone while you hit, 2 a bright one"},
+        {"cg_replayTiming", "1", "recordings: 1 enemies where the player saw them, 0 where the server had them"},
         {"cg_hitPitch", "0", "0 fixed, 1 by damage, 2 rises with your streak"},
         {"cg_hitTune", "1", "pitch of the hit sound"},
         {"cg_killSound", "", ""},
@@ -387,7 +389,9 @@ void ClientGame::setGamestate(const Gamestate& gs) {
     gs_ = gs;
     snaps_.clear();
     cur_ = nxt_ = nullptr;
-    processed_ = -1;
+    processed_ = processedOthers_ = -1;
+    others_ = othersNext_ = nullptr;
+    lateFor_ = -1;
     for (auto& e : ents_) e = CEnt{};
     self_ = CEnt{};
     fx_.clear();
@@ -666,13 +670,16 @@ void ClientGame::addSnapshot(const Snapshot& s) {
     if (snaps_.size() > 128) {
         if (cur_ == &snaps_.front()) cur_ = nullptr;
         if (nxt_ == &snaps_.front()) nxt_ = nullptr;
+        if (others_ == &snaps_.front()) others_ = nullptr;
+        if (othersNext_ == &snaps_.front()) othersNext_ = nullptr;
         snaps_.pop_front();
     }
     hitArrival(s);
 }
 
 // ---- snapshots and events ----------------------------------------------------------------------------
-void ClientGame::transition(const Snapshot& s) {
+void ClientGame::transitionOthers(const Snapshot& s) {
+    const double shown = s.serverTime + late_;
     for (auto& e : s.entities) {
         CEnt& c = ents_[size_t(e.number)];
         const bool fresh = !c.valid || c.lastSeen < double(s.serverTime) - 200,
@@ -681,12 +688,12 @@ void ClientGame::transition(const Snapshot& s) {
             const double keep = c.lastSeen, due = c.cur.eType == ET_SPEAKER && e.eType == ET_SPEAKER ? c.soundAt : 0;
             c = CEnt{};
             c.soundAt = due;
-            c.trail = s.serverTime;
-            c.spawn = keep < 0 ? s.serverTime - 1000 : s.serverTime;
+            c.trail = shown;
+            c.spawn = keep < 0 ? shown - 1000 : shown;
             c.legs.yaw = c.torso.yaw = e.apos.trBase.y;
-            c.prevEvent = e.eType > ET_EVENTS ? 0 : fresh && processed_ < 0 ? e.event : 0;
+            c.prevEvent = e.eType > ET_EVENTS ? 0 : fresh && processedOthers_ < 0 ? e.event : 0;
         }
-        if (tele) { c.posed = false; c.trail = s.serverTime; }
+        if (tele) { c.posed = false; c.trail = shown; }
         // Numbers are reused at once: a rocket or plasma ball with another path is a new one. Grenades change theirs
         // whenever they bounce.
         if (e.eType == ET_MISSILE && c.cur.eType == ET_MISSILE && e.weapon != WP_GRENADE
@@ -694,7 +701,7 @@ void ClientGame::transition(const Snapshot& s) {
             c.nudgeAt = -1;
             c.nudge = 0;
             c.drift = {};
-            c.trail = s.serverTime;
+            c.trail = shown;
         }
         {
             const double gap = double(s.serverTime) - c.lastSeen;
@@ -710,8 +717,12 @@ void ClientGame::transition(const Snapshot& s) {
         c.valid = true;
         c.lastSeen = s.serverTime;
         c.origin = evalTrajectory(e.pos, s.serverTime);
-        processEntityEvents(c, s.serverTime);
+        processEntityEvents(c, shown);
     }
+    processedOthers_ = s.messageNum;
+}
+
+void ClientGame::transition(const Snapshot& s) {
     const PlayerState& p = s.ps;
     bool same = psClient_ == p.clientNum;
     if (!same || psEventSeq_ < 0 || psEventSeq_ > p.eventSequence) {
@@ -735,7 +746,10 @@ void ClientGame::transition(const Snapshot& s) {
     for (int i = std::max(psEventSeq_, p.eventSequence - 2); i < p.eventSequence; i++) {
         EntityState q = e;
         q.eventParm = p.eventParms[i & 1];
-        if ((p.events[i & 1] & 255) == 20 && p.weapon == WP_LIGHTNING) shotsSeen_++;
+        if ((p.events[i & 1] & 255) == 20 && p.weapon == WP_LIGHTNING) {
+            shotsSeen_++;
+            if (p.persistant[PERS_HITS] <= lastHits_ && !hitsAtArrival(p) && !eyes) audio_.release();
+        }
         if (input.predict && baseTime_ >= 0 && ownEvent(p.events[i & 1] & 255)) continue;   // already heard
         fireEvent(p.events[i & 1] & 255, q, p.origin, s.serverTime);
     }
@@ -1388,12 +1402,12 @@ void ClientGame::lerpEntity(CEnt& c, double t, float f) {
         if (c.cur.number < 64) {
             // Every update brings the true position; what the prediction got wrong (well under a unit) fades out over
             // 25 ms.
-            const double known = c.hasNext ? double(nxt_->serverTime) : double(cur_->serverTime);
+            const double known = c.hasNext ? double(othersNext_->serverTime) : double(others_->serverTime);
             Vec3 p;
             if (c.hasNext)
                 p = lerp(c.cur.pos.trBase, c.next.pos.trBase, f);
             else {
-                const float ms = float(std::clamp(t - cur_->serverTime, 0.0, 60.0));
+                const float ms = float(std::clamp(t - late_ - others_->serverTime, 0.0, 60.0));
                 p = c.befGap > 0 ? predictAhead(c.cur.pos.trBase, c.cur.pos.trDelta, c.befAt, c.befVel, ms, c.befGap)
                     : c.cur.pos.trBase + c.cur.pos.trDelta * (ms * 0.001f);
             }
@@ -1422,15 +1436,15 @@ void ClientGame::lerpEntity(CEnt& c, double t, float f) {
             return;
         }
         // update late or lost: carry on briefly instead of freezing
-        const float ahead = float(std::clamp(t - cur_->serverTime, 0.0, 25.0)) * 0.001f;
+        const float ahead = float(std::clamp(t - late_ - others_->serverTime, 0.0, 25.0)) * 0.001f;
         c.vel = c.cur.pos.trDelta;
         c.origin = c.cur.pos.trBase + c.vel * (c.cur.number < 64 ? ahead : 0);
         c.angles = c.cur.apos.trBase;
         return;
     }
-    c.origin = evalTrajectory(c.cur.pos, t);
-    c.angles = evalTrajectory(c.cur.apos, t);
-    c.vel = evalTrajectoryDelta(c.cur.pos, t);
+    c.origin = evalTrajectory(c.cur.pos, t - late_);
+    c.angles = evalTrajectory(c.cur.apos, t - late_);
+    c.vel = evalTrajectoryDelta(c.cur.pos, t - late_);
 }
 
 ClientGame::PlayerModel& ClientGame::playerModel(const std::string& model, const std::string& head,
@@ -2026,7 +2040,7 @@ void ClientGame::addMissile(CEnt& c, double t) {
             c.trail += 50;
             fx_.push_back({
                 matPuff_,
-                evalTrajectory(e.pos, c.trail),
+                evalTrajectory(e.pos, c.trail - late_),
                 {0, 0, 6},
                 std::min(c.trail, t),
                 std::min(c.trail, t) + 1000,
@@ -2042,7 +2056,7 @@ void ClientGame::addMissile(CEnt& c, double t) {
         }
     } else
         c.trail = at;
-    drawMissile(e.weapon, e.number, p, normalize(evalTrajectoryDelta(e.pos, t)), c.angles, t);
+    drawMissile(e.weapon, e.number, p, normalize(evalTrajectoryDelta(e.pos, t - late_)), c.angles, t);
 }
 
 void ClientGame::drawMissile(int w, int num, Vec3 p, Vec3 dir, Vec3 angles, double t) {
@@ -2206,19 +2220,20 @@ void ClientGame::viewWeapon(double t) {
 }
 
 void ClientGame::addEntities(double t) {
-    float f = nxt_ ? std::clamp(float((t - cur_->serverTime) / std::max(nxt_->serverTime - cur_->serverTime, 1)), 0.0f,
+    const Snapshot *now = others_, *next = othersNext_;
+    float f = next ? std::clamp(float((t - late_ - now->serverTime) / std::max(next->serverTime - now->serverTime, 1)), 0.0f,
         1.0f) : 0;
-    for (auto& e : cur_->entities) ents_[size_t(e.number)].hasNext = false;
-    if (nxt_)
-        for (auto& e : nxt_->entities) {
+    for (auto& e : now->entities) ents_[size_t(e.number)].hasNext = false;
+    if (next)
+        for (auto& e : next->entities) {
             CEnt& c = ents_[size_t(e.number)];
-            if (c.valid && c.lastSeen == cur_->serverTime && !((c.cur.eFlags ^ e.eFlags) & i32(EF_TELEPORT))
+            if (c.valid && c.lastSeen == now->serverTime && !((c.cur.eFlags ^ e.eFlags) & i32(EF_TELEPORT))
                 && c.cur.eType == e.eType) {
                 c.next = e;
                 c.hasNext = true;
             }
         }
-    for (auto& e : cur_->entities) {
+    for (auto& e : now->entities) {
         CEnt& c = ents_[size_t(e.number)];
         if (e.eType >= ET_EVENTS) continue;
         lerpEntity(c, t, f);
@@ -2313,6 +2328,38 @@ void ClientGame::offsetView(Vec3& org, Vec3& ang, double t) {
 }
 
 // ---- frame -----------------------------------------------------------------------------------------------------
+// An update holds a player as of their last command, but everybody else as of now. Shots are judged by what stood there at
+// the time of the command, and that is also what was on the screen. So in recordings, and while following somebody, the
+// others are drawn that much later; otherwise a beam that hits would be seen passing behind its target.
+void ClientGame::findLate(const Snapshot& s) {
+    const PlayerState& p = s.ps;
+    const bool own = input.predict && !(p.pm_flags & PMF_FOLLOW);
+    if (own || !con_.find("cg_replayTiming")->i || (p.pm_type != PM_NORMAL && p.pm_type != PM_DEAD)) {
+        late_ = 0;
+        lateFor_ = -1;
+        return;
+    }
+    const double now = std::clamp(s.serverTime - p.commandTime, 0, lateMost);
+    if (lateFor_ != p.clientNum || std::fabs(now - late_) > 40)
+        late_ = now;
+    else if (s.messageNum > processed_)   // evens out the few ms it jumps about
+        late_ += (now - late_) * 0.04;
+    lateFor_ = p.clientNum;
+}
+
+int ClientGame::facing() const {
+    if (fights.active() && fights.opponent() < 64) return fights.opponent();
+    const Snapshot* s = cur_ ? cur_ : snaps_.empty() ? nullptr : &snaps_.back();
+    if (!s) return -1;
+    int who = -1;
+    float best = 0.5f;
+    const Vec3 f = anglesToAxis(s->ps.viewangles).f;
+    for (auto& e : s->entities)
+        if (e.eType == ET_PLAYER && e.number != s->ps.clientNum && !(e.eFlags & i32(EF_DEAD)))
+            if (const float k = dot(normalize(e.pos.trBase - s->ps.origin), f); k > best) { best = k; who = e.number; }
+    return who;
+}
+
 void ClientGame::render(double t, double ms) {
     previewing_ = false;
     now_ = t;
@@ -2334,13 +2381,25 @@ void ClientGame::render(double t, double ms) {
         }
     }
     if (c == n) n = nullptr;
+    findLate(*c);
+    others_ = othersNext_ = nullptr;
+    for (auto& s : snaps_) {
+        if (s.serverTime + late_ <= t || !others_)
+            others_ = &s;
+        else {
+            othersNext_ = &s;
+            break;
+        }
+    }
+    auto due = [](const Snapshot& s, const Snapshot* last, int done) {   // the first one is where it starts
+        return s.serverTime <= last->serverTime && (done < 0 ? &s == last : s.messageNum > done);
+    };
     for (auto& s : snaps_) {
         if (s.serverTime > c->serverTime) break;
-        if (s.messageNum > processed_ || processed_ < 0) {
-            if (processed_ < 0 && &s != c) continue;
-            cur_ = &s;
-            transition(s);
-        }
+        const bool own = due(s, c, processed_);
+        if (own) cur_ = &s;
+        if (due(s, others_, processedOthers_)) transitionOthers(s);
+        if (own) transition(s);
     }
     cur_ = c;
     nxt_ = n;
@@ -2504,7 +2563,9 @@ void ClientGame::leaveGame() {
     haveState_ = false;
     baseTime_ = -1;
     psClient_ = -1;
-    processed_ = -1;
+    processed_ = processedOthers_ = -1;
+    others_ = othersNext_ = nullptr;
+    lateFor_ = -1;
     fx_.clear();
     beams_.clear();
     plums_.clear();
@@ -2584,7 +2645,7 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
     if (pvFlip_ > t + 2000) pvFlip_ = 0;
     now_ = t;
     r_.beginFrame();
-    if (pv == Preview::None && !inGame) { audio_.frame({}, {}, -2); return; }   // the page covers everything
+    if (pv == Preview::None && !inGame) { mixer(); audio_.frame({}, {}, -2); return; }   // the page covers everything
     if (!mapLoaded_) {
         r_.box(0, 0, float(r_.width()), float(r_.height()), {{20, 24, 32, 255}, {9, 11, 15, 255}, {}, 0, 0, false});
         return;
@@ -2604,7 +2665,7 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
         return;
     }
     previewing_ = true;
-    cur_ = nxt_ = nullptr;
+    cur_ = nxt_ = others_ = othersNext_ = nullptr;
     const float asp = float(r_.width()) / float(r_.height());
     view_.fovY = 46;
     view_.fovX = 2 * rad2deg(std::atan(std::tan(deg2rad(23)) * asp));

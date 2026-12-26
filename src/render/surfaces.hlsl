@@ -6,6 +6,7 @@
 cbuffer Made : register(b0) {
     float kind, size, units, part;   // size: pixels, units: how much of the map one piece covers, part: how much of it to show
     float4 tint;   // for the little pictures in the menu
+    float4 packA, packB, packO;   // PsSurfacePacked: colour and shine onto two numbers, and what is added to them
 };
 
 float4 VsSurface(uint id : SV_VertexID) : SV_Position { return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1); }
@@ -329,6 +330,11 @@ float3 bent(int2 p) {   // then the relief from the heights next to each other
     return normalize(float3((h - high.Load(int3(e.x, p.y, 0)).r) / px, (h - high.Load(int3(p.x, e.y, 0)).r) / px, 1));
 }
 float4 PsSurfaceBent(float4 at : SV_Position) : SV_Target { return float4(bent(int2(at.xy)).xy * 0.5 + 0.5, 0, 1); }
+
+float4 PsSurfacePacked(float4 at : SV_Position) : SV_Target {   // all a wall needs in one picture
+    float4 m = made.Load(int3(at.xy, 0));
+    return packO.z > 0 ? m : float4(dot(m, packA) + packO.x, dot(m, packB) + packO.y, bent(int2(at.xy)).xy * 0.5 + 0.5);
+}
 
 float4 PsSurfaceView(float4 at : SV_Position) : SV_Target {   // a piece of it with a lamp above, for the menu
     float4 m = made.Load(int3(at.xy, 0));

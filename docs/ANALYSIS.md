@@ -127,6 +127,18 @@ Both settings live on the server and are not sent to clients, so a server that c
   decides hits; nothing here changes that.
 * Strafe and aim analysis is shown after a fight, never during it, and uses only what was on screen.
 
+## Recordings: two clocks
+
+An update holds the recorded player as of their last command (`commandTime`), but everybody else as of now, about one ping and
+one drawn update later. Played back as it is, a beam that hit is seen passing behind its target. Shots are judged against what
+stood there at the command time, so that is when the others are drawn (`ClientGame::findLate`). `test_demo <demo> - 53 truth=1`
+compares picture and hits on a recorded LG match: the beam is on the target in 97% of 283 hits and 2% of 423 misses, without
+the second clock in 59% and 10%.
+
+Seen through the opponent's eyes (`Eyes`), nothing says how late their picture was. `LateFinder` tries every delay up to 160 ms
+and takes the one that puts their beam on the target when it hit. The aim of a hit is only in the update after its damage.
+Checked with `truth=2`: on the target in 96% of 270 hits. Their health is never shown.
+
 ## Bugs found and fixed in this client
 
 * Flicker online: once 128 snapshots were stored, each new one dropped the player state for a frame and the view snapped.
@@ -157,3 +169,14 @@ Both settings live on the server and are not sent to clients, so a server that c
 * **Colours**, 0x10075fe0: 26 of them, 25 is white and 26 grey.
 * **Sound**, 0x4d9ef0 in the exe: gain `1 - distance * 0.0008`, left and right `0.5 * (1 -+ dot)`. Voices of one player overlap and move with them.
 * **Keys** are named by their place on the keyboard, not by the letter on them.
+
+## How fast frames can be shown (0.22.0)
+
+Only fullscreen at the screen's own resolution counts; a small window is composed by Windows and shows numbers about twice as high. `qlnext --bench 10 +demo <file>` measures that way, `--window` is for quick looks only.
+
+- After each picture it shows, the graphics driver takes no new work for about 50 to 65 us (its interrupt work on one processor core). That puts the limit near 12,000 to 13,000 fps on an RTX 4070 SUPER with Windows 11, whatever is drawn. Direct3D 12, OpenGL and exclusive fullscreen were not faster.
+- A frame that has reached the card before that pause keeps it busy during it. So `renderView` only works things out, `submitView` sends the map first with as few calls as possible, and `sendOff` has the driver's own thread pass it on.
+- Upload buffers start over without asking the driver for a new one (`Lap`); that allocation was a hitch of about 80 us in 1 to 2 % of frames.
+- With a material on walls, floors and ceilings, colour, shine and relief sit in one texture (`Scenery::packed`), and `PsLaid` needs 75 steps per pixel instead of 192.
+- The sky is one pass over everything the map leaves open, so holes never show earlier pictures.
+- Async reprojection is not worth it here: it helps a game that runs slower than the screen, moves neither enemies nor clicks sooner, and each warped picture has to be shown too, at the same fixed cost.

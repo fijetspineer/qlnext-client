@@ -7,6 +7,7 @@
 //   TEXTURED  a map surface that shows its texture; without it the colour comes from the settings alone
 //   LIGHTMAP  light from the map's light maps instead of from its corners
 //   RELIEF    a surface with a normal map
+//   FAST      no lights that move, no pattern, no fading and no gamma to think of
 
 struct Light {
     float3 pos;
@@ -39,6 +40,9 @@ cbuffer Frame : register(b0) {
     float4 finalMore;   // how much dark parts are lifted
     float4 skyParm;   // turned by: cosine, sine; brightness; 1 when there is a sky to look at
     float4 matParm[3];   // walls, floors, ceilings: 1 / size, relief, shine, 1 when a material lies on them
+    float4 laidK[12];   // for each of them: what its picture's channels stand for, rgb and shine; the last one: rgb, slice
+    float4 laidMore;   // light and exposure in one: factor, most
+    float4 lookRight, lookUp, lookFront;   // to the edges of the picture and straight ahead
     Light lights[16];
 };
 
@@ -122,6 +126,7 @@ StructuredBuffer<ObjData> objs : register(t6);
 TextureCube skyCube : register(t8);
 Texture2D matCol[3] : register(t9);   // walls, floors, ceilings
 Texture2D matRel[3] : register(t12);
+Texture2DArray laidTex : register(t15);   // the same in one picture each, see Scenery::packed
 
 // ---- from light to the colour on the screen --------------------------------------------------------------------
 static const float3 kLuma = float3(0.299, 0.587, 0.114);
@@ -757,13 +762,9 @@ Laid laid(int w, float3 p, float3 px, float3 py, float3 n, float4 tint) {
     int w = n.z > 0.7 ? 1 : n.z < -0.7 ? 2 : 0;
     float4 tint = w == 1 ? floorColor : w == 2 ? ceilColor : wallColor;
     Laid m;
-#if TEXTURED
     float3 t = tex0.Sample(sWrap, i.uv).rgb * color.rgb;
     [branch] if (matParm[w].w > 0) m = laid(w, i.wpos, px, py, n, tint);
     else { m.c = lerp(t, tint.rgb, tint.a); m.n = n; m.gloss = 0; }
-#else
-    m = laid(w, i.wpos, px, py, n, tint);
-#endif
     float3 L = normalize(gridDirTex.SampleLevel(sLinClamp, i.gridUv, 0).xyz * 2 - 1 + n * 0.35);
     l *= clamp(1 + 0.85 * (dot(m.n, L) - dot(n, L)), 0.45, 1.5);
     float3 c = m.c;
@@ -795,6 +796,106 @@ Laid laid(int w, float3 p, float3 px, float3 py, float3 n, float4 tint) {
     c *= kHdrScale;
 #endif
     return float4(c, 1);
+}
+
+// The same with a material everywhere, which is most of the screen in every frame, so it does as little as it can. What a
+// whole triangle shares comes from its first corner, colour, shine and relief come out of one picture, and what is fixed
+// for the frame (tint, saturation, exposure) is already in laidK.
+struct LaidOut {
+    float4 pos : SV_Position;
+    float3 wpos : WHERE;
+    float3 nrm : NORMAL;
+    float4 col : COLOR;   // light, and how much surfaces that face this way differ
+    nointerpolation float3 across : ACROSS;   // the pattern's directions
+    nointerpolation float3 down : DOWN;
+    nointerpolation uint w : KIND;   // wall, floor or ceiling
+};
+
+void VsLaid(VsWorldIn i, out LaidOut o, out float3 lm : PAGE) {
+#if PLACED
+    VsOut q = VsWorld(i);
+    o.pos = q.pos;
+    o.wpos = q.wpos;
+    float3 n = q.nrm;
+#else
+    o.pos = mul(viewProj, float4(i.pos, 1));
+    o.wpos = i.pos;
+    float3 n = normalize(i.nrm.xyz);
+#endif
+    o.nrm = n;
+    o.w = n.z > 0.7 ? 1 : n.z < -0.7 ? 2 : 0;
+    // walls run along the nearest of eight directions, as in laid()
+    float a = round(atan2(n.y, n.x) * 1.2732395) * 0.7853982;
+    o.across = o.w ? float3(1, 0, 0) : float3(-sin(a), cos(a), 0);
+    o.down = o.w ? float3(0, o.w == 2 ? 1 : -1, 0) : float3(0, 0, -1);
+    o.col = float4(i.col.rgb, 1 + worldParm.z * (dot(n, float3(0.42, 0.24, 0.3)) - 0.12));
+    lm = i.lm;
+}
+
+[earlydepthstencil] float4 PsLaid(LaidOut i
+#if LIGHTMAP
+    , float3 lm : PAGE
+#endif
+    ) : SV_Target {
+    const uint k = i.w * 4;
+    float2 uv = float2(dot(i.wpos, i.across), dot(i.wpos, i.down)) * matParm[i.w].x;
+    float4 t = laidTex.Sample(sWrap, float3(uv, laidK[k + 3].w));
+#if PAIR
+    float2 xy = laidTex.Sample(sWrap, float3(uv, laidK[k + 3].w + 1)).xy;
+    float4 c = laidK[k] + laidK[k + 1] * t.x + laidK[k + 2] * t.y + float4(laidK[k + 3].rgb, 0) * t.z;
+    c.a = laidK[k].w * t.w;
+#else
+    float2 xy = t.zw;
+    float4 c = laidK[k] + laidK[k + 1] * t.x + laidK[k + 2] * t.y;
+#endif
+    // the light comes from where the map says; what leans towards it gets more of it
+    float3 n = i.nrm, L = normalize(gridDirTex.SampleLevel(sLinClamp, ((i.wpos - gridOrigin) * gridInvSize + 0.5) * gridInvDim, 0).xyz * 2 - 1 + n * 0.35);
+    xy = (xy * 2 - 1) * matParm[i.w].y;
+    float q = dot(xy, xy);
+    [branch] if (q > 1) xy /= sqrt(q);   // only with more relief than the picture has
+    float up = sqrt(saturate(1 - q) + 0.001);
+    float lean = clamp(1 + 0.85 * (xy.x * dot(i.across, L) + xy.y * dot(i.down, L) + (up - 1) * dot(n, L)), 0.45, 1.5);
+#if LIGHTMAP
+    float3 l = sampleLightmap(lm) * lightScale;
+#else
+    float3 l = i.col.rgb * lightScale;
+#endif
+    float most = max(l.r, max(l.g, l.b));
+#if FAST && DIRECT
+    l *= min(laidMore.x, laidMore.y / most) * lean;
+#else
+    l *= min(lightPost, lightCap * lightPost / most) * lean;
+#endif
+#if GLOSS || !FAST
+    float3 N = normalize(i.across * xy.x + i.down * xy.y + n * up);
+#endif
+    c.rgb *= i.col.a;
+#if GLOSS
+    float sp = saturate(dot(N, normalize(L + normalize(eye - i.wpos))));
+    sp *= sp; sp *= sp; sp *= sp; sp *= sp; sp *= sp;
+    c.rgb += sp * c.a * c.a * 0.09;
+#endif
+#if !FAST
+    for (int j = 0; j < numLights; j++) {
+        float3 d = lights[j].pos - i.wpos;
+        float r = dot(d, d) / (lights[j].radius * lights[j].radius);
+        if (r < 1) l += lights[j].color * ((1 - r) * (1 - r)) * saturate(dot(N, normalize(d)) * 0.8 + 0.2);
+    }
+#endif
+    c.rgb *= l;
+#if !FAST
+    [branch] if (patColor.a > 0) c.rgb = grid(c.rgb, i.wpos, n, (length(ddx(i.wpos)) + length(ddy(i.wpos))) * 0.42);
+    [branch] if (fadeColor.a > 0) c.rgb = lerp(c.rgb, fadeColor.rgb, fadeAmount(i.wpos));
+    [branch] if (fogColor.a > 0) c.rgb = lerp(c.rgb, fogColor.rgb, fogAmount(i.wpos));
+#endif
+#if DIRECT && FAST
+    c.rgb = pictureFast(c.rgb, i.pos.xy, float4(1, finalParm.yzw));   // the exposure is in it already
+#elif DIRECT
+    c.rgb = picture(c.rgb, i.pos.xy, finalParm, finalMore.x);
+#else
+    c.rgb *= kHdrScale;
+#endif
+    return float4(c.rgb, 1);
 }
 
 // ---- lines on the corners of the map ------------------------------------------------------------------------------
@@ -871,27 +972,26 @@ float4 PsSky(VsOut i) : SV_Target {
     return shown(q.rgb, q.a, i.pos.xy);
 }
 
-// A sky from scenery.cpp or a map's six pictures. It is a finished picture already: what comes after must not dull it.
-float4 PsSkyCube(VsOut i) : SV_Target {
-    float3 c = skyCube.Sample(sLinClamp, turned(i.wpos - eye)).rgb * skyParm.z;
-    float m = max(c.r, max(c.g, c.b));
-    if (m > 0.75) c *= (0.75 - 0.41667 * log(1 - (min(m, 0.985) - 0.75) * 4)) / m;   // undoes the soft shoulder of tonemap()
-    return shown(c, 1, i.pos.xy);
-}
-
-float4 PsSkyView(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {   // the whole picture, for the menu
-    VsOut i = (VsOut)0;
-    i.pos = pos;
-    i.wpos = eye + vec0.xyz + tc0.xyz * (uv.x * 2 - 1) - tc1.xyz * (uv.y * 2 - 1);
-    return PsSkyCube(i);
-}
-
-float4 PsSkyFlat(VsOut i) : SV_Target {
+// One pass over whatever the map leaves open, at the far end of the depth buffer: the sky or its one colour. Holes in a map
+// and the empty space around it get it too, instead of what was there in earlier pictures.
+float4 PsSkyView(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    [branch] if (skyParm.w <= 0 || skyFlat.a > 0) {
 #if DIRECT
-    float d = (frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
-    return float4(skyFlat.rgb + d, 1);
+        float d = (frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+        return float4(skyFlat.rgb + d, 1);
 #else
-    return float4(skyFlat.rgb * kHdrScale, 1);
+        return float4(skyFlat.rgb * kHdrScale, 1);
+#endif
+    }
+    float3 c = skyCube.Sample(sLinClamp, turned(lookFront.xyz + lookRight.xyz * (uv.x * 2 - 1) - lookUp.xyz * (uv.y * 2 - 1))).rgb * skyParm.z;
+    float m = max(c.r, max(c.g, c.b));
+    [branch] if (m > 0.75) c *= (0.75 - 0.41667 * log(1 - (min(m, 0.985) - 0.75) * 4)) / m;   // undoes the soft shoulder of tonemap()
+#if FAST && DIRECT
+    return float4(pictureFast(c, pos.xy, finalParm), 1);
+#elif DIRECT
+    return float4(picture(c, pos.xy, finalParm, finalMore.x), 1);
+#else
+    return float4(c * kHdrScale, 1);
 #endif
 }
 

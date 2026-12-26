@@ -41,7 +41,8 @@ namespace {
         float lightScale, fullbright, vertexLight, bicubic;
         float lightCap, lightPost, whiteWalls, gridWhere;
         float wall[4], floor[4], ceiling[4], pattern[4], patParm[4], world[4], sky[4], fade[4], edge[4], edgeParm[4], finalParm[4],
-            finalMore[4], skyParm[4], mat[3][4];
+            finalMore[4], skyParm[4], mat[3][4], laid[12][4], laidMore[4],
+            right[4], up[4], front[4];
         struct {
             Vec3 pos;
             float radius;
@@ -188,10 +189,17 @@ struct Renderer::Impl {
     Ref<ID3D11Texture2D> depthTex;
     bool direct = false, finish = false;   // colours are final while drawing; one more pass sharpens or scales them
     bool sceneDrawn = false;
-    Ref<ID3D11VertexShader> vsWorld, vsWorldStatic, vsDepth, vsCandyBaked, vsModel, vsPoly, vsUi, vsFull, vsRects, vsEdge, vsMegaBake;
-    Ref<ID3D11PixelShader> psStage[4], psPlayerStyled[2], psSolid[32], psCandyTrivial, psSky[2], psSkyFlat[2], psSkyCube[2], psSkyView[2], psMaterial[16], psSwatch, psEdge[2], psOutline[4],
+    Ref<ID3D11VertexShader> vsLaid[2], vsWorld, vsWorldStatic, vsDepth, vsCandyBaked, vsModel, vsPoly, vsUi, vsFull, vsRects, vsEdge, vsMegaBake;
+    Ref<ID3D11PixelShader> psStage[4], psPlayerStyled[2], psSolid[32], psCandyTrivial, psSky[2], psSkyView[4], psMaterial[8], psLaid[32], psSwatch, psEdge[2], psOutline[4],
         psMaskResolve, psUi, psPost, psPostMs, psFinish, psBright, psBrightMs, psBlur,
         psMegaBake[2], psMegaDilate, psMegaSolid[4], psCmaaBlend;
+    struct Waiting {   // a view that is worked out but not sent yet
+        bool any = false, world, lined, solidFast, plainPicture, skyOnly;
+        Vec3 eye, r, u, f;
+        float sx, sy;
+        const Scenery::Packed* laid;
+        size_t lead;   // so many draws of the map can go first
+    } waiting;
     bool rimUsed = false;
     struct Part { float x0, y0, x1, y1; };
     std::vector<Part> rims;   // the parts of the screen around players with an outline, 0 to 1
@@ -203,8 +211,22 @@ struct Renderer::Impl {
     bool edgesKnown = false;
     Ref<ID3D11InputLayout> ilWorld, ilDepth, ilCandy, ilModel, ilPoly, ilUi;
     Ref<ID3D11SamplerState> sWrap, sClamp, sLin;
+    // When a ring starts over, what lies there is long gone from the card, as long as several frames fit into it. Asking
+    // for a fresh buffer instead makes the driver allocate one in the middle of a frame.
+    struct Lap {
+        static inline u32 frame = 0;
+        u64 total = 0, at[8] = {};   // written so far, now and at the start of the last frames
+        u32 seen = 0;
+        bool free(size_t bytes, size_t cap) {
+            if (frame - seen > 8) seen = frame - 8;
+            while (seen != frame) at[++seen & 7] = total;
+            total += bytes;
+            return total - at[(frame + 2) & 7] <= cap;   // six frames; the card is three behind at most
+        }
+    };
     struct RingBuf {
         Ref<ID3D11Buffer> buf;
+        Lap lap;
         size_t cap = 0, cursor = 0;
         u32 gen = 1;
         UINT upload(ID3D11Device* dev, ID3D11DeviceContext* ctx, UINT bind, const void* data, size_t bytes,
@@ -214,6 +236,7 @@ struct Renderer::Impl {
             if (!buf || aligned > cap) {
                 cap = std::max(aligned * 4, minCap);
                 cursor = 0;
+                lap = {};
                 gen++;
                 D3D11_BUFFER_DESC b{};
                 b.ByteWidth = UINT(cap);
@@ -222,10 +245,10 @@ struct Renderer::Impl {
                 b.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
                 dev->CreateBuffer(&b, nullptr, &buf);
             }
-            const bool wrap = cursor + aligned > cap;
+            const bool wrap = cursor + aligned > cap, free = lap.free(aligned + (wrap ? cap - cursor : 0), cap);
             if (wrap) { cursor = 0; gen++; }
             D3D11_MAPPED_SUBRESOURCE m;
-            if (SUCCEEDED(ctx->Map(buf.p, 0, wrap ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0, &m))) {
+            if (SUCCEEDED(ctx->Map(buf.p, 0, wrap && !free ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0, &m))) {
                 memcpy(static_cast<u8*>(m.pData) + cursor, data, bytes);
                 ctx->Unmap(buf.p, 0);
             }
@@ -236,6 +259,7 @@ struct Renderer::Impl {
     };
     struct DefaultRingBuf {
         Ref<ID3D11Buffer> buf;
+        Lap lap;
         size_t cap = 0, cursor = 0;
         UINT upload(ID3D11Device* dev, ID3D11DeviceContext1* ctx, UINT bind, const void* data, size_t bytes,
             size_t align = 16, size_t minCap = 1u << 22) {
@@ -244,17 +268,18 @@ struct Renderer::Impl {
             if (!buf || aligned > cap) {
                 cap = std::max(aligned * 4, minCap);
                 cursor = 0;
+                lap = {};
                 D3D11_BUFFER_DESC b{};
                 b.ByteWidth = UINT(cap);
                 b.BindFlags = bind;
                 b.Usage = D3D11_USAGE_DEFAULT;
                 dev->CreateBuffer(&b, nullptr, &buf);
             }
-            const bool wrap = cursor + aligned > cap;
+            const bool wrap = cursor + aligned > cap, free = lap.free(aligned + (wrap ? cap - cursor : 0), cap);
             if (wrap) cursor = 0;
             const D3D11_BOX box{UINT(cursor), 0, 0, UINT(cursor + bytes), 1, 1};
             ctx->UpdateSubresource1(buf.p, 0, &box, data, 0, 0,
-                wrap ? D3D11_COPY_DISCARD : D3D11_COPY_NO_OVERWRITE);
+                wrap && !free ? D3D11_COPY_DISCARD : D3D11_COPY_NO_OVERWRITE);
             const UINT ofs = UINT(cursor);
             cursor += aligned;
             return ofs;
@@ -271,6 +296,7 @@ struct Renderer::Impl {
     bool hasSky = false;
     Ref<ID3D11ShaderResourceView> objSrv;
     size_t objCap = 0, objCursor = 0;
+    Lap objLap;
     Ref<ID3D11RasterizerState> raster[3][2], rasterUi;
     std::array<Ref<ID3D11BlendState>, 512> blends;
     Ref<ID3D11DepthStencilState> depth[2][2], depthOff;
@@ -286,6 +312,7 @@ struct Renderer::Impl {
     std::vector<std::vector<std::pair<std::string, int>>> skins;
     std::unordered_map<std::string, int> skinIndex;
     const Map* map = nullptr;
+    std::vector<u32> tris;   // the map's triangles, see turnTriangles
     std::vector<Group> groups;
     std::vector<int> surfGroup;   // map surface index -> groups[] index (-1 for inline/sprite/nodraw)
     std::vector<u8> surfIsMega;
@@ -351,6 +378,8 @@ struct Renderer::Impl {
     std::vector<UiRun> uiRuns;
     std::vector<Item> items;
     struct Key { u64 k; u32 i; };
+    struct Standing { int material, fog; u32 first, count; int order; };   // a movable piece of the map that does not move
+    std::vector<Standing> standing;
     struct Cmd {
         ID3D11ShaderResourceView *tex, *nrm;
         ID3D11SamplerState* sm;
@@ -358,8 +387,9 @@ struct Renderer::Impl {
         ID3D11DepthStencilState* ds;
         ID3D11PixelShader* ps;
         u32 stage;   // where its constants are
-        u8 fixed, solid, simpleVs, solidIdx;   // fixed: kept cbuffer; simpleVs: VsWorldStatic; solidIdx: 0..15 or 0xff
+        u8 fixed, solid, simpleVs, solidIdx;   // fixed: kept cbuffer; simpleVs: VsWorldStatic; solidIdx: 0..15 or one of these
     };
+    enum : u8 { kSolidMaterial = 16, kSolidLaid = 64, kSolidMega = 0xfe, kSolidNone = 0xff };   // laid: + direct, 2 light maps, 4 fog
     static_assert(sizeof(Cmd) == 56);
     struct Draw {
         const Item* it;
@@ -379,6 +409,7 @@ struct Renderer::Impl {
     struct Constants {   // small blocks for the programs, collected here and sent in one go
         Bytes data;
         size_t used = 0, cap = 0, gpuCursor = 0;
+        Lap lap;
         u32 gpuBase16 = 0;
         Ref<ID3D11Buffer> buf;
         std::array<std::pair<u64, u32>, 256> seen;
@@ -460,6 +491,18 @@ struct Renderer::Impl {
         if (auto& q = queries[qi]; passes && q.open) while (marks <= i) ctx->End(q.mid[marks++].p);
     }
 
+    // Has the driver send what it has so far. Asking for a marker makes its own thread do that; with Flush the game would
+    // have to wait for that thread first.
+    void sendOff() {
+        if (!marker) {
+            const D3D11_QUERY_DESC q{D3D11_QUERY_EVENT, 0};
+            if (FAILED(dev->CreateQuery(&q, &marker))) { ctx->Flush(); return; }
+        }
+        ctx->End(marker.p);
+        ctx->GetData(marker.p, nullptr, 0, 0);
+    }
+
+    Ref<ID3D11Query> marker;
     Ref<ID3D11Query> fences[8];
     int sent = 0;
     i64 sentAt = 0, beganAt = 0;
@@ -559,6 +602,7 @@ struct Renderer::Impl {
         if (need > objCap || !objBuf) {
             objCap = std::max(need * 4, size_t(16384));
             objCursor = 0;
+            objLap = {};
             D3D11_BUFFER_DESC b{};
             b.ByteWidth = UINT(objCap * sizeof(ObjCb));
             b.Usage = D3D11_USAGE_DYNAMIC;
@@ -576,10 +620,10 @@ struct Renderer::Impl {
                 dev->CreateShaderResourceView(objBuf.p, &v, &objSrv);
             }
         }
-        const bool wrap = objCursor + need > objCap;
+        const bool wrap = objCursor + need > objCap, free = objLap.free(need + (wrap ? objCap - objCursor : 0), objCap);
         if (wrap) objCursor = 0;
         D3D11_MAPPED_SUBRESOURCE m;
-        if (objBuf && SUCCEEDED(ctx->Map(objBuf.p, 0, wrap ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0, &m))) {
+        if (objBuf && SUCCEEDED(ctx->Map(objBuf.p, 0, wrap && !free ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0, &m))) {
             memcpy(static_cast<u8*>(m.pData) + objCursor * sizeof(ObjCb), modelObjs.data(), need * sizeof(ObjCb));
             ctx->Unmap(objBuf.p, 0);
         }
@@ -786,9 +830,6 @@ struct Renderer::Impl {
         for (size_t i = 0; i < 2; i++) {
             ps(kPsPlayerStyled[i], psPlayerStyled[i]);
             ps(kPsSky[i], psSky[i]);
-            ps(kPsSkyFlat[i], psSkyFlat[i]);
-            ps(kPsSkyCube[i], psSkyCube[i]);
-            ps(kPsSkyView[i], psSkyView[i]);
             ps(kPsEdge[i], psEdge[i]);
         }
         vs(kVsWorld[0], vsWorld);
@@ -797,6 +838,9 @@ struct Renderer::Impl {
         vs(kVsCandyBaked[0], vsCandyBaked);
         ps(kPsCandyTrivial[0], psCandyTrivial);
         for (size_t i = 0; i < std::size(psMaterial); i++) ps(kPsMaterial[i], psMaterial[i]);
+        for (size_t i = 0; i < std::size(psLaid); i++) ps(kPsLaid[i], psLaid[i]);
+        for (size_t i = 0; i < std::size(psSkyView); i++) ps(kPsSkyView[i], psSkyView[i]);
+        for (size_t i = 0; i < std::size(vsLaid); i++) vs(kVsLaid[i], vsLaid[i]);
         ps(kPsSwatch[0], psSwatch);
         vs(kVsModel[0], vsModel);
         vs(kVsPoly[0], vsPoly);
@@ -1329,7 +1373,9 @@ struct Renderer::Impl {
         activeWorldIb = nullptr;
         worldIbByteOfs = 0;
         inlineIb = {};
+        turnTriangles(*mp);
         std::vector<u32> inlineIndices;
+        std::vector<int> movable;
         worldIndices.clear();
         worldIndices.reserve(mp->indexes.size());
         const size_t numLmPages = mp->lightmaps.size();
@@ -1341,16 +1387,7 @@ struct Renderer::Impl {
                 spriteGroups.push_back(int(i));
                 continue;
             }
-            if (g.inlineModel) {
-                g.first = u32(inlineIndices.size());
-                for (int s : g.surfs) {
-                    const auto& q = mp->surfaces[size_t(s)];
-                    inlineIndices.insert(inlineIndices.end(), &mp->indexes[q.firstIndex],
-                        &mp->indexes[q.firstIndex] + q.numIndexes);
-                }
-                g.count = u32(inlineIndices.size()) - g.first;
-                continue;
-            }
+            if (g.inlineModel) { movable.push_back(int(i)); continue; }
             const Material& m = mats[size_t(g.material)].m;
             if (m.sky) {
                 hasSky = true;
@@ -1387,6 +1424,20 @@ struct Renderer::Impl {
                 }
             }
             for (int s : g.surfs) surfGroup[size_t(s)] = int(i);
+        }
+        // Pieces with the same material lie next to each other, so those that stand still can go in one draw.
+        std::sort(movable.begin(), movable.end(), [&](int a, int b) {
+            const Group &x = groups[size_t(a)], &y = groups[size_t(b)];
+            return std::tie(x.material, x.fog, x.inlineModel) < std::tie(y.material, y.fog, y.inlineModel);
+        });
+        for (int i : movable) {
+            auto& g = groups[size_t(i)];
+            g.first = u32(inlineIndices.size());
+            for (int s : g.surfs) {
+                const auto& q = mp->surfaces[size_t(s)];
+                inlineIndices.insert(inlineIndices.end(), &tris[q.firstIndex], &tris[q.firstIndex] + q.numIndexes);
+            }
+            g.count = u32(inlineIndices.size()) - g.first;
         }
         std::vector<u32> bakeIdx;
         bakeIdx.reserve(mp->indexes.size());
@@ -1745,6 +1796,8 @@ struct Renderer::Impl {
         Stage opaqueSt{};
         c->OMSetBlendState(blend(opaqueSt), nullptr, ~0u);
         c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        // this frame's own constants: they only go to the card with the view, and that is still to come
+        frameCbOfs16 = frameCbRing.upload(dev.p, c, D3D11_BIND_CONSTANT_BUFFER, &fcb, sizeof fcb, 256, 1u << 20) / 16;
         c->VSSetConstantBuffers1(0, 1, &frameCbRing.buf.p, &frameCbOfs16, &frameCbCnt16);
         c->PSSetConstantBuffers1(0, 1, &frameCbRing.buf.p, &frameCbOfs16, &frameCbCnt16);
         c->VSSetConstantBuffers(2, 1, &stageCb.p);
@@ -1815,6 +1868,33 @@ struct Renderer::Impl {
         c->GenerateMips(megaSrv.p);
         megaKey = key;
         megaReady = true;
+    }
+
+    // A whole triangle takes its material and the direction of the pattern from its first corner (VsLaid). On curves the
+    // corners differ, and the two triangles of a piece have to agree, or the seam between two directions zigzags. So the
+    // middle between the two corners that differ most decides, and a corner that faces the same way goes first.
+    void turnTriangles(const Map& m) {
+        auto facing = [](Vec3 n) {   // the same steps as in VsLaid
+            const int a = int(std::lround(std::atan2(n.y, n.x) * 1.2732395f));
+            return n.z > 0.7f ? 10 : n.z < -0.7f ? 11 : a == -4 ? 4 : a;
+        };
+        tris.assign(m.indexes.begin(), m.indexes.end());
+        for (const auto& s : m.surfaces)
+            for (u32 k = 0; k + 2 < s.numIndexes; k += 3) {
+                u32* t = &tris[s.firstIndex + k];
+                Vec3 n[3];
+                for (size_t i = 0; i < 3; i++) n[i] = normalize(m.verts[t[i]].normal);
+                const float d[3] = {dot(n[1], n[2]), dot(n[2], n[0]), dot(n[0], n[1])};   // each one is about the other two
+                const size_t odd = d[0] < d[1] ? d[0] < d[2] ? 0 : 2 : d[1] < d[2] ? 1 : 2;
+                if (d[odd] > 0.9999f) continue;   // flat
+                const Vec3 mid = normalize(n[(odd + 1) % 3] + n[(odd + 2) % 3]);
+                const int want = facing(mid);
+                size_t first = 0;
+                float best = -9;
+                for (size_t i = 0; i < 3; i++)
+                    if (const float q = dot(n[i], mid) + (facing(n[i]) == want ? 4.0f : 0.0f); q > best + 1e-4f) { best = q; first = i; }
+                std::rotate(t, t + first, t + 3);
+            }
     }
 
     void updateVisibility(const View& v, const RenderSettings& set) {
@@ -1939,8 +2019,7 @@ struct Renderer::Impl {
                 auto& g = groups[size_t(gi)];
                 if (groupIsCandy(g)) {
                     const auto& q = map->surfaces[size_t(s)];
-                    worldIndices.insert(worldIndices.end(), &map->indexes[q.firstIndex],
-                        &map->indexes[q.firstIndex] + q.numIndexes);
+                    worldIndices.insert(worldIndices.end(), &tris[q.firstIndex], &tris[q.firstIndex] + q.numIndexes);
                 } else {
                     g.visSurfs.push_back(s);
                 }
@@ -1952,8 +2031,7 @@ struct Renderer::Impl {
                 if (gi < 0) continue;
                 if (surfIsMega[size_t(s)]) {
                     const auto& q = map->surfaces[size_t(s)];
-                    worldIndices.insert(worldIndices.end(), &map->indexes[q.firstIndex],
-                        &map->indexes[q.firstIndex] + q.numIndexes);
+                    worldIndices.insert(worldIndices.end(), &tris[q.firstIndex], &tris[q.firstIndex] + q.numIndexes);
                 } else {
                     groups[size_t(gi)].visSurfs.push_back(s);
                 }
@@ -1970,8 +2048,7 @@ struct Renderer::Impl {
             g.first = u32(worldIndices.size());
             for (int s : g.visSurfs) {
                 const auto& q = map->surfaces[size_t(s)];
-                worldIndices.insert(worldIndices.end(), &map->indexes[q.firstIndex],
-                    &map->indexes[q.firstIndex] + q.numIndexes);
+                worldIndices.insert(worldIndices.end(), &tris[q.firstIndex], &tris[q.firstIndex] + q.numIndexes);
             }
             g.count = u32(worldIndices.size()) - g.first;
         }
@@ -2073,12 +2150,13 @@ struct Renderer::Impl {
         if (aligned > c.cap || !c.buf) {
             c.cap = std::max(aligned * 8, size_t(1) << 21);   // 2 MB CB ring
             c.gpuCursor = 0;
+            c.lap = {};
             c.buf = buffer(UINT(c.cap), D3D11_BIND_CONSTANT_BUFFER, nullptr, true);
         }
-        const bool wrap = c.gpuCursor + aligned > c.cap;
+        const bool wrap = c.gpuCursor + aligned > c.cap, free = c.lap.free(aligned + (wrap ? c.cap - c.gpuCursor : 0), c.cap);
         if (wrap) c.gpuCursor = 0;
         D3D11_MAPPED_SUBRESOURCE m;
-        if (SUCCEEDED(ctx->Map(c.buf.p, 0, wrap ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0, &m))) {
+        if (SUCCEEDED(ctx->Map(c.buf.p, 0, wrap && !free ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0, &m))) {
             memcpy(static_cast<u8*>(m.pData) + c.gpuCursor, c.data.data(), c.used);
             ctx->Unmap(c.buf.p, 0);
         }
@@ -2244,20 +2322,6 @@ struct Renderer::Impl {
 
     // Everything one layer of a surface needs, looked up once.
     // The sky instead of a map's own layers, or below them: 1 one colour, 2 a painted one
-    Cmd skyCommand(int how, Constants& to) {
-        static const Stage opaque;
-        Cmd c{};
-        c.ps = how == 1 ? psSkyFlat[direct].p : psSkyCube[direct].p;
-        c.tex = white.p;
-        c.nrm = flatNormal.p;
-        c.sm = sWrap.p;
-        c.bs = blend(opaque);
-        c.ds = depth[0][0].p;
-        c.simpleVs = 1;
-        c.solidIdx = 0xff;
-        c.stage = to.pushStage(StageData{});
-        return c;
-    }
 
     Cmd command(const Item& it, size_t n, const RenderSettings& set, double now, Constants& to) {
         auto& mt = mats[size_t(it.material)];
@@ -2319,8 +2383,10 @@ struct Renderer::Impl {
                 sd.turb[0] = sd.turb[1] = sd.turb[2] = 0;
             }
             const u8 idx = u8(size_t(!unseen) * 8 + size_t(!set.vertexLight) * 4 + size_t(relief) * 2 + size_t(direct));
-            c.ps = mode.laid ? psMaterial[size_t((idx & 1) | (idx >> 1 & 6)) * 2].p : psSolid[size_t(idx) * 2].p;
-            if (it.fog < 0) c.solidIdx = mode.laid ? u8(16 + ((idx & 1) | (idx >> 1 & 6))) : idx;
+            const u8 lit = u8((idx & 1) | (idx >> 1 & 2));
+            c.ps = mode.laid ? psMaterial[size_t(lit) * 2].p : psSolid[size_t(idx) * 2].p;
+            if (mode.laid && unseen) c.solidIdx = u8(kSolidLaid + lit + (it.fog < 0 ? 0 : 4));
+            else if (it.fog < 0) c.solidIdx = mode.laid ? u8(kSolidMaterial + lit) : idx;
         }
         c.tex = unseen ? white.p : tex.srv.p;
         c.nrm = relief && tex.nrm ? tex.nrm.p : flatNormal.p;
@@ -2338,14 +2404,9 @@ struct Renderer::Impl {
         const int k = it.kind == K_INLINE ? int(K_WORLD) : it.kind;
         Draw dr{&it, raster[k == K_POLY || mt.m.cull == Cull::None ? 2 : mt.m.cull == Cull::Back ? 1
             : 0][mt.m.polygonOffset].p, key, k, it.first, it.count, u32(out.size()), 0};
-        int how = 0;
-        if (mt.m.sky && k == K_WORLD) {
-            const bool cube = scenery.sky();
-            how = set.look.sky == SKY_COLOUR ? 1 : cube && (set.look.sky || !mt.m.skyBox.empty()) ? 2 : mt.m.stages.empty() ? 1 : 0;
-            if (how) { out.push_back(skyCommand(how, to)); dr.cmds++; }
-            how = how && (set.look.sky || how == 1);   // a map's clouds go in front of its pictures
-        }
-        for (size_t i = how ? mt.m.stages.size() : 0; i < mt.m.stages.size(); i++) {
+        // Pictures and plain colours are drawn behind everything at once (PsSkyView). Only the clouds of a map's own sky stay.
+        const bool behind = mt.m.sky && k == K_WORLD && (set.look.sky == SKY_COLOUR || (set.look.sky && scenery.sky()));
+        for (size_t i = behind ? mt.m.stages.size() : 0; i < mt.m.stages.size(); i++) {
             auto& s = mt.m.stages[i];
             // a restyled player is one solid layer
             if ((s.detail && !set.textureQuality) || (it.styled && i)) continue;
@@ -2423,7 +2484,7 @@ struct Renderer::Impl {
                 mc.fixed = 1;
                 mc.solid = 1;
                 mc.simpleVs = 1;
-                mc.solidIdx = 0xfe;
+                mc.solidIdx = kSolidMega;
                 const u32 ci = u32(wd.cmds.size());
                 wd.cmds.push_back(mc);
                 Draw dr{&wd.items.back(), raster[0][0].p, mapKey(float(SORT_OPAQUE)), K_WORLD, megaFirst, megaCount, ci, 1};
@@ -2548,6 +2609,7 @@ bool Renderer::init(void* hwnd, int w, int h, const Vfs* fs, const MaterialLib* 
 void Renderer::resize(int w, int h) {
     if (w <= 0 || h <= 0 || (w == d->w && h == d->h)) return;
     const bool hChanged = h != d->h;
+    submitView();
     d->w = w;
     d->h = h;
     d->dropTargets();
@@ -2557,6 +2619,7 @@ void Renderer::resize(int w, int h) {
 }
 
 void Renderer::applySettings() {
+    submitView();
     d->cur = set;
     d->dropTargets();
     const UINT lat = UINT(std::clamp(d->cur.maxFrameLatency, 1, 3));
@@ -2571,6 +2634,7 @@ void Renderer::applySettings() {
 }
 
 void Renderer::loadMap(const Map* m) {
+    submitView();
     d->cur.textureQuality = set.textureQuality;
     d->cur.picmip = set.picmip;
     d->edgesKnown = false;
@@ -2578,6 +2642,7 @@ void Renderer::loadMap(const Map* m) {
 }
 
 void Renderer::reloadTextures() {
+    submitView();
     d->cur.textureQuality = set.textureQuality;
     d->cur.picmip = set.picmip;
     d->flushTextures(true);
@@ -2593,6 +2658,7 @@ int Renderer::registerModel(const std::string& n) {
 int Renderer::registerMaterial(const std::string& n, Surface k) { return d->addMaterial(n, k); }
 
 void Renderer::preload(const std::vector<std::pair<std::string, Surface>>& m) {
+    submitView();
     for (auto& [n, k] : m) d->addMaterial(n, k);
     d->flushTextures(true);
 }
@@ -2797,11 +2863,12 @@ void Renderer::addPoly(int mat, const PolyVert* v, int n, double time) {
 }
 
 void Renderer::renderView(const View& v) {
+    submitView();   // one before it in the same frame
     stats.gameMs = nsToMs(nowNs() - d->frameStart);
     auto& g = *d;
-    auto* c = g.ctx.p;
     g.flushTextures();
     g.items.clear();
+    g.standing.clear();
     g.modelObjs.clear();
     g.instIds.clear();
     g.ring.clear();
@@ -2810,14 +2877,6 @@ void Renderer::renderView(const View& v) {
     g.sceneDrawn = true;
     g.passes = stats.passes;
     g.marks = 0;
-    auto& q = g.queries[g.qi];
-    q.open = false;
-    if (!q.live && (g.passes || (g.queryTick & 7u) == 0)) {
-        c->Begin(q.dis.p);
-        c->End(q.a.p);
-        q.open = true;
-    }
-    g.queryTick++;
     const bool world = g.map && !v.noWorld;
     // Reversed infinite depth: precise at any distance, no z-fighting, no far plane.
     Vec3 r = -v.axis.l, u = v.axis.u, f = v.axis.f;
@@ -2896,9 +2955,30 @@ void Renderer::renderView(const View& v) {
     {
         const float a = deg2rad(lk.skyTurn);
         put(fc.skyParm, std::cos(a), std::sin(a), lk.skyLight, g.scenery.sky() != nullptr);
+        put(fc.right, r.x / sx, r.y / sx, r.z / sx, 0);
+        put(fc.up, u.x / sy, u.y / sy, u.z / sy, 0);
+        put(fc.front, f.x, f.y, f.z, 0);
         for (int i = 0; i < 3; i++)
             put(fc.mat[i], 1 / (Scenery::unitsOf(lk.material[i]) * std::max(lk.materialSize, 0.1f)), std::clamp(lk.materialRelief, 0.0f, 3.0f),
                 std::min(lk.materialRelief, 1.0f), lk.material[i] > 0);
+    }
+    // A material on everything: what its picture's channels stand for, with the tint and the colour settings worked in.
+    const Scenery::Packed* laid = lk.material[0] && lk.material[1] && lk.material[2] ? &g.scenery.packed(lk.material) : nullptr;
+    if (laid) {
+        const float* tint[3] = {fc.wall, fc.floor, fc.ceiling};
+        for (size_t i = 0; i < 3; i++) {
+            const auto& s = laid->slot[i];
+            const float *t = tint[i], mean = std::max(s.mean[0] * 0.299f + s.mean[1] * 0.587f + s.mean[2] * 0.114f, 0.03f);
+            for (size_t k = 0; k < 4; k++) {
+                const float* c = s.k[k];
+                float o[3], l = c[0] * 0.299f + c[1] * 0.587f + c[2] * 0.114f;
+                for (size_t q = 0; q < 3; q++) o[q] = c[q] * 0.5f * (1 - t[3]) + t[q] * l / mean * t[3];
+                l = o[0] * 0.299f + o[1] * 0.587f + o[2] * 0.114f;
+                for (size_t q = 0; q < 3; q++) fc.laid[i * 4 + k][q] = (l + (o[q] - l) * fc.world[0]) * fc.world[1];
+                fc.laid[i * 4 + k][3] = k < 3 ? c[3] * fc.mat[i][2] : float(s.slice);
+            }
+        }
+        put(fc.laidMore, set.lightPost * set.exposure, set.lightCap * set.lightPost * set.exposure, 0, 0);
     }
     fc.bump = set.textureQuality ? set.bump : 0;
     g.mode.tinted = !set.whiteWalls && lk.wall[3] >= 1 && lk.floor[3] >= 1 && lk.ceiling[3] >= 1;
@@ -2914,9 +2994,8 @@ void Renderer::renderView(const View& v) {
             fc.gridInvDim[i] = 1 / float(std::max(g.map->gridBounds[i], 1));
         }
     }
-    g.frameCbOfs16 = g.frameCbRing.upload(g.dev.p, c, D3D11_BIND_CONSTANT_BUFFER, &fc, sizeof fc, 256, 1u << 20) / 16;
-    const bool solidFast = g.numLights == 0 && lk.grid[3] <= 0 && lk.fade[3] <= 0
-        && set.shadowLift <= 0 && std::fabs(set.gamma - 1.0f) < 1e-4f;
+    const bool plainPicture = set.shadowLift <= 0 && std::fabs(set.gamma - 1.0f) < 1e-4f;
+    const bool solidFast = g.numLights == 0 && lk.grid[3] <= 0 && lk.fade[3] <= 0 && plainPicture;
 
     if (world) {
         if (g.isMegaMerged(set)) g.bakeMegaAtlas(set);
@@ -3000,8 +3079,11 @@ void Renderer::renderView(const View& v) {
         }
         if (md.inlineModel >= 0) {
             if (!world) continue;
+            const bool still = e.origin.x == 0 && e.origin.y == 0 && e.origin.z == 0 && e.axis.f.x == 1 && e.axis.l.y == 1 && e.axis.u.z == 1
+                && !e.shaderTime && (e.color.r & e.color.g & e.color.b & e.color.a) == 255;
             for (auto& gr : g.groups)
                 if (gr.inlineModel == md.inlineModel && gr.count) {
+                    if (still) { g.standing.push_back({gr.material, gr.fog, gr.first, gr.count, order}); continue; }
                     ObjCb o;
                     g.identity(o);
                     g.place(o, e.origin, e.axis, 1);
@@ -3070,7 +3152,21 @@ void Renderer::renderView(const View& v) {
             });
         }
     }
-    UINT polyOfs = 0;
+    std::sort(g.standing.begin(), g.standing.end(), [](const Impl::Standing& a, const Impl::Standing& b) { return a.first < b.first; });
+    for (size_t i = 0; i < g.standing.size();) {
+        Impl::Standing q = g.standing[i++];
+        for (; i < g.standing.size(); i++) {
+            const auto& n = g.standing[i];
+            if (n.material != q.material || n.fog != q.fog || n.first != q.first + q.count) break;
+            q.count += n.count;
+            q.order = std::min(q.order, n.order);
+        }
+        ObjCb o;
+        g.identity(o);
+        g.fillFog(o, q.fog);
+        g.items.push_back({g.mats[size_t(q.material)].m.sort, q.order, q.material, nullptr, 0, q.first, q.count, 0,
+            g.ring.push(&o, sizeof o), K_INLINE, false, 0, {255, 255, 255, 255}, 0});
+    }
     if (!g.runs.empty()) {
         ObjCb o;
         g.identity(o);
@@ -3080,7 +3176,6 @@ void Renderer::renderView(const View& v) {
             g.items.push_back({std::max(g.mats[size_t(p.material)].m.sort, float(SORT_ADDITIVE)), order, p.material,
                 nullptr, 0, p.first, p.count, 0, ob, K_POLY, false, p.time, {}, 0});
         }
-        polyOfs = g.polyRing.upload(g.dev.p, c, D3D11_BIND_VERTEX_BUFFER, g.polys.data(), g.polys.size() * sizeof(PolyVert), 16, 1u << 20);
     }
     // Draw order: material class, then the player's own gun, kind. Opaque MD3 models group by mesh/material for
     // instancing; see-through models stay sorted far to near, then as added.
@@ -3130,40 +3225,48 @@ void Renderer::renderView(const View& v) {
             }
         }
     }
-    u32 skyStage = 0;
-    if (v.skyOnly) {
-        StageData sd{};
-        for (int i = 0; i < 3; i++) {
-            sd.vec0[i] = f[i];
-            sd.tc0[i] = r[i] / sx;
-            sd.tc1[i] = u[i] / sy;
-        }
-        skyStage = g.ring.pushStage(sd);
-    }
-    g.sendRing(g.ring);
-    const u32 objBase = g.uploadModelObjs();
-    UINT instOfs = 0;
-    if (!g.instIds.empty()) {
-        if (objBase) for (u32& id : g.instIds) id += objBase;
-        instOfs = g.instRing.upload(g.dev.p, c, D3D11_BIND_VERTEX_BUFFER, g.instIds.data(), g.instIds.size() * sizeof(u32), 16, 1u << 20);
-    }
     g.gatherRims(set);
+    // The solid part of the map, as long as its constants never change: those are on the card already.
+    size_t lead = 0;
+    bool ahead = world && g.swap;
+    for (auto& q : g.wd.solid) ahead &= !q.bent || g.wd.cmds[q.cmd].fixed;
+    for (; ahead && lead < g.wd.draws.size(); lead++) {
+        const auto& dr = g.wd.draws[lead];
+        bool still = dr.it->sort <= 3 || g.mats[size_t(dr.it->material)].m.sky;
+        for (u32 i = 0; i < dr.cmds; i++) still &= g.wd.cmds[dr.cmd + i].fixed != 0;
+        if (!still) break;
+    }
+    g.waiting = {true, world, lined, solidFast, plainPicture, v.skyOnly, v.origin, r, u, f, sx, sy, laid, lead};
+}
 
-    // ---- submit ----
+// Sends the view to the card, at the end of the frame or before anything changes that it points to. Until here nothing has
+// touched the card: the driver is busy with the picture before for about 40 us, and what is worked out meanwhile is free.
+void Renderer::submitView() {
+    auto& g = *d;
+    auto* c = g.ctx.p;
+    const auto v = g.waiting;
+    if (!v.any) return;
+    g.waiting.any = false;
+    const auto& [any, world, lined, solidFast, plainPicture, skyOnly, eye, r, u, f, sx, sy, laid, lead] = v;
+    const Look& lk = set.look;
+    auto& q = g.queries[g.qi];
+    q.open = !q.live && (g.passes || (g.queryTick & 7u) == 0);
+    g.queryTick++;
+    g.frameCbOfs16 = g.frameCbRing.upload(g.dev.p, c, D3D11_BIND_CONSTANT_BUFFER, &g.fcb, sizeof g.fcb, 256, 1u << 20) / 16;
+    if (q.open) {
+        c->Begin(q.dis.p);
+        c->End(q.a.p);
+    }
+    for (int i = 0; i < 3 && !laid; i++) g.scenery.surface(lk.material[i]);   // painted on first use, before anything is bound
+    // The map is most of the work and needs nothing of what comes below, so the card gets it now, with as few calls as
+    // possible, and draws while players and interface are on their way. After each picture it shows, the driver takes
+    // nothing for about 50 us: a frame that has not begun by then waits, and the card with it.
     const float black[4] = {0, 0, 0, 1};
     ID3D11RenderTargetView* rt = g.drawTarget();
-    const bool skipColorClear = world && g.hasSky && g.visCluster >= 0;
-    if (!skipColorClear) c->ClearRenderTargetView(rt, black);
+    const bool open = (world && g.hasSky) || (skyOnly && g.scenery.sky());   // then the sky goes everywhere the map does not
+    if (!open) c->ClearRenderTargetView(rt, black);
     c->ClearDepthStencilView(g.dsv.p, D3D11_CLEAR_DEPTH, 0, 0);
     ID3D11RenderTargetView* maskRtv = nullptr;
-    if (g.rimUsed) {
-        const bool ms = g.cur.msaa > 1;
-        Impl::Target& t = ms ? g.need(g.maskMs, g.maskFmt, g.rw, g.rh, g.cur.msaa)
-            : g.need(g.mask, g.maskFmt, g.rw, g.rh);
-        const float none[4] = {};
-        c->ClearRenderTargetView(t.rtv.p, none);
-        maskRtv = t.rtv.p;
-    }
     bool maskBound = false;
     c->OMSetRenderTargets(1, &rt, g.dsv.p);
     D3D11_VIEWPORT vp{0, 0, float(g.rw), float(g.rh), 0, 0.9f}, vpGun{0, 0, float(g.rw), float(g.rh), 0.9f, 1};
@@ -3174,33 +3277,33 @@ void Renderer::renderView(const View& v) {
     c->PSSetConstantBuffers1(0, 1, &g.frameCbRing.buf.p, &g.frameCbOfs16, &g.frameCbCnt16);
     ID3D11SamplerState* ss[3] = {g.sWrap.p, g.sClamp.p, g.sLin.p};
     c->PSSetSamplers(0, 3, ss);
-    ID3D11ShaderResourceView* sr[3] = {g.white.p, g.lightmapSrv.p, g.gridSrv.p};
-    c->PSSetShaderResources(0, 3, sr);
+    ID3D11ShaderResourceView* sr[4] = {g.white.p, g.lightmapSrv.p, g.gridSrv.p, g.flatNormal.p};
+    c->PSSetShaderResources(0, 4, sr);
     {
-        ID3D11ShaderResourceView* up[7] = {g.scenery.sky()};
+        ID3D11ShaderResourceView* up[8] = {g.scenery.sky()};
+        if (laid) up[7] = laid->tex.p;
         for (int i = 0; i < 3; i++)
-            if (lk.material[i]) {
+            if (lk.material[i] && !laid) {
                 const auto& m = g.scenery.surface(lk.material[i]);
                 up[1 + i] = m.colour.p;
                 up[4 + i] = m.relief.p;
             }
-        c->PSSetShaderResources(8, 7, up);
-    }
-    if (g.objSrv) {
-        c->VSSetShaderResources(6, 1, &g.objSrv.p);
-        c->PSSetShaderResources(6, 1, &g.objSrv.p);
+        c->PSSetShaderResources(8, 8, up);
     }
     int kind = -1;
     const Model* bound = nullptr;
     Impl::Cmd last{};
+    last.tex = g.white.p;
+    last.nrm = g.flatNormal.p;
     last.sm = g.sWrap.p;
-    last.stage = ~0u;
     ID3D11VertexShader* lastVs = nullptr;
     ID3D11PixelShader* lastPs = nullptr;
     bool megaBound = false;
     const bool candyBaked = world && g.direct && solidFast && set.vertexLight && !g.mode.laid && g.isCandyMerged(set) && g.candyVbReady;
     ID3D11RasterizerState* lr = nullptr;
     u64 lo = ~0ull;
+    u32 stageAt = ~0u;   // the constants that are bound
+    u8 stageOf = 0;
     ID3D11Buffer* from[2] = {g.ring.buf.p, g.kept.buf.p};
     const UINT oc = (sizeof(ObjCb) + 255) / 256 * 16, sc = (sizeof(StageData) + 255) / 256 * 16;
     auto mapBuffers = [&](bool isInline) {
@@ -3213,52 +3316,6 @@ void Renderer::renderView(const View& v) {
             c->IASetIndexBuffer(g.activeWorldIb, DXGI_FORMAT_R32_UINT, g.worldIbByteOfs);
         lastVs = nullptr;
     };
-    // Depth pre-pass using the 4-slot VsDepth shader (skipped in single-pass 1x BSP front-to-back Candy mode).
-    if (world && !g.wd.skipPrepass && !g.wd.solid.empty() && g.activeWorldIb) {
-        UINT st = sizeof(WorldVert), of = 0;
-        c->IASetVertexBuffers(0, 1, &g.worldVb.p, &st, &of);
-        c->IASetIndexBuffer(g.activeWorldIb, DXGI_FORMAT_R32_UINT, g.worldIbByteOfs);
-        c->PSSetShader(nullptr, nullptr, 0);
-        c->OMSetDepthStencilState(g.depth[0][1].p, 0);
-        bool full = false;
-        c->IASetInputLayout(g.ilDepth.p);
-        c->VSSetShader(g.vsDepth.p, nullptr, 0);
-        for (auto& q : g.wd.solid) {
-            if (q.bent != full) {
-                full = q.bent;
-                if (full) {
-                    c->IASetInputLayout(g.ilWorld.p);
-                    c->VSSetShader(g.vsWorld.p, nullptr, 0);
-                    UINT a = g.wd.draws[0].it->obj;
-                    c->VSSetConstantBuffers1(1, 1, &from[1], &a, &oc);
-                } else {
-                    c->IASetInputLayout(g.ilDepth.p);
-                    c->VSSetShader(g.vsDepth.p, nullptr, 0);
-                }
-            }
-            if (q.bent) {
-                const Impl::Cmd& m = g.wd.cmds[q.cmd];
-                UINT a = m.stage + (m.fixed ? 0u : g.ring.gpuBase16);
-                c->VSSetConstantBuffers1(2, 1, &from[m.fixed], &a, &sc);
-            }
-            if (q.rs != lr) { lr = q.rs; c->RSSetState(lr); }
-            c->DrawIndexed(q.count, q.first, 0);
-            stats.draws++;
-        }
-    }
-    if (v.skyOnly && g.scenery.sky()) {
-        static const Stage opaque;
-        const UINT a = skyStage + g.ring.gpuBase16;
-        c->IASetInputLayout(nullptr);
-        c->VSSetShader(g.vsFull.p, nullptr, 0);
-        c->PSSetShader(g.psSkyView[g.direct].p, nullptr, 0);
-        c->PSSetConstantBuffers1(2, 1, &from[0], &a, &sc);
-        c->OMSetBlendState(g.blend(opaque), nullptr, ~0u);
-        c->OMSetDepthStencilState(g.depth[0][0].p, 0);
-        c->RSSetState(g.raster[2][0].p);
-        c->Draw(3, 0);
-    }
-    g.mark(0);
     bool lines = lined && g.edges;
     bool mapDone = false;
     auto drawLines = [&] {   // after the solid map and before everything else, so players cover them
@@ -3280,8 +3337,8 @@ void Renderer::renderView(const View& v) {
         gun = false;
         const float sxm = sx * 0.98f, sym = sy * 0.98f;
         const Vec3 pn[5] = {f, f + r * sxm, f - r * sxm, f + u * sym, f - u * sym};
-        const float pd[5] = {-dot(pn[0], v.origin) + 1.0f, -dot(pn[1], v.origin), -dot(pn[2], v.origin),
-            -dot(pn[3], v.origin), -dot(pn[4], v.origin)};
+        const float pd[5] = {-dot(pn[0], eye) + 1.0f, -dot(pn[1], eye), -dot(pn[2], eye),
+            -dot(pn[3], eye), -dot(pn[4], eye)};
         auto chunkVisible = [&](const Impl::EdgeChunk& ch) {
             if (!ch.pvs.empty() && g.visCluster >= 0) {
                 const size_t bi = size_t(g.visCluster >> 3);
@@ -3316,19 +3373,20 @@ void Renderer::renderView(const View& v) {
         lastVs = nullptr;
         lastPs = nullptr;
         last = {};
-        last.stage = ~0u;
+        stageAt = ~0u;
     };
-    const size_t onMap = world ? g.wd.draws.size() : 0;
-    for (size_t a = 0, b = 0; a < onMap || b < g.draws.size();) {
-        const bool map = b >= g.draws.size() || (a < onMap && g.wd.draws[a].key <= g.draws[b].key);
-        const Impl::Draw& dr = map ? g.wd.draws[a++] : g.draws[b++];
-        if (!dr.count) continue;
+    UINT polyOfs = 0, instOfs = 0;   // where players and effects will be
+    auto draw = [&](const Impl::Draw& dr, bool map) {
+        if (!dr.count) return;
         const Impl::Cmd* layer = map ? &g.wd.cmds[dr.cmd] : &g.cmds[dr.cmd];
         const Item& it = *dr.it;
         const int k = dr.kind;
         if (!it.viewModel && (!map || it.sort > 3)) {
             if (lines) drawLines();
-            if (!mapDone) { mapDone = true; g.mark(1); }
+            if (!mapDone) {
+                mapDone = true;
+                g.mark(1);
+            }
         }
         const bool wantMask = maskRtv && k == K_MODEL && it.halo && it.sort <= 3.0f;
         if (wantMask != maskBound) {
@@ -3341,7 +3399,7 @@ void Renderer::renderView(const View& v) {
             }
         }
         if (candyBaked && map && dr.groupIdx == -1) {
-            if (!g.activeWorldIb) continue;
+            if (!g.activeWorldIb) return;
             if (maskBound) { maskBound = false; c->OMSetRenderTargets(1, &rt, g.dsv.p); }
             if (gun) { gun = false; c->RSSetViewports(1, &vp); }
             if (dr.rs != lr) { lr = dr.rs; c->RSSetState(lr); }
@@ -3360,7 +3418,7 @@ void Renderer::renderView(const View& v) {
             kind = -1;
             lastVs = nullptr;
             lastPs = nullptr;
-            continue;
+            return;
         }
         const int bindKind = k == K_WORLD && it.kind == K_INLINE ? int(K_INLINE) : k;
         if (bindKind != kind) {
@@ -3390,19 +3448,11 @@ void Renderer::renderView(const View& v) {
             c->IASetIndexBuffer(bound->ib.p, DXGI_FORMAT_R32_UINT, 0);
         }
         if (it.viewModel != gun) { gun = it.viewModel; c->RSSetViewports(1, gun ? &vpGun : &vp); }
-        if (k != K_MODEL) {
-            if (const u64 o = u64(map) << 32 | it.obj; o != lo) {
-                lo = o;
-                const UINT at = it.obj + (map ? 0u : g.ring.gpuBase16);
-                c->VSSetConstantBuffers1(1, 1, &from[map], &at, &oc);
-                c->PSSetConstantBuffers1(1, 1, &from[map], &at, &oc);
-            }
-        }
         if (dr.rs != lr) { lr = dr.rs; c->RSSetState(lr); }
         for (u32 i = 0; i < dr.cmds; i++) {
             const Impl::Cmd& m = layer[i];
             if (k == K_WORLD) {
-                ID3D11VertexShader* vs = m.simpleVs ? g.vsWorldStatic.p : g.vsWorld.p;
+                ID3D11VertexShader* vs = (m.solidIdx & 0xf8) == Impl::kSolidLaid ? g.vsLaid[!m.simpleVs].p : m.simpleVs ? g.vsWorldStatic.p : g.vsWorld.p;
                 if (vs != lastVs) { lastVs = vs; c->VSSetShader(vs, nullptr, 0); }
             }
             if (m.tex != last.tex) c->PSSetShaderResources(0, 1, &m.tex);
@@ -3410,20 +3460,31 @@ void Renderer::renderView(const View& v) {
             if (m.sm != last.sm) c->PSSetSamplers(0, 1, &m.sm);
             if (m.bs != last.bs) c->OMSetBlendState(m.bs, nullptr, ~0u);
             if (m.ds != last.ds) c->OMSetDepthStencilState(m.ds, 0);
-            const bool isMega = m.solidIdx == 0xfe;
+            const bool isMega = m.solidIdx == Impl::kSolidMega;
             if (isMega != megaBound) {
                 megaBound = isMega;
                 ID3D11ShaderResourceView* lm = isMega ? g.megaSrv.p : g.lightmapSrv.p;
                 c->PSSetShaderResources(1, 1, &lm);
             }
             ID3D11PixelShader* ps = isMega ? g.psMegaSolid[size_t(g.direct) * 2 + size_t(solidFast)].p
-                : m.solidIdx < 0xff && m.solidIdx > 15 ? g.psMaterial[size_t(m.solidIdx - 16) * 2 + size_t(solidFast)].p
-                : m.solidIdx != 0xff ? g.psSolid[size_t(m.solidIdx) * 2 + size_t(solidFast)].p : m.ps;
+                : m.solidIdx == Impl::kSolidNone ? m.ps
+                : (m.solidIdx & 0xf8) == Impl::kSolidLaid && laid ? g.psLaid[size_t(m.solidIdx >> 1 & 1) * 16 + size_t(laid->shiny) * 8
+                    + size_t(laid->pair) * 4 + size_t(m.solidIdx & 1) * 2 + size_t(solidFast && !(m.solidIdx & 4))].p
+                : m.solidIdx >= Impl::kSolidMaterial ? g.psMaterial[size_t(m.solidIdx - Impl::kSolidMaterial) * 2 + size_t(solidFast)].p
+                : g.psSolid[size_t(m.solidIdx) * 2 + size_t(solidFast)].p;
             if (ps != lastPs) { lastPs = ps; c->PSSetShader(ps, nullptr, 0); }
-            if (m.stage != last.stage || m.fixed != last.fixed) {
-                const UINT at = m.stage + (m.fixed ? 0u : g.ring.gpuBase16);
-                c->VSSetConstantBuffers1(2, 1, &from[m.fixed], &at, &sc);
-                c->PSSetConstantBuffers1(2, 1, &from[m.fixed], &at, &sc);
+            // Walls with a material need nothing but the constants of the frame.
+            const bool laidAt = (m.solidIdx & 0xf8) == Impl::kSolidLaid && m.simpleVs, alone = laidAt && solidFast && !(m.solidIdx & 4);
+            const u64 o = u64(map) << 32 | it.obj;
+            const bool thing = k != K_MODEL && o != lo && !alone, layerNew = !laidAt && (m.stage != stageAt || m.fixed != stageOf);
+            if (thing || layerNew) {
+                ID3D11Buffer* b[2] = {from[map], from[m.fixed]};
+                const UINT at[2] = {it.obj + (map ? 0u : g.ring.gpuBase16), m.stage + (m.fixed ? 0u : g.ring.gpuBase16)}, n[2] = {oc, sc};
+                const UINT first = thing ? 0 : 1, count = UINT(thing) + UINT(layerNew);
+                c->VSSetConstantBuffers1(1 + first, count, b + first, at + first, n + first);
+                c->PSSetConstantBuffers1(1 + first, count, b + first, at + first, n + first);
+                if (thing) lo = o;
+                if (layerNew) { stageAt = m.stage; stageOf = m.fixed; }
             }
             last = m;
             if (k == K_POLY)
@@ -3435,6 +3496,98 @@ void Renderer::renderView(const View& v) {
             stats.draws++;
             stats.triangles += int((k == K_MODEL ? dr.instCount : 1u) * (dr.count / 3));
         }
+    };
+    const size_t onMap = world ? g.wd.draws.size() : 0;
+    size_t mapAt = 0;
+    auto depthFirst = [&] {
+        // Depth pre-pass using the 4-slot VsDepth shader (skipped in single-pass 1x BSP front-to-back Candy mode).
+        if (world && !g.wd.skipPrepass && !g.wd.solid.empty() && g.activeWorldIb) {
+            UINT st = sizeof(WorldVert), of = 0;
+            c->IASetVertexBuffers(0, 1, &g.worldVb.p, &st, &of);
+            c->IASetIndexBuffer(g.activeWorldIb, DXGI_FORMAT_R32_UINT, g.worldIbByteOfs);
+            c->PSSetShader(nullptr, nullptr, 0);
+            c->OMSetDepthStencilState(g.depth[0][1].p, 0);
+            bool full = false;
+            c->IASetInputLayout(g.ilDepth.p);
+            c->VSSetShader(g.vsDepth.p, nullptr, 0);
+            for (auto& q : g.wd.solid) {
+                if (q.bent != full) {
+                    full = q.bent;
+                    if (full) {
+                        c->IASetInputLayout(g.ilWorld.p);
+                        c->VSSetShader(g.vsWorld.p, nullptr, 0);
+                        UINT a = g.wd.draws[0].it->obj;
+                        c->VSSetConstantBuffers1(1, 1, &from[1], &a, &oc);
+                    } else {
+                        c->IASetInputLayout(g.ilDepth.p);
+                        c->VSSetShader(g.vsDepth.p, nullptr, 0);
+                    }
+                }
+                if (q.bent) {
+                    const Impl::Cmd& m = g.wd.cmds[q.cmd];
+                    UINT a = m.stage + (m.fixed ? 0u : g.ring.gpuBase16);
+                    c->VSSetConstantBuffers1(2, 1, &from[m.fixed], &a, &sc);
+                }
+                if (q.rs != lr) { lr = q.rs; c->RSSetState(lr); }
+                c->DrawIndexed(q.count, q.first, 0);
+                stats.draws++;
+            }
+        }
+        g.mark(0);
+    };
+    auto drawSky = [&] {
+        static const Stage opaque;
+        c->IASetInputLayout(nullptr);
+        c->VSSetShader(g.vsFull.p, nullptr, 0);
+        c->PSSetShader(g.psSkyView[size_t(g.direct) * 2 + size_t(plainPicture)].p, nullptr, 0);
+        c->OMSetBlendState(g.blend(opaque), nullptr, ~0u);
+        c->OMSetDepthStencilState(g.depth[0][0].p, 0);
+        c->RSSetState(g.raster[2][0].p);
+        c->Draw(3, 0);
+        stats.draws++;
+        kind = -1;
+        lr = nullptr;
+        lastVs = nullptr;
+        lastPs = nullptr;
+        last.bs = nullptr;
+        last.ds = nullptr;
+    };
+    if (v.lead) {
+        depthFirst();
+        while (mapAt < v.lead) draw(g.wd.draws[mapAt++], true);
+        if (open) drawSky();
+        if (!mapDone) { mapDone = true; g.mark(1); }
+        g.sendOff();
+    }
+
+    g.sendRing(g.ring);
+    if (!g.runs.empty())
+        polyOfs = g.polyRing.upload(g.dev.p, g.ctx.p, D3D11_BIND_VERTEX_BUFFER, g.polys.data(), g.polys.size() * sizeof(PolyVert), 16, 1u << 20);
+    const u32 objBase = g.uploadModelObjs();
+    if (!g.instIds.empty()) {
+        if (objBase) for (u32& id : g.instIds) id += objBase;
+        instOfs = g.instRing.upload(g.dev.p, g.ctx.p, D3D11_BIND_VERTEX_BUFFER, g.instIds.data(), g.instIds.size() * sizeof(u32), 16, 1u << 20);
+    }
+    if (g.rimUsed) {
+        const bool ms = g.cur.msaa > 1;
+        Impl::Target& t = ms ? g.need(g.maskMs, g.maskFmt, g.rw, g.rh, g.cur.msaa)
+            : g.need(g.mask, g.maskFmt, g.rw, g.rh);
+        const float none[4] = {};
+        c->ClearRenderTargetView(t.rtv.p, none);
+        maskRtv = t.rtv.p;
+    }
+    if (g.objSrv) {
+        c->VSSetShaderResources(6, 1, &g.objSrv.p);
+        c->PSSetShaderResources(6, 1, &g.objSrv.p);
+    }
+    from[0] = g.ring.buf.p;   // it may have grown
+    if (!v.lead && !skyOnly) depthFirst();
+    if (!v.lead && open) drawSky();
+    if (!v.lead && skyOnly) g.mark(0);
+    for (size_t b = 0; mapAt < onMap || b < g.draws.size();) {
+        const bool map = b >= g.draws.size() || (mapAt < onMap && g.wd.draws[mapAt].key <= g.draws[b].key);
+        const Impl::Draw& dr = map ? g.wd.draws[mapAt++] : g.draws[b++];
+        draw(dr, map);
     }
     if (lines) drawLines();
     if (!mapDone) { mapDone = true; g.mark(1); }
@@ -3699,6 +3852,7 @@ std::string Renderer::ellipsize(Font f, float px, std::string_view s, float mw) 
 void Renderer::endFrame() {
     auto& g = *d;
     auto* c = g.ctx.p;
+    submitView();   // before new textures take the place of old ones it may use
     g.flushTextures();
     g.mark(3);
     const D3D11_VIEWPORT whole{0, 0, float(g.w), float(g.h), 0, 1};
@@ -3742,7 +3896,7 @@ void Renderer::endFrame() {
             const D3D11_VIEWPORT vp{0, 0, float(w), float(h), 0, 1};
             c->RSSetViewports(1, &vp);
             c->OMSetBlendState(mix, nullptr, ~0u);
-            const UINT po = g.postCbRing.upload(g.dev.p, c, D3D11_BIND_CONSTANT_BUFFER, &p, sizeof p, 256, 1u << 19) / 16;
+            const UINT po = g.postCbRing.upload(g.dev.p, g.ctx.p, D3D11_BIND_CONSTANT_BUFFER, &p, sizeof p, 256, 1u << 19) / 16;
             c->PSSetConstantBuffers1(0, 1, &g.postCbRing.buf.p, &po, &postCnt16);
             ID3D11ShaderResourceView* s[2] = {a, b};
             c->PSSetShaderResources(0, 2, s);
@@ -3753,7 +3907,7 @@ void Renderer::endFrame() {
         if (g.rimUsed) {
             Impl::Part list[32] = {};
             std::copy(g.rims.begin(), g.rims.end(), list);
-            const UINT ro = g.rectCbRing.upload(g.dev.p, c, D3D11_BIND_CONSTANT_BUFFER, list, sizeof list, 256, 1u << 19) / 16;
+            const UINT ro = g.rectCbRing.upload(g.dev.p, g.ctx.p, D3D11_BIND_CONSTANT_BUFFER, list, sizeof list, 256, 1u << 19) / 16;
             c->VSSetConstantBuffers1(1, 1, &g.rectCbRing.buf.p, &ro, &rectCnt16);
             Impl::Target& mask = g.need(g.mask, g.maskFmt, g.rw, g.rh);
             if (ms) {
@@ -3837,11 +3991,11 @@ void Renderer::endFrame() {
                 g.glyphs.y1 = GlyphCache::kSize;
             }
             D3D11_BOX bx{0, UINT(g.glyphs.y0), 0, UINT(GlyphCache::kSize), UINT(g.glyphs.y1), 1};
-            c->UpdateSubresource(g.glyphTex.p, 0, &bx, &g.glyphs.px[size_t(g.glyphs.y0) * GlyphCache::kSize],
+            g.ctx->UpdateSubresource(g.glyphTex.p, 0, &bx, &g.glyphs.px[size_t(g.glyphs.y0) * GlyphCache::kSize],
                 GlyphCache::kSize, 0);
             g.glyphs.clean();
         }
-        const UINT uiOfs = g.uiRing.upload(g.dev.p, c, D3D11_BIND_VERTEX_BUFFER, g.ui.data(),
+        const UINT uiOfs = g.uiRing.upload(g.dev.p, g.ctx.p, D3D11_BIND_VERTEX_BUFFER, g.ui.data(),
             g.ui.size() * sizeof(UiItem), 16, 1u << 21);
         UINT st = sizeof(UiItem), of = uiOfs;
         c->IASetInputLayout(g.ilUi.p);
@@ -3927,6 +4081,7 @@ void Renderer::endFrame() {
     const bool strictSync = set.lowLatency == 1 || (set.lowLatency == 2 && g.gpuEst >= 0.8);
     if (strictSync || !g.swap) c->End(g.fences[g.sent & 7].p);
     g.sent++;
+    Impl::Lap::frame++;
     g.sentAt = nowNs();
     g.cpuEst += (nsToMs(g.sentAt - g.beganAt) - g.cpuEst) * 0.08;
     if (g.swap) {

@@ -36,6 +36,10 @@ public:
     int loadExtra(const std::string& key, const Pcm& p);   // a sound that is not part of the game
     // heard at the listener, never attenuated
     void playLocal(int sound, float volume = 1, int group = SND_OTHER, float pitch = 1);
+    // One tone that goes on for so many ms from now. Called again before it ends it simply continues, so a missing call is
+    // heard as a gap. bright: more overtones
+    void hold(float hz, float volume, double ms, bool bright);
+    void release();   // ends it now
     // call every frame while it should sound
     void loop(int sound, Vec3 pos, int entity, float volume = 1, int group = SND_OTHER);
     void frame(Vec3 listener, const Axis& axis, int self);   // commits listener and loops

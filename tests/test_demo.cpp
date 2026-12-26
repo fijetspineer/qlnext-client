@@ -3,6 +3,7 @@
 // Skips quickly to two seconds before each time; bench=1 renders every frame for reliable percentiles.
 #include "game/cgame.h"
 #include "net/demo.h"
+#include "game/eyes.h"
 #include "core/settings.h"
 #include "sampler.h"
 #include <filesystem>
@@ -13,11 +14,16 @@ struct Feed : MessageSink {
     ServerMessageParser* p;
     void onGamestate() override { g->setGamestate(p->gs); }
     void onServerCommand(int, const std::string& c) override { g->serverCommand(c); }
-    void onSnapshot(const Snapshot& s) override {
+    Eyes* eyes = nullptr;
+    std::map<int, PlayerState> own;   // the player of every update, by its time
+    void onSnapshot(const Snapshot& s0) override {
+        const Snapshot s = eyes ? eyes->through(s0) : s0;
         g->addSnapshot(s);
+        if (truth) own[s.serverTime] = s.ps;
         for (auto& e : s.entities) if (e.eType == ET_SPEAKER) speakers[e.number] = e;
     }
     std::map<int, EntityState> speakers;
+    bool truth = false;
 };
 
 int main(int argc, char** argv) {
@@ -36,7 +42,7 @@ int main(int argc, char** argv) {
     Audio au;
     std::string prefix = argv[2];
     std::vector<std::pair<std::string, std::string>> over;
-    bool listen = false, tally = false;
+    bool listen = false, tally = false, truth = false, theirs = false;
     std::map<int, int> counts;
     int padCount = 0;
     double heard = 0;
@@ -88,6 +94,8 @@ int main(int argc, char** argv) {
             listen = true;
         else if (k == "count")   // which sounds start and how often, with everything turned on
             tally = true;
+        else if (k == "truth")   // does the picture agree with the hits? truth=2: as the opponent saw it
+            truth = true, theirs = v == "2", bench = true;
         else if (k == "cmd")   // a server command half a second before the first picture; @+n is the time then plus n ms
             cmds.push_back(v);
         else if (k == "msaa") {
@@ -126,6 +134,24 @@ int main(int argc, char** argv) {
     f.p = &d.parser;
     double t = 0;
     int shot = 0;
+    Eyes eyes;
+    f.truth = truth;
+    if (theirs) {
+        struct Scan : MessageSink { LateFinder l; void onSnapshot(const Snapshot& s) override { l.add(s); } } scan;
+        DemoReader e;
+        const i64 a = nowNs();
+        if (e.open(argv[1])) while (e.next(scan)) {}
+        const auto late = scan.l.find();
+        logf("whole recording read in %.0f ms", nsToMs(nowNs() - a));
+        for (auto& [who, ms] : late) logf("ok   player %d saw the recording player %d ms late", who, ms);
+        if (late.empty()) { logf("FAIL nobody hit often enough"); return 1; }
+        eyes.watch(late.begin()->first, late.begin()->second);
+        f.eyes = &eyes;
+        g.eyes = true;
+        g.lateMost = 200;
+    }
+    int touched[2] = {}, shots[2] = {};   // by whether the server counted a hit
+    double lastHit = -1e9;
     if (!cfg.empty()) {
         ConfigFile file;
         readConfig(cfg, file);
@@ -184,6 +210,19 @@ int main(int argc, char** argv) {
                 for (auto& s : dodgeAdvice(x)) logf("ok           %s", s.c_str());
             }
             r.endFrame();
+            if (auto i = f.own.find(int(t)); truth && i != f.own.end() && i != f.own.begin()) {
+                const PlayerState &p = i->second, &q = std::prev(i)->second;
+                const int hits = p.persistant[PERS_HITS] - q.persistant[PERS_HITS];
+                bool fired = false;
+                for (int k = std::max(q.eventSequence, p.eventSequence - 2); k < p.eventSequence; k++) fired |= (p.events[k & 1] & 255) == 20;
+                if (hits > 0) lastHit = t;
+                // the opponent's single shots are not in the recording: a miss is a longer silence while they fire
+                const bool quiet = theirs && (p.eFlags & i32(EF_FIRING)) && t - lastHit > 70;
+                if (p.clientNum == q.clientNum && p.weapon == WP_LIGHTNING && p.pm_type == PM_NORMAL && (hits > 0 || (theirs ? quiet : fired))) {
+                    shots[hits > 0]++;
+                    touched[hits > 0] += g.underBeam() >= 0;
+                }
+            }
             if (tally) {
                 float s[384 * 2];
                 quiet.render(s, 384);
@@ -209,6 +248,10 @@ int main(int argc, char** argv) {
             std::string n = prefix + std::to_string(shot++) + ".png";
             logf("%s %s at %ss", r.capture(n) ? "ok  " : "FAIL", n.c_str(), ts.c_str());
         }
+    }
+    if (truth) {
+        const double yes = 100.0 * touched[1] / std::max(shots[1], 1), no = 100.0 * touched[0] / std::max(shots[0], 1);
+        logf("%s beam on the target in %.1f%% of %d hits and %.1f%% of %d misses", yes > 90 && no < (theirs ? 25 : 10) ? "ok  " : "FAIL", yes, shots[1], no, shots[0]);
     }
     if (tally) {
         for (auto& [n, e] : f.speakers)

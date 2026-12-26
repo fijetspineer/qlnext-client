@@ -289,6 +289,8 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
                 {"By Damage", "2"},
                 {"Reversed", "3"}
             }),
+            C("Lightning Hits", "Beeps are one for every hit. A steady tone goes on for as long as you hit, so a miss is a gap you hear at once.",
+                "cg_hitTone", {{"Beeps", "0"}, {"Steady, Soft", "1"}, {"Steady, Bright", "2"}}, "cg_hitBeep"),
             C("Hit Sound Timing",
                 "Instant sounds when your beam touches an enemy on your screen. Confirmed waits for the server, "
                 "about " "one ping.", "cg_hitTiming", {{"Instant", "1"}, {"Confirmed", "0"}}, "cg_hitBeep"),
@@ -331,7 +333,9 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             {"Off", "0"},
             {"10 ms", "10"},
             {"20 ms", "20"}
-        }), C("Projectile Prediction",
+        }), C("Replay Timing",
+            "As Seen puts enemies where they were on your screen, so in a replay hits look like hits. Also used while you follow somebody.", "cg_replayTiming",
+            {{"As Seen", "1"}, {"Server Time", "0"}}), C("Projectile Prediction",
             "Draws enemy projectiles where they will be when your dodge reaches the server, so dodging looks "
             "the way it " "works.", "cg_projectileNudge", {
             {"Automatic", "-1"},
@@ -413,7 +417,7 @@ const std::vector<Menu::Setting>& Menu::easySettings(int t) {
             {Weapons, {"cg_drawGun", "cg_beam", "cg_beamColor", "cg_beamOpacity", "cg_beamHit", "cg_lightningImpact"}},
             {Crosshairs, {"cg_drawCrosshair", "cg_crosshairSize", "cg_crosshairRGB", "cg_crosshairHitStyle", "cg_crosshairHitRGB"}},
             {Hud, {"cg_hudStyle", "cg_drawFPS", "cg_lagometer", "cg_damagePlum", "cg_hudChat"}},
-            {Sound, {"ui_sound", "s_volume", "cg_hitVolume", "s_headphones"}},
+            {Sound, {"ui_sound", "s_volume", "cg_hitTone", "cg_hitVolume", "s_headphones"}},
             {Mouse, {"sensitivity", "cg_fov", "cg_zoomfov", "cg_zoomToggle", "cl_mouseAccel"}},
             {Video, {"r_fullscreen", "com_maxfps", "r_msaa", "r_vsync"}}
         };
@@ -640,6 +644,7 @@ float Menu::settingRow(Rect q, const Setting& s) {
             if (const int r = ui.choice(right - w + 4, y, n, sel, w); r >= 0) put(s, s.opt[size_t(r)].second);
         } else if (const int d = ui.stepper(right, y, 264, sel < 0 ? c->value : n[size_t(sel)]))
             put(s, s.opt[size_t(std::clamp(sel + d, 0, int(s.opt.size()) - 1))].second);
+        if (s.var == "cg_hitTone" && atoi(c->value.c_str()) != (sel < 0 ? 0 : atoi(s.opt[size_t(sel)].second.c_str()))) sh.game->previewSound(false);   // hear it at once
     } else if (s.type == Setting::Style) {
         const std::string now = styleNow(s);
         if (now.empty()) ui.text(Font::Body, 17, right, q.y + 15, "Your own", mute, 2);

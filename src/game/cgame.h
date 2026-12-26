@@ -105,6 +105,10 @@ public:
     // instant hits: agreed with the server, not confirmed, not foreseen
     struct { int right = 0, wrong = 0, missed = 0; double lead = 0; } guessStats;
     bool showAcc = false;
+    bool eyes = false, eyesSeen = true;   // a replay as the opponent saw it, and whether they are in the recording right now
+    int lateMost = 80;   // the server looks back no further than this
+    int underBeam() const { return shotTarget(aimEye_, aimDir_, 768); }   // whom a lightning beam would touch in this picture
+    int facing() const;   // who the player is fighting or looking at, -1 nobody
     bool hidden = false;   // keep playing, but let the preview draw this frame
     std::function<int(u64 steam, bool large)> pictureOf;   // a material with somebody's Steam picture, below 0 while there is none
     bool attention = false;   // a match is starting, it is your turn, or somebody said your name
@@ -127,7 +131,11 @@ public:
         audio_.stopAll();
         if (kill)
             playKill();
-        else
+        else if (con_.find("cg_hitTone")->i) {
+            toneTry_ = nsToMs(nowNs());
+            toneAt_ = -1;
+            soundStreak_ = 0;
+        } else
             playHit(6);
     }
 
@@ -232,6 +240,7 @@ private:
     void fireEvent(int ev, const EntityState& es, Vec3 pos, double t);
     void obituary(const EntityState& e, double t);
     void transition(const Snapshot& s);
+    void transitionOthers(const Snapshot& s);
     void lerpEntity(CEnt& c, double t, float f);
     void predict(double t);
     void addEntities(double t);
@@ -304,7 +313,7 @@ private:
     std::deque<Guess> guesses_;
     float trust_ = 0.9f;
     bool guessing_ = true;
-    int pendingShot_ = 0, guessStreak_ = 0, soundStreak_ = 0, arrivedHits_ = 0, arrivedClient_ = -1;
+    int pendingShot_ = 0, guessStreak_ = 0, soundStreak_ = 0, arrivedHits_ = 0, arrivedClient_ = -1, arrivedSeq_ = 0;
     std::set<int> trimmed_;
     void hitbox(Vec3 o, float top, Color c);
     void mixer();
@@ -391,7 +400,13 @@ private:
     std::deque<Snapshot> snaps_;
     const Snapshot* cur_ = nullptr;
     const Snapshot* nxt_ = nullptr;
-    int processed_ = -1;
+    int processed_ = -1, processedOthers_ = -1;
+    // Everybody else runs on a clock of their own: in recordings it is late by what the player's screen was late
+    const Snapshot *others_ = nullptr, *othersNext_ = nullptr;
+    double late_ = 0, toneTry_ = 0;
+    int toneAt_ = -1;
+    int lateFor_ = -1;
+    void findLate(const Snapshot& s);
     std::vector<CEnt> ents_ = std::vector<CEnt>(1024);
     CEnt self_;
     PlayerState pred_{};

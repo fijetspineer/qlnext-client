@@ -1,6 +1,51 @@
 // Decodes every sound in the install and sanity-checks the result. Makes no noise.
 #include "audio/audio.h"
 
+// The held hit tone: hits every 50 ms, a few ms early or late, heard through blocks of 10 ms like on a real device.
+static bool testHeld() {
+    Audio a;
+    a.init(nullptr, true);
+    a.startOffline(48000);
+    a.volume = 1;
+    a.frame({}, {}, 0);
+    const std::string shots = "xxxxxxxxxxxxxxxx.xxxxxxxx..xxxxxxxx";
+    std::vector<float> all;
+    size_t next = 0;
+    u32 r = 7;
+    double at = 0;
+    for (int b = 0; b < int(shots.size()) * 5 + 12; b++) {
+        while (next < shots.size() && at <= b * 10.0) {
+            if (shots[next] == 'x')
+                a.hold(520, 1, 95, false);
+            else
+                a.release();
+            next++;
+            r = r * 1664525u + 1013904223u;
+            at = double(next) * 50 + double((r >> 16) % 9) - 4;
+        }
+        std::vector<float> o(480 * 2);
+        a.render(o.data(), 480);
+        for (int i = 0; i < 480; i++) all.push_back(o[size_t(i) * 2]);
+    }
+    std::vector<int> gaps;   // silences in ms, before the end
+    int quiet = 0;
+    size_t first = 0, last = all.size();
+    while (first < all.size() && std::fabs(all[first]) < 0.01f) first++;
+    while (last > first && std::fabs(all[last - 1]) < 0.01f) last--;
+    float jump = 0;
+    for (size_t i = first + 1; i < last; i++) {
+        jump = std::max(jump, std::fabs(all[i] - all[i - 1]));
+        if (std::fabs(all[i]) < 0.01f) { quiet++; continue; }
+        if (quiet > 96) gaps.push_back(quiet / 48);
+        quiet = 0;
+    }
+    const bool ok = gaps.size() == 2 && gaps[0] >= 30 && gaps[1] >= 80 && jump < 0.06f;
+    std::string g;
+    for (int x : gaps) g += strf(" %d", x);
+    logf("%s held hit tone: 33 hits with one and two misses give silences of%s ms, largest step %.3f", ok ? "ok  " : "FAIL", g.c_str(), double(jump));
+    return ok;
+}
+
 // Headphones: plays short noise from around the head without a device and measures what each ear gets.
 static bool testHeadphones() {
     Audio a;
@@ -134,6 +179,7 @@ int main() {
         logf("ok   %s", a.timing().c_str());
     }
     fails += !testHeadphones();
+    fails += !testHeld();
     logf(fails ? "AUDIO: %d FAILED" : "AUDIO: all passed", fails);
     return fails != 0;
 }

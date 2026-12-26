@@ -28,6 +28,16 @@ public:
     bool busy() const { return tile_ < tiles_ || loading_.valid(); }
     struct Laid { View colour, relief; };
     const Laid& surface(int kind);
+    // Walls, floors and ceilings in one picture each. The colours of a material lie nearly on a plane, so two numbers say
+    // where, and the other two channels hold the relief: one look at a texture instead of two. Where that would show
+    // (cobblestones, terrazzo), a second slice holds the relief and the first one the colour as it is.
+    struct Packed {
+        View tex;
+        bool pair = false, shiny = false;
+        int kind[3] = {-1, -1, -1};
+        struct Slot { float k[4][4] = {}, mean[3] = {}; int slice = 0; } slot[3];   // colour, shine = k0 + k1 x + k2 y + k3 z
+    };
+    const Packed& packed(const int (&kinds)[3]);
     static float unitsOf(int surface);   // how much of the map one piece of it covers
     // small pictures for the menu
     void paintSky(ID3D11RenderTargetView* to, int w, int h, const SkyWish& w1);
@@ -49,7 +59,8 @@ private:
     ID3D11DeviceContext* ctx_ = nullptr;
     const Vfs* fs_ = nullptr;
     Ref<ID3D11VertexShader> vs_;
-    Ref<ID3D11PixelShader> day_, night_, space_, hole_, plain_, noise_, surface_, bent_, view_;
+    Ref<ID3D11PixelShader> day_, night_, space_, hole_, plain_, noise_, surface_, bent_, view_, packed0_;
+    Packed packed_;
     Ref<ID3D11Buffer> cb_;
     Ref<ID3D11RasterizerState> raster_;
     Ref<ID3D11SamplerState> pano_, edge_, wrap_;

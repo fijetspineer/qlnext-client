@@ -11,7 +11,7 @@ struct SkyCb {
     float right[4], up[4], front[4];
     float w, h, texel, kind, seed, sun, clouds, more, tone[4];
 };
-struct SurfaceCb { float kind, size, units, part, tint[4]; };
+struct SurfaceCb { float kind, size, units, part, tint[4], a[4], b[4], o[4]; };
 
 void Scenery::start(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Vfs* fs) {
     dev_ = dev;
@@ -28,6 +28,7 @@ void Scenery::start(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Vfs* fs) 
     ps(kPsSurface[0], surface_);
     ps(kPsSurfaceBent[0], bent_);
     ps(kPsSurfaceView[0], view_);
+    ps(kPsSurfacePacked[0], packed0_);
     D3D11_BUFFER_DESC b{};
     b.ByteWidth = 256;
     b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -440,15 +441,17 @@ static bool target(ID3D11Device* dev, int n, DXGI_FORMAT f, bool mips, Ref<ID3D1
         && SUCCEEDED(dev->CreateShaderResourceView(x.p, nullptr, &s));
 }
 
+static int sizeOf(int k) { return k == 13 || k == 19 || k == 21 || k == 18 ? 1024 : 2048; }   // small patterns repeat more often
+
 const Scenery::Laid& Scenery::surface(int k) {
     Laid& l = laid_[size_t(std::clamp(k, 0, kSurfaceIds - 1))];
     if (l.colour || k <= 0) return l;
-    const int n = k == 13 || k == 19 || k == 21 || k == 18 ? 1024 : 2048;   // small patterns repeat more often
+    const int n = sizeOf(k);
     Ref<ID3D11RenderTargetView> c, h, r;
     View high;
     if (!target(dev_, n, DXGI_FORMAT_R8G8B8A8_UNORM, true, c, l.colour) || !target(dev_, n, DXGI_FORMAT_R32_FLOAT, false, h, high)
         || !target(dev_, n, DXGI_FORMAT_R8G8B8A8_UNORM, true, r, l.relief)) { l = {}; return l; }
-    const SurfaceCb cb{float(k), float(n), unitsOf(k), 1, {}};
+    const SurfaceCb cb{float(k), float(n), unitsOf(k), 1, {}, {}, {}, {}};
     pass(surface_.p, {c.p, h.p}, n, n, &cb, sizeof cb);
     pass(bent_.p, {r.p}, n, n, &cb, sizeof cb, {nullptr, high.p});
     ctx_->GenerateMips(l.colour.p);
@@ -456,12 +459,181 @@ const Scenery::Laid& Scenery::surface(int k) {
     return l;
 }
 
+namespace {
+    struct Fit { float a[4], b[4], o[2], k[4][4], mean[3], shine; bool good; };
+
+    // The two directions in which colour and shine (px: rgba, 8 bit) differ most, and how far that is from the truth.
+    Fit fitPlane(const std::vector<u8>& px) {
+        Fit f{};
+        const size_t n = px.size() / 4;
+        double m[4] = {}, c[4][4] = {}, v[4][4] = {{1}, {0, 1}, {0, 0, 1}, {0, 0, 0, 1}};
+        u8 top = 0;
+        for (size_t i = 0; i < n; i++) {
+            for (size_t k = 0; k < 4; k++) m[k] += px[i * 4 + k] / 255.0 / double(n);
+            top = std::max(top, px[i * 4 + 3]);
+        }
+        f.shine = float(top) / 255;
+        const double w[4] = {1, 1, 1, f.shine > 0.145f ? 0.35 : 0};   // less shine than that is not to be seen
+        auto at = [&](size_t i, size_t k) { return (px[i * 4 + k] / 255.0 - m[k]) * w[k]; };
+        for (size_t i = 0; i < n; i++)
+            for (size_t p = 0; p < 4; p++)
+                for (size_t q = 0; q < 4; q++) c[p][q] += at(i, p) * at(i, q) / double(n);
+        for (int turn = 0; turn < 30; turn++)   // Jacobi
+            for (size_t p = 0; p < 4; p++)
+                for (size_t q = p + 1; q < 4; q++) {
+                    if (std::fabs(c[p][q]) < 1e-14) continue;
+                    const double h = 0.5 * std::atan2(2 * c[p][q], c[q][q] - c[p][p]), co = std::cos(h), si = std::sin(h);
+                    auto mix = [&](double& x, double& y) { const double s = co * x - si * y; y = si * x + co * y; x = s; };
+                    for (size_t r = 0; r < 4; r++) mix(c[r][p], c[r][q]);
+                    for (size_t r = 0; r < 4; r++) mix(c[p][r], c[q][r]);
+                    for (size_t r = 0; r < 4; r++) mix(v[r][p], v[r][q]);
+                }
+        size_t order[4] = {0, 1, 2, 3};
+        std::sort(order, order + 4, [&](size_t p, size_t q) { return c[p][p] > c[q][q]; });
+        double lo[2] = {1e9, 1e9}, hi[2] = {-1e9, -1e9};
+        std::vector<float> off(n);
+        for (size_t i = 0; i < n; i++) {
+            double back[4] = {}, worst = 0;
+            for (size_t g = 0; g < 2; g++) {
+                double x = 0;
+                for (size_t k = 0; k < 4; k++) x += at(i, k) * v[k][order[g]];
+                lo[g] = std::min(lo[g], x);
+                hi[g] = std::max(hi[g], x);
+                for (size_t k = 0; k < 4; k++) back[k] += x * v[k][order[g]];
+            }
+            for (size_t k = 0; k < 3; k++) worst = std::max(worst, std::fabs(at(i, k) - back[k]));
+            if (w[3] > 0) worst = std::max(worst, std::fabs(at(i, 3) - back[3]) * 0.25);
+            off[i] = float(worst);
+        }
+        std::nth_element(off.begin(), off.begin() + long(n * 99 / 100), off.end());
+        f.good = off[n * 99 / 100] < 2.5f / 255;
+        for (size_t k = 0; k < 4; k++) f.k[0][k] = float(m[k]);
+        for (size_t g = 0; g < 2; g++) {
+            const double room = (hi[g] - lo[g]) * 0.04 + 0.004, from = lo[g] - room, wide = hi[g] - lo[g] + room * 2;
+            float* to = g ? f.b : f.a;
+            double add = -from;
+            for (size_t k = 0; k < 4; k++) {
+                const double e = v[k][order[g]];
+                to[k] = float(e * w[k] / wide);
+                add -= e * w[k] * m[k];
+                if (k == 3 && w[3] == 0) continue;
+                f.k[0][k] += float(e * from / w[k]);
+                f.k[1 + g][k] = float(e * wide / w[k]);
+            }
+            f.o[g] = float(add / wide);
+        }
+        for (size_t k = 0; k < 3; k++) f.mean[k] = float(m[k]);
+        return f;
+    }
+}
+
+const Scenery::Packed& Scenery::packed(const int (&kinds)[3]) {
+    Packed& p = packed_;
+    if (std::equal(kinds, kinds + 3, p.kind)) return p;
+    p = {};
+    std::copy(kinds, kinds + 3, p.kind);
+    std::vector<int> each;
+    int n = 1024;
+    for (int k : kinds) {
+        if (std::find(each.begin(), each.end(), k) == each.end()) each.push_back(k);
+        n = std::max(n, sizeOf(k));
+    }
+    // a small one of each, read back to see which colours are in it
+    constexpr int kSmall = 256;
+    std::vector<Fit> fits;
+    for (int k : each) {
+        Ref<ID3D11RenderTargetView> c, h;
+        View cs, hs;
+        std::vector<u8> px(size_t(kSmall) * kSmall * 4, 128);
+        if (target(dev_, kSmall, DXGI_FORMAT_R8G8B8A8_UNORM, false, c, cs) && target(dev_, kSmall, DXGI_FORMAT_R32_FLOAT, false, h, hs)) {
+            const SurfaceCb cb{float(k), float(kSmall), unitsOf(k), 1, {}, {}, {}, {}};
+            pass(surface_.p, {c.p, h.p}, kSmall, kSmall, &cb, sizeof cb);
+            Ref<ID3D11Resource> from;
+            c->GetResource(&from);
+            D3D11_TEXTURE2D_DESC t{};
+            t.Width = t.Height = UINT(kSmall);
+            t.MipLevels = t.ArraySize = t.SampleDesc.Count = 1;
+            t.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            t.Usage = D3D11_USAGE_STAGING;
+            t.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            Ref<ID3D11Texture2D> back;
+            D3D11_MAPPED_SUBRESOURCE m;
+            if (SUCCEEDED(dev_->CreateTexture2D(&t, nullptr, &back))) {
+                ctx_->CopyResource(back.p, from.p);
+                if (SUCCEEDED(ctx_->Map(back.p, 0, D3D11_MAP_READ, 0, &m))) {
+                    for (size_t y = 0; y < size_t(kSmall); y++)
+                        memcpy(&px[y * kSmall * 4], static_cast<const u8*>(m.pData) + y * m.RowPitch, size_t(kSmall) * 4);
+                    ctx_->Unmap(back.p, 0);
+                }
+            }
+        }
+        fits.push_back(fitPlane(px));
+        p.pair |= !fits.back().good;
+        p.shiny |= fits.back().shine > 0.145f;
+    }
+    p.shiny |= p.pair;
+    const UINT per = p.pair ? 2 : 1;
+    D3D11_TEXTURE2D_DESC t{};
+    t.Width = t.Height = UINT(n);
+    t.ArraySize = UINT(each.size()) * per;
+    t.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    t.SampleDesc.Count = 1;
+    t.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    t.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    Ref<ID3D11Texture2D> tex;
+    Ref<ID3D11RenderTargetView> c, h;
+    View cs, hs;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format = t.Format;
+    sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    sv.Texture2DArray.MipLevels = UINT(-1);
+    sv.Texture2DArray.ArraySize = t.ArraySize;
+    if (FAILED(dev_->CreateTexture2D(&t, nullptr, &tex)) || FAILED(dev_->CreateShaderResourceView(tex.p, &sv, &p.tex))
+        || !target(dev_, n, DXGI_FORMAT_R8G8B8A8_UNORM, false, c, cs) || !target(dev_, n, DXGI_FORMAT_R32_FLOAT, false, h, hs)) {
+        p.tex = {};
+        return p;
+    }
+    for (size_t i = 0; i < each.size(); i++) {
+        const Fit& f = fits[i];
+        SurfaceCb cb{float(each[i]), float(n), unitsOf(each[i]), 1, {}, {}, {}, {}};
+        std::copy(f.a, f.a + 4, cb.a);
+        std::copy(f.b, f.b + 4, cb.b);
+        cb.o[0] = f.o[0];
+        cb.o[1] = f.o[1];
+        cb.o[2] = p.pair;
+        pass(surface_.p, {c.p, h.p}, n, n, &cb, sizeof cb);
+        for (UINT k = 0; k < per; k++) {
+            D3D11_RENDER_TARGET_VIEW_DESC rv{};
+            rv.Format = t.Format;
+            rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+            rv.Texture2DArray.FirstArraySlice = UINT(i) * per + k;
+            rv.Texture2DArray.ArraySize = 1;
+            Ref<ID3D11RenderTargetView> to;
+            if (SUCCEEDED(dev_->CreateRenderTargetView(tex.p, &rv, &to)))
+                pass(k ? bent_.p : packed0_.p, {to.p}, n, n, &cb, sizeof cb, {cs.p, hs.p});
+        }
+        for (size_t w = 0; w < 3; w++) {
+            if (kinds[w] != each[i]) continue;
+            auto& s = p.slot[w];
+            s.slice = int(UINT(i) * per);
+            std::copy(f.mean, f.mean + 3, s.mean);
+            if (p.pair)
+                for (size_t g = 0; g < 3; g++) s.k[g + 1][g] = 1;
+            else
+                memcpy(s.k, f.k, sizeof s.k);
+            if (p.pair) s.k[0][3] = 1;
+        }
+    }
+    ctx_->GenerateMips(p.tex.p);
+    return p;
+}
+
 void Scenery::paintSurface(ID3D11RenderTargetView* to, int n, int k, const float tint[4]) {
     Ref<ID3D11RenderTargetView> c, h;
     View colour, high;
     if (!target(dev_, n, DXGI_FORMAT_R8G8B8A8_UNORM, false, c, colour) || !target(dev_, n, DXGI_FORMAT_R32_FLOAT, false, h, high)) return;
     const float show = k == 13 || k == 21 ? 24.0f : k == 8 || k == 20 || k == 17 ? 192.0f : 96.0f;
-    const SurfaceCb cb{float(k), float(n), unitsOf(k), std::min(show / unitsOf(k), 1.0f), {tint[0], tint[1], tint[2], tint[3]}};
+    const SurfaceCb cb{float(k), float(n), unitsOf(k), std::min(show / unitsOf(k), 1.0f), {tint[0], tint[1], tint[2], tint[3]}, {}, {}, {}};
     pass(surface_.p, {c.p, h.p}, n, n, &cb, sizeof cb);
     pass(view_.p, {to}, n, n, &cb, sizeof cb, {colour.p, high.p});
 }

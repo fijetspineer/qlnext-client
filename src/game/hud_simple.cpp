@@ -42,12 +42,13 @@ void ClientGame::hudSimple(double t, bool playing) {
             say(19.4f, u.W - 23, 128.6f, clients_[size_t(hurtBy_)].name, fade({238, 238, 238, 255}, std::min(1.0, (10000 - age) / 500)), 2);
         // ---- health in the middle; armour and ammunition only where they exist ----
         const int hp = p.stats[STAT_HEALTH], ar = p.stats[STAT_ARMOR], w = p.weapon;
-        if (hp > 0) say(80.4f, cx + 2, 958, std::to_string(hp), hp > 25 ? kWhite : Color{255, 64, 56, 255}, 1);
+        if (hp > 0 && !eyes) say(80.4f, cx + 2, 958, std::to_string(hp), hp > 25 ? kWhite : Color{255, 64, 56, 255}, 1);
         if (hp > 0 && ar > 0) say(80.4f, cx + 300, 958, std::to_string(ar), {150, 230, 140, 255}, 1);
-        if (hp > 0 && w > WP_GAUNTLET && w < WP_COUNT && p.ammo[w] >= 0 && !lgHud_)
+        if (hp > 0 && w > WP_GAUNTLET && w < WP_COUNT && p.ammo[w] >= 0 && !lgHud_ && !eyes)
             say(80.4f, cx - 300, 958, std::to_string(p.ammo[w]), p.ammo[w] > 5 ? Color{255, 226, 130, 255} : Color{255, 64, 56, 255}, 1);
     } else if (net.live)
         say(24, cx, 92, "Watching. Fire follows a player, Escape opens the menu.", {226, 226, 226, 255}, 1);
+    if (eyes) say(24, cx, 92, clients_[size_t(p.clientNum & 63)].name + (eyesSeen ? "^7's view" : "^7 is not in sight of this recording"), kWhite, 1);
     if (playing && (p.pm_flags & PMF_FOLLOW)) say(24, cx, 92, "Following " + clients_[size_t(p.clientNum & 63)].name, kWhite, 1);
     // ---- the connection: ping as a green hill, red where something was lost ----
     if (net.live && con_.find("cg_lagometer")->i) {

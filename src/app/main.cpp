@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include "app/input.h"
 #include "game/cgame.h"
+#include "game/eyes.h"
 #include "net/demo.h"
 #include "app/update.h"
 #include "net/people.h"
@@ -54,7 +55,7 @@ struct App : MessageSink {
     std::string ql, home, exeDir;
     SettingsStore store;
     bool keep = false;   // the settings file is written
-    bool quit = false, active = true, noGrab = false;
+    bool quit = false, active = true, noGrab = false, measuring = false;
     enum Mode { Menu, Live, Demo } mode = Menu;
     enum Overlay { None, MenuOv, ConsoleOv, ChatOv } overlay = MenuOv;
     std::string typed, chatCmd = "say";
@@ -80,6 +81,8 @@ struct App : MessageSink {
     // demo timeline: every frag of the watched player, found by reading the file once in the background
     struct Mark { int time; bool frag; };
     std::vector<Mark> marks;
+    std::map<int, int> lates;   // how late everybody saw the one who recorded, under marksM like the marks
+    Eyes eyes;
     std::mutex marksM;
     std::thread marker;
     std::atomic<bool> markStop{false};
@@ -400,6 +403,7 @@ struct App : MessageSink {
         C("demo_seek", "demo_seek <seconds>", [&](auto& a) {
             if (a.size() > 1) seekDemo(demoTime + atof(a[1].c_str()) * 1000);
         });
+        C("demo_eyes", "a replay through the eyes of your opponent and back", [&](auto&) { switchEyes(); });
         C("demo_pause", "", [&](auto&) { demoPaused = !demoPaused; });
         C("demo_speed", "", [&](auto& a) {
             if (a.size() > 1) demoSpeed = std::clamp(atof(a[1].c_str()), 0.05, 16.0);
@@ -485,7 +489,29 @@ struct App : MessageSink {
     }
 
     void onServerCommand(int, const std::string& s) override { game->serverCommand(s); }
-    void onSnapshot(const Snapshot& s) override { game->addSnapshot(s); }
+    void onSnapshot(const Snapshot& s) override { showSnapshot(s); }
+
+    void showSnapshot(const Snapshot& s) {
+        if (mode != Demo || eyes.who() < 0) { game->addSnapshot(s); return; }
+        game->addSnapshot(eyes.through(s));
+        game->eyesSeen = eyes.seen();
+    }
+
+    // Between your view and that of whoever you are fighting.
+    void switchEyes() {
+        if (mode != Demo) return;
+        int who = -1;
+        if (eyes.who() < 0 && (who = game->facing()) < 0) { ui.toast("Nobody to look through right now", theme::dim); return; }
+        int late = 60;
+        {
+            std::lock_guard l(marksM);
+            if (auto i = lates.find(who); i != lates.end()) late = i->second;
+        }
+        eyes.watch(who, late);
+        game->eyes = who >= 0;
+        game->lateMost = who >= 0 ? 200 : 80;
+        seekDemo(demoTime, true);
+    }
 
     std::string userinfo() {
         std::string n = name->value.empty() ? steam.personaName() : name->value;
@@ -575,6 +601,9 @@ struct App : MessageSink {
             if (pages.page == ::Menu::Match) pages.open(::Menu::Play);
         }
         mode = Menu;
+        eyes.watch(-1, 0);
+        game->eyes = false;
+        game->lateMost = 80;
         tell(why, why != "Demo finished.");
     }
 
@@ -591,6 +620,9 @@ struct App : MessageSink {
         demoTime = demo.first;
         demoPaused = false;
         demoSpeed = 1;
+        eyes.watch(-1, 0);
+        game->eyes = false;
+        game->lateMost = 80;
         pages.notice.clear();
         findMarks(p);
     }
@@ -600,6 +632,7 @@ struct App : MessageSink {
         if (marker.joinable()) marker.join();
         std::lock_guard l(marksM);
         marks.clear();
+        lates.clear();
     }
 
     void findMarks(const std::string& file) {
@@ -611,8 +644,10 @@ struct App : MessageSink {
             struct Find : MessageSink {
                 std::map<int, int> seen;   // an event stays in several updates; it counts once
                 std::vector<Mark> out;
+                LateFinder late;
 
                 void onSnapshot(const Snapshot& s) override {
+                    late.add(s);
                     for (auto& e : s.entities) {
                         if (e.eType != ET_EVENTS + 58) continue;
                         const auto it = seen.find(e.number);
@@ -624,8 +659,9 @@ struct App : MessageSink {
                 }
             } f;
             while (!markStop && d.next(f)) {}
+            auto late = f.late.find();
             std::lock_guard l(marksM);
-            if (!markStop) marks = std::move(f.out);
+            if (!markStop) { marks = std::move(f.out); lates = std::move(late); }
         });
     }
 
@@ -644,10 +680,10 @@ struct App : MessageSink {
         if (to >= 0) seekDemo(to);
     }
 
-    void seekDemo(double t) {
+    void seekDemo(double t, bool again = false) {   // again: even if it is right here
         if (mode != Demo) return;
         t = std::clamp(t, double(demo.first), double(demo.last) - 100);
-        if (t < demoTime || t > demoTime + 2000) {
+        if (again || t < demoTime || t > demoTime + 2000) {
             demo.rewind();
             struct Skip : MessageSink {
                 App* a;
@@ -661,7 +697,7 @@ struct App : MessageSink {
                 }
 
                 void onSnapshot(const Snapshot& s) override {
-                    if (s.serverTime >= upTo - 100) a->game->addSnapshot(s);
+                    if (s.serverTime >= upTo - 400) a->showSnapshot(s);
                     last = s.serverTime;
                 }
 
@@ -828,6 +864,7 @@ struct App : MessageSink {
                 if (e.key == "LEFTARROW") { seekDemo(demoTime - 5000); continue; }
                 if (e.key == "N") { seekFrag(1); continue; }
                 if (e.key == "P") { seekFrag(-1); continue; }
+                if (e.key == "E") { switchEyes(); continue; }
                 if (e.key == "UPARROW") { demoSpeed = std::min(demoSpeed * 2, 16.0); continue; }
                 if (e.key == "DOWNARROW") { demoSpeed = std::max(demoSpeed / 2, 0.0625); continue; }
             }
@@ -951,7 +988,7 @@ struct App : MessageSink {
         if (static i64 asked = 0; game->showAcc && mode == Live && nowNs() - asked > 1000000000LL) { asked = nowNs(); live.command("acc"); }
         game->showChat = overlay == ChatOv || input.held(ACT_CHAT);
         game->net.live = mode == Live;
-        priority.playing(active && mode == Live);
+        priority.playing((active && mode == Live) || measuring);
         waitForSlot();
         if (game->attention) {   // something needs you while another window is in front
             game->attention = false;
@@ -1397,6 +1434,13 @@ struct App : MessageSink {
                 ui.box({X(m.time) - 1, m.frag ? y + 14 : y + 33, 3, 12}, m.frag ? theme::accent : theme::mute);
         }
         ui.box({X(demoTime) - 3, y + 18, 6, 23}, theme::hi);
+        ui.box({20, y - 50, 288, 44}, theme::a(theme::bg, 240), theme::round);
+        ui.pressed = click;
+        if (const int v = ui.segments({24, y - 46, 280, 36}, {"Your view", "Their view  (E)"}, eyes.who() >= 0); v >= 0 && (v == 1) != (eyes.who() >= 0)) {
+            click = false;
+            switchEyes();
+            return;
+        }
         const Rect line{x - 8, y, w + 16, 58};
         if (ui.hot(line)) {
             const double at = demo.first + len * double(std::clamp((ui.at().x - x) / w, 0.0f, 1.0f));
@@ -1616,13 +1660,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         };
         if (std::string au = a.home + "/configs/autoexec.cfg"; stdfs::exists(au, ec)) a.con.exec("exec \"" + au + "\"");
     }
-    double benchSecs = 0;
+    double benchSecs = 0;   // measures in fullscreen like in a match; --window: in a small one that leaves you alone
+    bool benchWindow = false;
     std::string run;
     for (size_t i = 0; i < args.size(); i++) {
         if (args[i] == "--bench" && i + 1 < args.size()) {
             benchSecs = atof(args[++i].c_str());
-            a.noGrab = true;
-        } else if (args[i] == "--shot" && i + 1 < args.size())
+            a.noGrab = a.measuring = true;
+        } else if (args[i] == "--window")
+            benchWindow = true;
+        else if (args[i] == "--passes")
+            a.r.stats.passes = true;
+        else if (args[i] == "--shot" && i + 1 < args.size())
             run = args[++i];
         else if (args[i] == "--home")
             i++;
@@ -1644,7 +1693,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     int w = mi.rcMonitor.right - mi.rcMonitor.left, h = mi.rcMonitor.bottom - mi.rcMonitor.top;
     DWORD st = WS_POPUP | WS_VISIBLE;
     int x = mi.rcMonitor.left, y = mi.rcMonitor.top;
-    if (benchSecs > 0) a.con.set("r_fullscreen", "0");
+    if (benchSecs > 0) a.con.set("r_fullscreen", benchWindow ? "0" : "1");
     a.full = a.I("r_fullscreen");
     if (!a.full) {
         st = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
@@ -1661,10 +1710,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             if (most) st |= WS_MAXIMIZE;
         }
     }
-    if (benchSecs > 0) st &= ~DWORD(WS_VISIBLE);
-    a.wnd = CreateWindowExW(benchSecs > 0 ? WS_EX_NOACTIVATE : 0, L"qlnext", L"qlnext", st, x, y, w, h, nullptr,
+    const bool quiet = benchSecs > 0 && benchWindow;
+    if (quiet) st &= ~DWORD(WS_VISIBLE);
+    a.wnd = CreateWindowExW(quiet ? WS_EX_NOACTIVATE : benchSecs > 0 ? WS_EX_TOPMOST : 0, L"qlnext", L"qlnext", st, x, y, w, h, nullptr,
         nullptr, inst, nullptr);
-    if (benchSecs > 0) ShowWindow(a.wnd, SW_SHOWNOACTIVATE);
+    if (quiet) ShowWindow(a.wnd, SW_SHOWNOACTIVATE);
+    if (benchSecs > 0 && !quiet) SetForegroundWindow(a.wnd);
     RECT c;
     GetClientRect(a.wnd, &c);
     a.applyRender(true);
@@ -1697,7 +1748,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     a.priority.start();
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     i64 last = nowNs(), next = last, start = last;
-    std::vector<double> ft, wait;
+    std::vector<double> ft;
+    double spent[5] = {}, card = 0;   // game, building the picture, handing it over, waiting, everything else
+    std::vector<float> cards;
+    double parts[7] = {};   // --passes: what the card spends its time on
     bool shot = false;
     while (!a.quit) {
         const i64 loopAt = nowNs();
@@ -1758,7 +1812,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         }
         if (benchSecs > 0) {
             double t = double(now - start) / 1e9;
-            if (t > 2) ft.push_back(ms);
+            if (t > 3) {
+                ft.push_back(ms);
+                const auto& q = a.r.stats;
+                spent[0] += q.gameMs;
+                spent[1] += q.cpuMs - q.gameMs;
+                spent[2] += q.flipMs;
+                spent[3] += q.presentMs;
+                spent[4] += ms;
+                card += q.gpuMs;
+                if (ft.size() % 16 == 0) cards.push_back(float(q.gpuMs));
+                for (int i = 0; i < 7; i++) parts[i] += double(q.part[i]);
+            }
             if (const size_t at = run.find('#'); at != run.npos) {   // a series, one every second
                 static int taken = 0;
                 if (t > 6 + taken && taken < 40) { a.autoShot = run; a.autoShot.replace(at, 1, std::to_string(taken++)); }
@@ -1771,10 +1836,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         for (double v : ft) sum += v;
         std::sort(ft.begin(), ft.end());
         auto q = [&](double k) { return ft[size_t(double(ft.size() - 1) * k)]; };
-        logf("bench: picture path %d (1 straight to the screen, 0 through the desktop), sound %s", a.r.presentPath(),
-            a.audio.timing().c_str());
-        logf(
-            "bench: %zu frames, %.0f fps average, frame time p50 %.3f p99 %.3f p99.9 %.3f max %.2f ms; cpu " "%.2f gpu %.2f ms, mouse read to picture %.2f ms; mouse reports %d/s", ft.size(), 1000.0 * double(ft.size()) / sum, q(0.5), q(0.99), q(0.999), ft.back(), a.r.stats.cpuMs, a.r.stats.gpuMs, a.r.stats.delayMs, a.input.reportRate());
+        auto low = [&](double part) {   // fps of the slowest part of all frames
+            const size_t n = std::max(size_t(double(ft.size()) * part), size_t(1));
+            double s = 0;
+            for (size_t i = ft.size() - n; i < ft.size(); i++) s += ft[i];
+            return 1000.0 * double(n) / s;
+        };
+        const double n = double(ft.size());
+        std::sort(cards.begin(), cards.end());
+        logf("bench: %dx%d %s, sound %s", a.r.width(), a.r.height(), benchWindow ? "in a window" : "fullscreen", a.audio.timing().c_str());
+        logf("bench: %.0f fps average, 1%% low %.0f, 0.1%% low %.0f; frame time p50 %.4f p99 %.3f p99.9 %.3f max %.2f ms in %zu frames",
+            1000.0 * n / sum, low(0.01), low(0.001), q(0.5), q(0.99), q(0.999), ft.back(), ft.size());
+        logf("bench: a frame: game %.4f, building %.4f, handing over %.4f, waiting %.4f, rest %.4f ms; the card drew for %.4f ms (p99 %.3f)",
+            spent[0] / n, spent[1] / n, spent[2] / n, spent[3] / n, (spent[4] - spent[0] - spent[1] - spent[2] - spent[3]) / n, card / n,
+            cards.empty() ? 0.0 : double(cards[size_t(double(cards.size() - 1) * 0.99)]));
+        if (a.r.stats.passes)
+            logf("bench: on the card: depth %.4f, map %.4f, players and effects %.4f, silhouettes %.4f, outlines %.4f, final picture %.4f, interface %.4f ms; %d draws",
+                parts[0] / n, parts[1] / n, parts[2] / n, parts[3] / n, parts[4] / n, parts[5] / n, parts[6] / n, a.r.stats.draws);
     }
     ClipCursor(nullptr);
     a.stopMarks();

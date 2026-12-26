@@ -33,10 +33,10 @@ int main(int argc, char** argv) {
         {"PsMegaDilate", "ps_5_0", {}},
         {"PsMegaSolid", "ps_5_0", {"DIRECT", "FAST"}},
         {"PsSky", "ps_5_0", {"DIRECT"}},
-        {"PsSkyFlat", "ps_5_0", {"DIRECT"}},
-        {"PsSkyCube", "ps_5_0", {"DIRECT"}},
-        {"PsSkyView", "ps_5_0", {"DIRECT"}},
-        {"PsMaterial", "ps_5_0", {"TEXTURED", "LIGHTMAP", "DIRECT", "FAST"}},
+        {"PsSkyView", "ps_5_0", {"DIRECT", "FAST"}},
+        {"PsMaterial", "ps_5_0", {"LIGHTMAP", "DIRECT", "FAST"}},
+        {"VsLaid", "vs_5_0", {"PLACED"}},
+        {"PsLaid", "ps_5_0", {"LIGHTMAP", "GLOSS", "PAIR", "DIRECT", "FAST"}},
         {"PsSwatch", "ps_5_0", {}},
         {"VsPoly", "vs_5_0", {}},
         {"VsUi", "vs_5_0", {}},
@@ -60,13 +60,13 @@ int main(int argc, char** argv) {
         entries = {{"VsSky", "vs_5_0", {}}, {"PsSkyDay", "ps_5_0", {}}, {"PsSkyNight", "ps_5_0", {}}, {"PsSkySpace", "ps_5_0", {}},
             {"PsSkyHole", "ps_5_0", {}}, {"PsSkyPlain", "ps_5_0", {}}, {"PsSkyNoise", "ps_5_0", {}}};
     if (file.ends_with("surfaces.hlsl"))
-        entries = {{"PsSurface", "ps_5_0", {}}, {"PsSurfaceBent", "ps_5_0", {}}, {"PsSurfaceView", "ps_5_0", {}}};
+        entries = {{"PsSurface", "ps_5_0", {}}, {"PsSurfaceBent", "ps_5_0", {}}, {"PsSurfaceView", "ps_5_0", {}}, {"PsSurfacePacked", "ps_5_0", {}}};
     for (auto& e : entries) {
         const size_t versions = size_t(1) << e.switches.size();
         std::string table = std::string("static const ShaderCode k") + e.name + "[] = {";
         for (size_t v = 0; v < versions; v++) {
             std::vector<D3D_SHADER_MACRO> macros;
-            for (auto n : {"DIRECT", "TEXTURED", "LIGHTMAP", "RELIEF", "MODEL", "BOTH", "FAST"}) {
+            for (auto n : {"DIRECT", "TEXTURED", "LIGHTMAP", "RELIEF", "MODEL", "BOTH", "FAST", "PLACED", "GLOSS", "PAIR"}) {
                 const char* value = "0";
                 for (size_t i = 0; i < e.switches.size(); i++)
                     if (!strcmp(e.switches[i], n) && (v >> (e.switches.size() - 1 - i) & 1)) value = "1";

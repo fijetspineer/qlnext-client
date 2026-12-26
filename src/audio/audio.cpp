@@ -126,6 +126,33 @@ struct Audio::Impl {
     u32 frameNo = 0;
     float volume = 0.5f, groups[SND_GROUPS] = {1, 1, 1, 1, 1, 1, 1, 1};
     bool headphones = false, offline = false;
+    // The held tone. The game thread writes `asked` under cmdM, the mixer keeps its own copy.
+    struct Held { i64 until = 0; float hz = 520, vol = 0; bool bright = false; } asked, held;
+    float heldGain = 0, heldHz = 520, heldVol = 0;
+    double heldPhase = 0;
+    std::atomic<i64> rendered{0};   // without a device this is the clock
+    i64 clock() const { return offline ? rendered * 1000000000LL / std::max(int(rate), 1) : nowNs(); }
+
+    void mixHeld(float* out, UINT32 n) {
+        const i64 now = clock();
+        if (heldGain <= 0 && now >= held.until) return;
+        const double step = 1e9 / double(rate);
+        const float up = 1 / (0.0012f * float(rate)), down = 1 / (0.005f * float(rate));   // no clicks at either end
+        for (UINT32 i = 0; i < n; i++) {
+            const bool on = double(now) + i * step < double(held.until);
+            if (on && heldGain <= 0) { heldPhase = 0; heldHz = held.hz; heldVol = held.vol; }
+            heldGain = std::clamp(heldGain + (on ? up : -down), 0.0f, 1.0f);
+            if (heldGain <= 0) continue;
+            heldHz += (held.hz - heldHz) * 0.0012f;   // glides, so a rising streak does not click
+            heldVol += (held.vol - heldVol) * 0.0012f;
+            heldPhase += double(heldHz) / double(rate);
+            heldPhase -= std::floor(heldPhase);
+            const float a = float(heldPhase) * 6.2831853f;
+            const float s = held.bright ? (std::sin(a) + 0.5f * std::sin(2 * a) + 0.34f * std::sin(3 * a) + 0.2f * std::sin(4 * a)) * 0.15f
+                : (std::sin(a) + 0.16f * std::sin(2 * a) + 0.05f * std::sin(3 * a)) * 0.24f;
+            for (int c = 0; c < std::min(channels, 2); c++) out[i * UINT32(channels) + UINT32(c)] += s * heldGain * heldVol;
+        }
+    }
     std::atomic<int> active{0}, blocks{0}, misses{0};
     std::atomic<double> margin{2.5};
     IMMDevice* dev = nullptr;
@@ -245,6 +272,7 @@ struct Audio::Impl {
             headphones = staged.headphones;
             for (int i = 0; i < SND_GROUPS; i++) groups[i] = staged.groups[i];
             frameNo = staged.frameNo;
+            held = asked;
             localCmds.swap(pendingCmds);
         }
         for (const Cmd& c : localCmds) {
@@ -371,6 +399,8 @@ struct Audio::Impl {
             }
             if (loopExpired) s.alive = false;
         }
+        mixHeld(out, n);
+        rendered += n;
         for (UINT32 i = 0; i < n; i++) {
             float a = 0;
             for (int c = 0; c < std::min(channels, 2); c++)
@@ -680,6 +710,18 @@ void Audio::playLocal(int s, float vol, int group, float pitch) {
     d->pendingCmds.push_back({Impl::Cmd::PlayLocal, s, -1, 0, group, {}, vol, std::clamp(pitch, 0.25f, 4.0f), nowNs(), d->renderFrameNo});
 }
 
+void Audio::hold(float hz, float vol, double ms, bool bright) {
+    if (!(d->run || d->offline)) return;
+    if (heard) ++(*heard)[-1000000];
+    std::lock_guard k(d->cmdM);
+    d->asked = {d->clock() + i64(ms * 1e6), std::clamp(hz, 60.0f, 6000.0f), std::max(vol * groups[SND_FEEDBACK], 0.0f), bright};
+}
+
+void Audio::release() {
+    std::lock_guard k(d->cmdM);
+    d->asked.until = std::min(d->asked.until, d->clock());
+}
+
 void Audio::loop(int s, Vec3 pos, int ent, float vol, int group) {
     // a muted loop is not started, and a running one fades out
     if (s < 0 || !(d->run || d->offline) || groups[group] <= 0 || vol <= 0) return;
@@ -722,6 +764,7 @@ void Audio::stopAll() {
     for (auto& lc : d->loopCache) lc.at = 0;
     std::lock_guard k(d->cmdM);
     if (d->pendingCmds.size() > 4096) d->pendingCmds.clear();   // no sound device takes them right now
+    d->asked.until = 0;
     d->pendingCmds.push_back({Impl::Cmd::StopAll});
 }
 

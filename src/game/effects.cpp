@@ -134,12 +134,12 @@ void ClientGame::hitbox(Vec3 o, float top, Color c) {
 // ------------------------------------------------------------------------------------------------------------
 // The player a straight shot would hit right now, exactly as drawn; -1 for nobody or a teammate.
 int ClientGame::shotTarget(Vec3 eye, Vec3 dir, float range) const {
-    if (!cur_) return -1;
+    if (!cur_ || !others_) return -1;
     Trace tr;
     map_.trace(tr, eye, eye + dir * range, {}, {}, MASK_SHOT);
     float best = tr.fraction * range;
     int who = -1;
-    for (auto& e : cur_->entities)
+    for (auto& e : others_->entities)
         if (e.eType == ET_PLAYER && !(e.eFlags & i32(EF_DEAD)) && e.number != pred_.clientNum) {
             const float q = rayPlayer(eye, dir, range, ents_[size_t(e.number)].origin,
                 e.solid ? float((e.solid >> 16) & 255) - 32 : 32);
@@ -166,7 +166,10 @@ void ClientGame::guessHit(double t) {
     const int who = shotTarget(aimEye_, aimDir_, w == WP_LIGHTNING ? 768.0f : 8192.0f);
     if (w == WP_LIGHTNING) guessStreak_ = who >= 0 ? guessStreak_ + 1 : 0;
     if (w == WP_LIGHTNING) aim.shot(who >= 0);
-    if (who < 0) return;
+    if (who < 0) {
+        if (w == WP_LIGHTNING && con_.find("cg_hitTiming")->i && guessing_) audio_.release();
+        return;
+    }
     const bool play = con_.find("cg_hitTiming")->i && guessing_;
     guesses_.push_back({t, play});
     if (play) { soundStreak_ = guessStreak_; hitFeedback(w == WP_RAILGUN ? 80 : 6, t, who); }
@@ -175,8 +178,8 @@ void ClientGame::guessHit(double t) {
 // Feeds the aim report with the picture the player really had: drawn target, drawn view.
 void ClientGame::recordAim(double t) {
     const int who = fights.active() ? fights.opponent() : -1;
-    if (who < 0 || !cur_ || pred_.weapon != WP_LIGHTNING || !(pred_.eFlags & i32(EF_FIRING))) return;
-    for (auto& e : cur_->entities)
+    if (who < 0 || !others_ || pred_.weapon != WP_LIGHTNING || !(pred_.eFlags & i32(EF_FIRING))) return;
+    for (auto& e : others_->entities)
         if (e.eType == ET_PLAYER && e.clientNum == who && !(e.eFlags & i32(EF_DEAD))) {
             aim.sample(t, aimEye_, aimDir_, ents_[size_t(e.number)].origin);
             return;
@@ -194,6 +197,10 @@ void ClientGame::hitArrival(const Snapshot& s) {
     const bool same = arrivedClient_ == p.clientNum;
     arrivedHits_ = p.persistant[PERS_HITS];
     arrivedClient_ = p.clientNum;
+    bool fired = false;
+    for (int i = std::max(arrivedSeq_, p.eventSequence - 2); i < p.eventSequence; i++) fired |= (p.events[i & 1] & 255) == EV_FIRE;
+    arrivedSeq_ = p.eventSequence;
+    if (same && fired && d <= 0 && hitsAtArrival(p) && !(con_.find("cg_hitTiming")->i && guessing_)) audio_.release();   // the server says: missed
     while (!guesses_.empty() && (now_ - guesses_.front().at > net.ping + 250 || guesses_.front().at > now_ + 50)) {
         guesses_.pop_front();
         trust_ -= trust_ * 0.05f;
@@ -254,6 +261,21 @@ void ClientGame::mixer() {
         {SND_OTHER, "s_other"}
     };
     for (auto& [k, n] : g) audio_.groups[k] = std::clamp(con_.find(n)->f, 0.0f, 2.0f);
+    if (toneTry_ > 0) {   // trying it out in the settings: a second of hits with a few misses
+        static const char* shots = "xxxxxxx.xxxxx..xxxxxxx";
+        const double age = nsToMs(nowNs()) - toneTry_;
+        const int k = int(age / 50);
+        if (k >= 22)
+            toneTry_ = 0;
+        else if (k != toneAt_) {
+            toneAt_ = k;
+            soundStreak_ = shots[k] == 'x' ? soundStreak_ + 1 : 0;
+            if (shots[k] == 'x')
+                playHit(6);
+            else
+                audio_.release();
+        }
+    }
 }
 
 int ClientGame::feedbackSound(const char* var, const char* original) {
@@ -287,8 +309,16 @@ void ClientGame::playHit(int dmg) {
         pitch *= std::clamp(1.25f - float(dmg) * 0.006f, 0.6f, 1.25f);
     else if (p == 2)
         pitch *= 1 + 0.03f * float(std::min(soundStreak_, 25));
-    audio_.playLocal(feedbackSound("cg_hitSound", original.c_str()),
-        std::clamp(con_.find("cg_hitVolume")->f, 0.0f, 3.0f), SND_FEEDBACK, pitch);
+    const float volume = std::clamp(con_.find("cg_hitVolume")->f, 0.0f, 3.0f);
+    if (const int tone = con_.find("cg_hitTone")->i; tone > 0 && dmg <= 12 && (pred_.weapon == WP_LIGHTNING || previewing_ || toneTry_ > 0)) {
+        // The gun fires every 50 ms and a miss cuts the tone at once (see release), so it may last well past the next hit.
+        // An opponent's misses are not in a recording: seen through their eyes it lasts just long enough to reach the next
+        // hit, which is what the mixer works ahead plus how unevenly hits arrive.
+        const int apart = cur_ && nxt_ ? std::clamp(nxt_->serverTime - cur_->serverTime, 4, 25) : 8;
+        audio_.hold(520 * pitch, volume, eyes ? 52 + std::min(audio_.blockMs(), 12.0) + apart : 95, tone == 2);
+        return;
+    }
+    audio_.playLocal(feedbackSound("cg_hitSound", original.c_str()), volume, SND_FEEDBACK, pitch);
 }
 
 void ClientGame::playKill() {
