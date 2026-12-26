@@ -111,10 +111,13 @@ Shots are not tested against the 30-unit box that movement uses. `g_playerCylind
 capsule traces, and the engine turns every player into two shapes (`0x4c6bd0`):
 
 * a vertical cylinder over the full height of the box (-24 to 32, 16 when crouched) with radius 15 x `sv_cylinderScale`,
-  1.1 by default, so 16.5. Its flat top and bottom are never tested;
+  1.1 by default, so 16.5. Its flat top and bottom count as well, which only shows when you shoot steeply up or down;
 * a sphere of radius 15 x 0.7 = 10.5 centred on the top of the box. A hit there is marked separately (`contents | 0x400`).
 
 Both settings live on the server and are not sent to clients, so a server that changes them cannot be recognised.
+
+Checked with 774 lightning shots on a local server through a relay (49 ms ping), each compared with the server's own count: 754
+agree. Without the flat ends it is 745, with a width of 15 it is 746 and with 18 it is 744.
 
 ## Lightning gun: what you see and when
 
@@ -142,6 +145,11 @@ Checked with `truth=2`: on the target in 96% of 270 hits. Their health is never 
 ## Bugs found and fixed in this client
 
 * Flicker online: once 128 snapshots were stored, each new one dropped the player state for a frame and the view snapped.
+* Lightning gun: own shots ran on a separate clock that got ahead by 21 ms after every pause. Hit sound and crosshair were
+  decided between two real shots, and hits missed that way came a round trip late. Shots now come from the movement code, 0 to
+  3 ms from the server's.
+* Restarting after an update: Windows did not always tell the new window that it was in front. Menus took clicks, the game
+  got no keys.
 * Stairs: a step was counted in the unsent part of a tick and again in the tick itself, so the view dipped 8 units.
 * Pushing against a player: collision used the drawn position, not the server's latest one, which pulled the view back
   3-8 units on every update.

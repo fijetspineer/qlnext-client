@@ -51,17 +51,27 @@ void ClientGame::lineBeam(Vec3 a, Vec3 b, float w, Color c) {
 // the head.
 static constexpr float kBodyRadius = 15 * 1.1f, kHeadRadius = 15 * 0.7f, kFeet = -24;
 
-// Distance along a ray to a player, or negative for a miss. Like the original, the flat top and bottom do not count.
+// Distance along a ray to a player, or negative for a miss. The flat top and bottom count: somebody shot at from right below
+// is hit through the bottom (measured, see docs/ANALYSIS.md).
 float ClientGame::rayPlayer(Vec3 s, Vec3 d, float range, Vec3 o, float top) {
     const Vec3 r = s - o;
-    float best = range + 1;
+    float best = range + 1, in = 0, out = range;
     const float a = d.x * d.x + d.y * d.y, b = r.x * d.x + r.y * d.y,
         c = r.x * r.x + r.y * r.y - kBodyRadius * kBodyRadius;
-    auto level = [&](float t) { const float z = r.z + d.z * t; return z >= kFeet && z <= top; };
-    if (c < 0 && level(0)) return 0;
-    if (a > 1e-9f)
-        if (const float q = b * b - a * c; q > 0)
-            if (const float t = (-b - std::sqrt(q)) / a; t >= 0 && t <= range && level(t)) best = t;
+    if (a > 1e-9f) {
+        const float q = b * b - a * c, w = q > 0 ? std::sqrt(q) : 0;
+        if (q <= 0) out = -1;
+        in = std::max(in, (-b - w) / a);
+        out = std::min(out, (-b + w) / a);
+    } else if (c > 0)
+        out = -1;
+    if (std::fabs(d.z) > 1e-6f) {
+        const float t0 = (kFeet - r.z) / d.z, t1 = (top - r.z) / d.z;
+        in = std::max(in, std::min(t0, t1));
+        out = std::min(out, std::max(t0, t1));
+    } else if (r.z < kFeet || r.z > top)
+        out = -1;
+    if (in <= out) best = in;
     const Vec3 h = r - Vec3{0, 0, top};
     const float hb = dot(h, d), hc = dot(h, h) - kHeadRadius * kHeadRadius;
     if (hc < 0) return 0;
@@ -151,8 +161,19 @@ int ClientGame::shotTarget(Vec3 eye, Vec3 dir, float range) const {
 void ClientGame::hitFeedback(int dmg, double t, int who) {
     hitDamage_ = dmg;
     hitTime_ = t;
+    lit_ = true;
     playHit(dmg);
     if (who >= 0) ents_[size_t(who)].hitAt = t;
+}
+
+// One solid colour for as long as shots hit. It ends with the first one that misses, or when no more come: a little after the
+// next should have been there. A single shot shows for 120 ms. cg_crosshairHitTime keeps the colour longer than that.
+bool ClientGame::crossLit(double t) const {
+    const double since = t - hitTime_;
+    const int w = std::clamp(pred_.weapon, 0, 15);
+    if (since < 0) return false;
+    if (!lit_ && w == WP_LIGHTNING) return false;
+    return since < (reload_[w] <= 100 ? std::max(reload_[w], 50) + (eyes ? 25 : 35) : 120);
 }
 
 // Instant hits: the server rewinds everyone to what this screen showed when the shot was fired, so whether a beam
@@ -167,10 +188,10 @@ void ClientGame::guessHit(double t) {
     if (w == WP_LIGHTNING) guessStreak_ = who >= 0 ? guessStreak_ + 1 : 0;
     if (w == WP_LIGHTNING) aim.shot(who >= 0);
     if (who < 0) {
-        if (w == WP_LIGHTNING && con_.find("cg_hitTiming")->i && guessing_) audio_.release();
+        if (w == WP_LIGHTNING && instantHits()) missed();
         return;
     }
-    const bool play = con_.find("cg_hitTiming")->i && guessing_;
+    const bool play = instantHits();
     guesses_.push_back({t, play});
     if (play) { soundStreak_ = guessStreak_; hitFeedback(w == WP_RAILGUN ? 80 : 6, t, who); }
 }
@@ -200,7 +221,7 @@ void ClientGame::hitArrival(const Snapshot& s) {
     bool fired = false;
     for (int i = std::max(arrivedSeq_, p.eventSequence - 2); i < p.eventSequence; i++) fired |= (p.events[i & 1] & 255) == EV_FIRE;
     arrivedSeq_ = p.eventSequence;
-    if (same && fired && d <= 0 && hitsAtArrival(p) && !(con_.find("cg_hitTiming")->i && guessing_)) audio_.release();   // the server says: missed
+    if (same && fired && d <= 0 && hitsAtArrival(p) && !instantHits()) missed();   // the server says so
     while (!guesses_.empty() && (now_ - guesses_.front().at > net.ping + 250 || guesses_.front().at > now_ + 50)) {
         guesses_.pop_front();
         trust_ -= trust_ * 0.05f;
@@ -222,7 +243,9 @@ void ClientGame::hitArrival(const Snapshot& s) {
                 guesses_.pop_front();
                 trust_ += (1 - trust_) * 0.05f;
             }
-        if (fresh) {
+        // A lightning hit that looked like a miss here: now it would sound and flash a round trip late, in the middle of
+        // other shots, as if the gun was not yours.
+        if (fresh && !(p.weapon == WP_LIGHTNING && instantHits())) {
             Vec3 eye = p.origin, f;
             eye.z += float(p.viewheight);
             angleVectors(p.viewangles, &f, nullptr, nullptr);

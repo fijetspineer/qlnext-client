@@ -2,12 +2,6 @@
 #include "game/looks.h"
 #include "core/settings.h"
 
-static Color blend(Color a, Color b, float t) {
-    t = std::clamp(t, 0.0f, 1.0f);
-    auto f = [&](u8 x, u8 y) { return u8(float(x) + (float(y) - float(x)) * t + 0.5f); };
-    return {f(a.r, b.r), f(a.g, b.g), f(a.b, b.b), f(a.a, b.a)};
-}
-
 Color crosshairWheel(int i) {
     const u32 k = u32(strtoul(wheelColor(i), nullptr, 16));
     return {u8(k >> 16), u8(k >> 8), u8(k), 255};
@@ -31,18 +25,18 @@ Crosshair crosshairFromSettings(Console& c) {
     x.hitColored = hit & 1;
     x.hitPulse = hit & 2;
     x.hit = toColor(c.find("cg_crosshairHitRGB")->value, crosshairWheel(c.find("cg_crosshairHitColor")->i));
-    x.hitTime = std::max(c.find("cg_crosshairHitTime")->f, 20.0f);
+    x.hitTime = std::clamp(c.find("cg_crosshairHitTime")->f, 0.0f, 2000.0f);
     x.marker = c.find("cg_hitMarker")->i;
     return x;
 }
 
 void drawCrosshairAt(Renderer& r, const Crosshair& x, const CrosshairState& s, float cx, float cy, float zoom) {
     const double since = s.live ? s.t - s.hitAt : -1, sinceKill = s.live ? s.t - s.killAt : -1;
-    Color color = x.color;
-    if (x.hitColored && since >= 0 && since < double(x.hitTime))   // full for the first quarter, so a steady beam gives a steady colour
-        color = blend(x.color, x.hit, std::min((1 - float(since) / x.hitTime) * 1.35f, 1.0f));
+    // On or off, never in between: anything that fades starts over with every hit, 20 times a second.
+    const bool lit = s.live && (s.lit || (since >= 0 && since < double(x.hitTime)));
+    Color color = x.hitColored && lit ? x.hit : x.color;
     color.a = 255;
-    const float grow = x.hitPulse && since >= 0 ? 1 + 0.25f * float(std::exp(-since / 80)) : 1;
+    const float grow = x.hitPulse && lit ? 1.2f : 1;
     if (x.shape > CROSS_NONE && x.shape <= CROSS_PICTURES) {
         static int pics[CROSS_PICTURES + 1] = {};
         int& p = pics[x.shape];
@@ -130,7 +124,7 @@ void drawCrosshairAt(Renderer& r, const Crosshair& x, const CrosshairState& s, f
     }
     if (x.marker) {
         const bool kill = sinceKill >= 0 && sinceKill < 420;
-        const double q = kill ? sinceKill / 420 : x.marker == 1 && since >= 0 ? since / 170 : 2;
+        const double q = kill ? sinceKill / 420 : x.marker == 1 && lit ? 0 : x.marker == 1 && since >= 0 ? since / 170 : 2;
         if (q >= 1) return;
         const float m = float(r.height()) / 1080 * zoom * (kill ? 1.5f : 1), a0 = 9 * m, a1 = 18 * m;
         const u8 a = u8(255 * (1 - q * q));

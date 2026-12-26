@@ -56,6 +56,7 @@ struct App : MessageSink {
     SettingsStore store;
     bool keep = false;   // the settings file is written
     bool quit = false, active = true, noGrab = false, measuring = false;
+    i64 focusSeen = 0;
     enum Mode { Menu, Live, Demo } mode = Menu;
     enum Overlay { None, MenuOv, ConsoleOv, ChatOv } overlay = MenuOv;
     std::string typed, chatCmd = "say";
@@ -812,6 +813,22 @@ struct App : MessageSink {
         }
     }
 
+    void focus(bool on) {
+        active = on;
+        input.setFocus(on);
+        if (game) updateCapture();
+        if (on) store.reread();
+    }
+
+    // Windows does not always say when the window comes to the front, for one after an update started it: the menu took
+    // clicks, but no key and no mouse movement reached the game. So look for ourselves as well.
+    void watchFocus() {
+        if (noGrab || nowNs() - focusSeen < 50000000LL) return;
+        focusSeen = nowNs();
+        const bool front = GetForegroundWindow() == wnd;
+        if (front != active || front != input.focused()) focus(front);
+    }
+
     void handleKeys() {
         for (auto& e : input.events()) {
             if (noGrab) continue;
@@ -1500,10 +1517,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (a->keep && a->game && (w == SIZE_MAXIMIZED || w == SIZE_RESTORED)) a->windowMoved();
         return 0;
     case WM_ACTIVATE:
-        a->active = LOWORD(w) != WA_INACTIVE;
-        a->input.setFocus(a->active);
-        if (a->game) a->updateCapture();
-        if (a->active) a->store.reread();
+        a->focus(LOWORD(w) != WA_INACTIVE);
         return 0;
     case WM_ENDSESSION:
         if (w) a->save();
@@ -1718,7 +1732,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     a.wnd = CreateWindowExW(quiet ? WS_EX_NOACTIVATE : benchSecs > 0 ? WS_EX_TOPMOST : 0, L"qlnext", L"qlnext", st, x, y, w, h, nullptr,
         nullptr, inst, nullptr);
     if (quiet) ShowWindow(a.wnd, SW_SHOWNOACTIVATE);
-    if (benchSecs > 0 && !quiet) SetForegroundWindow(a.wnd);
+    if (!quiet) SetForegroundWindow(a.wnd);   // does nothing unless whoever started us may give it away
     RECT c;
     GetClientRect(a.wnd, &c);
     a.applyRender(true);
@@ -1764,6 +1778,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+        a.watchFocus();
         const i64 pumped = nowNs();
         a.r.waitForFrame();
         const i64 waited = nowNs();
@@ -1873,6 +1888,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         si.cb = sizeof si;
         PROCESS_INFORMATION pi{};
         if (CreateProcessA(a.startNext.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr, a.exeDir.c_str(), &si, &pi)) {
+            // This window stays until the new one is up, or Windows brings some other program to the front in between.
+            AllowSetForegroundWindow(pi.dwProcessId);
+            const i64 till = nowNs() + 8000000000LL;
+            auto up = [&] {
+                HWND w = nullptr;
+                while ((w = FindWindowExW(nullptr, w, L"qlnext", nullptr))) {
+                    DWORD id = 0;
+                    GetWindowThreadProcessId(w, &id);
+                    if (id == pi.dwProcessId) return bool(IsWindowVisible(w));
+                }
+                return false;
+            };
+            while (nowNs() < till && WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT && !up()) {
+                MSG m;
+                while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+                Sleep(5);
+            }
+            Sleep(100);   // for its SetForegroundWindow
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
         }

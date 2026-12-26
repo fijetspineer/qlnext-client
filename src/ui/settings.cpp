@@ -221,6 +221,8 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
                 {{"Off", "0"}, {"Colour", "1"}, {"Pulse", "2"}, {"Both", "3"}}, "cg_drawCrosshair"),
             K("Hit Colour", "Pick something far from your normal colour, so you notice it without looking.", "cg_crosshairHitRGB",
                 "cg_drawCrosshair&cg_crosshairHitStyle&!cg_crosshairHitStyle=2"),
+            N("Hit Feedback Hold", "How long it stays after your last hit. At 0 it ends with the first shot that misses.", "cg_crosshairHitTime",
+                0, 500, 10, "%.0f ms", "cg_drawCrosshair&cg_crosshairHitStyle"),
             C("Hit Marker", "Four short lines around the crosshair.", "cg_hitMarker",
                 {{"Off", "0"}, {"Hits and Kills", "1"}, {"Kills", "2"}})
         },
@@ -414,7 +416,7 @@ const std::vector<Menu::Setting>& Menu::easySettings(int t) {
             {World, {"ui_look", "r_wallMaterial", "r_sky", "r_skyColor", "r_skySeed", "r_brightness", "r_shadowLift", "r_worldSaturation"}},
             {Enemies, {"cg_forceEnemyModel", "cg_enemyStyle", "cg_enemyUpperColor", "cg_enemyOutline", "cg_enemyOutlineColor", "cg_deadBodies"}},
             {Weapons, {"cg_drawGun", "cg_beam", "cg_beamColor", "cg_beamOpacity", "cg_beamHit", "cg_lightningImpact"}},
-            {Crosshairs, {"cg_drawCrosshair", "cg_crosshairSize", "cg_crosshairRGB", "cg_crosshairHitStyle", "cg_crosshairHitRGB"}},
+            {Crosshairs, {"cg_drawCrosshair", "cg_crosshairSize", "cg_crosshairRGB", "cg_crosshairHitStyle", "cg_crosshairHitRGB", "cg_crosshairHitTime"}},
             {Hud, {"cg_hudStyle", "cg_hudPlaces", "cg_hudPlacesSimple", "cg_speedometer", "cg_drawFPS", "cg_lagometer", "cg_damagePlum", "cg_hudChat"}},
             {Sound, {"ui_sound", "s_volume", "cg_hitTone", "cg_hitVolume", "s_headphones"}},
             {Mouse, {"sensitivity", "cg_fov", "cg_zoomfov", "cg_zoomToggle", "cl_mouseAccel"}},
@@ -1125,11 +1127,13 @@ void Menu::crosshairPane(Rect o) {
     s.live = hits;
     if (ph < 1900) {
         int k = int(ph / 50);
-        while (k % 6 == 4) k--;
+        s.lit = k % 12 != 10;
+        while (k % 12 == 10) k--;
         s.hitAt = t0 + k * 50;
     } else {
         s.hitAt = ph < 2900 ? t0 + 1850 : t0 + 2900;
         if (ph >= 2900) s.killAt = t0 + 2900;
+        s.lit = ph >= 2900 && ph < 3020;
     }
     drawCrosshairAt(ui.r, crosshairFromSettings(*sh.con), s, (o.x + o.w / 2) * ui.s, (o.y + o.h * 0.5f) * ui.s, zoomCross_ ? 4.0f : 1.0f);
     const Rect strip{o.x, o.y + o.h - 52, o.w, 52};

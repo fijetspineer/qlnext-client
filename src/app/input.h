@@ -38,6 +38,7 @@ public:
         }
     }
     void setFocus(bool on) { focused_.store(on, std::memory_order_relaxed); }
+    bool focused() const { return focused_.load(std::memory_order_relaxed); }
     bool captured() const { return captured_; }
     Vec3 angles() { std::lock_guard l(m_); return ang_; }
     void setAngles(Vec3 a) { std::lock_guard l(m_); ang_ = a; }

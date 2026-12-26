@@ -224,6 +224,13 @@ static void testStore(const std::string& dir) {
     a->bind("mouse4", "+zoom");
     settle(sa, *a);
     ConfigFile f;
+    {   // the hit colour used to fade for this long, now it is held: old values start over at none
+        ConfigFile old;
+        old.version = 9;
+        old.data.vars["cg_crosshairhittime"] = old.data.own["cg_crosshairhittime"] = "90";
+        upgradeConfig(old, 0.5625f);
+        check(!old.data.vars.count("cg_crosshairhittime") && !old.data.own.count("cg_crosshairhittime"), "an old hit fade time is dropped");
+    }
     check(readConfig(p, f) && f.get("sensitivity") == "1.25" && f.data.binds["MOUSE4"] == "+zoom" && f.version == kConfigVersion
         && !f.data.vars.count("password"), "a change is saved without closing the program, passwords are not");
     int odd = 0;

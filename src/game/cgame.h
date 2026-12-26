@@ -11,6 +11,7 @@
 #include "game/aim.h"
 #include "game/predict.h"
 #include "ui/ui.h"
+#include <utility>
 #include <deque>
 #include <map>
 #include <set>
@@ -326,6 +327,10 @@ private:
             && !(client == rival_.other && now_ < rival_.otherUntil);
     }
     struct Guess { double at; bool played; };
+    bool instantHits() const { return guessing_ && con_.find("cg_hitTiming")->i; }
+    bool lit_ = false;   // the last shot hit: the crosshair keeps its hit colour until one misses
+    void missed() { lit_ = false; audio_.release(); }
+    bool crossLit(double t) const;
     std::deque<Guess> guesses_;
     float trust_ = 0.9f;
     bool guessing_ = true;
@@ -452,7 +457,8 @@ private:
     Vec3 lastPredOrg_;
     int lastPredTime_ = 0;
     double stepTime_ = 0;
-    double nextShot_ = 0;
+    int lastShot_ = 0, shotDue_ = 0;   // command time of the last own shot, and the weapon of one not shown yet
+    void noteShot(const Pmove& pm, int cmdTime);
     bool firing_ = false;
     int firedEvents_ = 0;
     double lastFireSound_ = -1e9;

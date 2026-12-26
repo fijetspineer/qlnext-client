@@ -18,12 +18,13 @@ struct Crosshair {
     // what happens on a hit
     bool hitColored = false, hitPulse = false;
     Color hit{255, 60, 60, 255};
-    float hitTime = 200;
+    float hitTime = 0;   // how long it stays after the last hit; 0 until a shot misses
     int marker = 0;   // four short lines: 0 never, 1 hits and kills, 2 kills
 };
 struct CrosshairState {
     double t = 0, hitAt = -1e9, killAt = -1e9;
     bool live = false;   // false: at rest
+    bool lit = false;    // the last shot hit
 };
 
 Crosshair crosshairFromSettings(Console& c);

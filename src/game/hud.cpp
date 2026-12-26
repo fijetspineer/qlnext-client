@@ -45,7 +45,7 @@ void ClientGame::hudCrosshair(double t) {
     if (pred_.stats[STAT_HEALTH] <= 0) return;
     auto& u = u_;
     const float cx = u.W / 2, cy = u.H / 2;
-    const CrosshairState st{t, hitTime_, killAt_, true};
+    const CrosshairState st{t, hitTime_, killAt_, true, crossLit(t)};
     static u64 chRev = ~0ull;
     static int chWeap = -1;
     static Crosshair chCached{};

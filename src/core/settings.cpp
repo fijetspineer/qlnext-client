@@ -302,6 +302,10 @@ void upgradeConfig(ConfigFile& c, float shape) {
         if (c.data.vars.count("cg_railstyle")) fix("cg_railstyle", 2, 9, "0");
     }
     if (c.version < 9) simplerCrosshair(c);
+    if (c.version < 10) {   // was how long the colour took to fade
+        v.erase("cg_crosshairhittime");
+        c.data.own.erase("cg_crosshairhittime");
+    }
     c.version = kConfigVersion;
     v["cfg_version"] = std::to_string(kConfigVersion);
 }

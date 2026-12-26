@@ -123,7 +123,7 @@ void registerGameVars(Console& con) {
         {"cg_crosshairSize", "32", ""},
         {"cg_crosshairColor", "25", "1-26, 25 is white"},
         {"cg_crosshairHitStyle", "1", "0 off, 1 another colour, 2 grows, 3 both"},
-        {"cg_crosshairHitTime", "200", "ms"},
+        {"cg_crosshairHitTime", "0", "how many ms the hit colour stays after the last hit; 0: until a shot misses"},
         {"cg_crosshairHitColor", "1", ""},
         {"cg_simpleItems", "0", "flat icons instead of item models"},
         {"cg_simpleItemsRadius", "15", ""},
@@ -422,7 +422,8 @@ void ClientGame::setGamestate(const Gamestate& gs) {
     pendingShot_ = guessStreak_ = 0;
     shots_.clear();
     rails_.clear();
-    nextShot_ = 0;   // times of the last server mean nothing on this one
+    lastShot_ = shotDue_ = 0;   // times of the last server mean nothing on this one
+    lit_ = false;
     errOffset_ = {};
     errTime_ = stepTime_ = duckAt_ = landAt_ = kickAt_ = zoomAt_ = crackleAt_[0] = crackleAt_[1] = lastFireSound_ = -1e9;
     stepAmount_ = liveStep_ = 0;
@@ -750,7 +751,7 @@ void ClientGame::transition(const Snapshot& s) {
         q.eventParm = p.eventParms[i & 1];
         if ((p.events[i & 1] & 255) == 20 && p.weapon == WP_LIGHTNING) {
             shotsSeen_++;
-            if (p.persistant[PERS_HITS] <= lastHits_ && !hitsAtArrival(p) && !eyes) audio_.release();
+            if (p.persistant[PERS_HITS] <= lastHits_ && !hitsAtArrival(p) && !eyes) missed();
         }
         if (input.predict && baseTime_ >= 0 && ownEvent(p.events[i & 1] & 255)) continue;   // already heard
         fireEvent(p.events[i & 1] & 255, q, p.origin, s.serverTime);
@@ -1227,7 +1228,10 @@ void ClientGame::predict(double t) {
     for (auto& e : snaps_.back().entities)
         if (e.solid && e.eType != ET_ITEM && e.eType < ET_EVENTS && e.number != snap.clientNum) solids_.push_back(&e);
     Usercmd live;   // the tick in progress; its sounds come with the real command
-    if (baseTime_ < 0) eventCmd_ = input.cmds.back().serverTime;
+    if (baseTime_ < 0) {
+        eventCmd_ = lastShot_ = input.cmds.back().serverTime;
+        shotDue_ = 0;
+    }
     auto run = [&](PlayerState& ps, const Usercmd& cmd) {
         Pmove pm;
         pm.ps = &ps;
@@ -1261,6 +1265,7 @@ void ClientGame::predict(double t) {
         };
         pm.run();
         touchPads(ps, pm);
+        noteShot(pm, cmd.serverTime);
         if (cmd.serverTime > eventCmd_ && &cmd != &live) ownEvents(pm, cmd.serverTime, t);
         return pm.stepUp;
     };
@@ -1367,7 +1372,7 @@ void ClientGame::ownEvents(const Pmove& pm, int cmdTime, double t) {
     eventCmd_ = cmdTime;
     for (int i = 0; i < pm.numEvents; i++) {
         const int ev = pm.events[size_t(i)];
-        if (ev == EV_FIRE) continue;   // predictFire is even earlier
+        if (ev == EV_FIRE) continue;   // see noteShot
         EntityState e{};
         e.eType = ET_PLAYER;
         e.number = e.clientNum = pm.ps->clientNum;
@@ -1840,10 +1845,22 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     (void)num;
 }
 
-// Shows the player's own shots the moment the button goes down; waiting for the server costs a full round trip.
+// When the gun really fires is worked out by the movement code, to the same millisecond as on the server. The unfinished
+// tick finds a shot first; the command that follows brings it again a few ms later, and replays after every update as well.
+void ClientGame::noteShot(const Pmove& pm, int cmdTime) {
+    for (int i = 0; i < pm.numEvents; i++) {
+        if (pm.events[size_t(i)] != EV_FIRE) continue;
+        const int since = cmdTime - lastShot_;
+        if (since < 0) continue;
+        if (since > 20) shotDue_ = pm.ps->weapon;   // no gun reloads faster than 25 ms
+        lastShot_ = cmdTime;
+    }
+}
+
+// Shows the player's own shots the moment they happen; waiting for the server costs a full round trip.
 void ClientGame::predictFire(double t) {
     const int w = pred_.weapon;
-    if (!input.predict || baseTime_ < 0) { firing_ = false; return; }
+    if (!input.predict || baseTime_ < 0) { firing_ = false; shotDue_ = 0; return; }
     const bool can = (input.live.buttons & BUTTON_ATTACK) && !(input.live.buttons & BUTTON_TALK)
         && pred_.pm_type == PM_NORMAL && pred_.stats[STAT_HEALTH] > 0 && w > 0 && w < WP_COUNT && input.live.weapon == w
         && pred_.weaponstate != 1 && pred_.weaponstate != 2 && (pred_.ammo[w] != 0 || w == WP_GAUNTLET)
@@ -1852,7 +1869,8 @@ void ClientGame::predictFire(double t) {
         pred_.eFlags |= i32(EF_FIRING);
     else
         pred_.eFlags &= ~i32(EF_FIRING);
-    if (can && t >= nextShot_ && w != WP_GAUNTLET) {
+    if (!can && w == WP_LIGHTNING && instantHits() && t - hitTime_ > 30) lit_ = false;   // let go; a single shot still shows
+    if (const int due = std::exchange(shotDue_, 0); due && due == w) {
         EntityState e{};
         e.eType = ET_PLAYER;
         e.number = e.clientNum = pred_.clientNum;
@@ -1878,8 +1896,6 @@ void ClientGame::predictFire(double t) {
             else if (w == WP_GRENADE)
                 shots_.push_back({w, from, normalize(f + Vec3{0, 0, 0.2f}) * 700, t, true});
         }
-        nextShot_ = std::max(nextShot_ + reload_[w], t + reload_[w] - 25);
-        if (nextShot_ < t) nextShot_ = t + reload_[w];
     }
     firing_ = can;
 }
@@ -2733,7 +2749,8 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
         float x, y, d;
         CrosshairState s;
         s.t = t;
-        if (std::fmod(t, 900.0) < 450) s.hitAt = t - std::fmod(t, 50.0);   // as often as a beam hits
+        s.lit = std::fmod(t, 900.0) < 450;
+        if (s.lit) s.hitAt = t - std::fmod(t, 50.0);   // as often as a beam hits
         s.live = pv == Preview::Fight;
         if (project(pvAim_ + Vec3{0, 0, 6}, x, y, d))
             drawCrosshairAt(r_, crosshairFromSettings(con_), s, x, y);
