@@ -23,8 +23,6 @@ public:
         DWORD idx = 0;
         mmcss_ = AvSetMmThreadCharacteristicsW(L"Games", &idx);
         if (mmcss_) AvSetMmThreadPriority(mmcss_, AVRT_PRIORITY_HIGH);
-        // Hint ideal processor 0 (fast P-core) to reduce cross-core L1/L2 cache-migration micro-stutters.
-        SetThreadIdealProcessor(GetCurrentThread(), 0);
         // The graphics card is shared too: with a video or a browser on a second screen, their drawing should wait and
         // not ours.
         if (HMODULE g = GetModuleHandleW(L"gdi32.dll"))

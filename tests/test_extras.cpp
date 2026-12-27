@@ -3,6 +3,8 @@
 //   test_extras [pictures|-]
 #include "game/cgame.h"
 #include "game/bytedirs.h"
+#include "render/light_atlas.h"
+#include "render/pacer.h"
 #include <windows.h>
 #include <filesystem>
 #include <map>
@@ -446,8 +448,71 @@ static void latecomer(const std::string& ql) {
     logf("note no map from the Workshop is installed");
 }
 
+// A card that needs `card` ms for a picture and a driver that lets one finished picture wait, as measured on a real one. After a
+// picture is done nothing new gets through for 0.08 ms. How old is what your hand did when it is on the screen, and how many a second?
+static void pace(double card, bool paced, double& age, double& fps) {
+    Pacer p;
+    std::vector<double> begins{0, 0}, ends{0, 0}, sents{0, 0};   // of every picture on the card
+    double now = 1, sum = 0;
+    const int n = 6000;
+    size_t told = 1;
+    u32 noise = 1;
+    for (int k = 2; k < n; k++) {
+        noise = noise * 1664525u + 1013904223u;
+        const double takes = card * (0.92 + 0.16 * double(noise >> 16) / 65536);
+        for (; told + 1 < size_t(k) && ends[told + 1] <= now; told++) p.finished(u32(told + 1), begins[told + 1], ends[told + 1], sents[told + 1], paced);
+        if (paced) if (const double t = p.start(u32(k), now - 0.05); t > now) now = t;
+        const double read = now, sent = now + 0.006, last = ends[size_t(k) - 1];
+        const double begin = sent < last - 0.03 ? last + 0.014 : std::max(last + 0.08, sent + 0.02);
+        begins.push_back(begin + (k % 9 ? 0 : 0.05));   // now and then the screen is in the way
+        sents.push_back(sent);
+        ends.push_back(begins.back() + takes);
+        sum += ends.back() - read;
+        now = std::max(read + 0.05, begin);   // showing it returns when the card has started
+    }
+    age = sum / (n - 2);
+    fps = 1000 * n / now;
+}
+
+static void timing() {
+    for (double card : {0.3, 1.0, 4.0}) {
+        double a0, f0, a1, f1;
+        pace(card, false, a0, f0);
+        pace(card, true, a1, f1);
+        logf("     %.1f ms a picture: %.2f ms old at %.0f fps, before %.2f ms at %.0f fps", card, a1, f1, a0, f0);
+        check(a1 < a0 * 0.8 && f1 > f0 * 0.97, "your hand is read just in time, and the card is never idle for it");
+    }
+    double a0, f0, a1, f1;
+    pace(0.09, false, a0, f0);
+    pace(0.09, true, a1, f1);
+    check(std::fabs(f1 - f0) < f0 * 0.01, "very short pictures are left alone");
+}
+
+static void pages(const Vfs& fs) {   // where the light of a map is kept: every corner on a page, and none for what is not asked for
+    for (auto name : {"campgrounds", "thunderstruck"}) {
+        Map m;
+        if (!m.load(fs, std::string("maps/") + name + ".bsp")) continue;
+        std::vector<u32> tris(m.indexes.begin(), m.indexes.end());
+        const FacingCorners c = splitByFacing(m, tris);
+        std::vector<u8> use(m.surfaces.size(), 0);
+        for (size_t i = 0; i < use.size(); i++) use[i] = m.surfaces[i].lightmap >= 0;
+        LightAtlas a;
+        bool ok = a.build(m, tris, c, use) && a.pages > 0 && a.first.size() == size_t(a.pages) + 1 && a.first.back() == a.corners.size() && a.corners.size() % 3 == 0;
+        for (size_t s = 0; s < use.size(); s++)
+            for (u32 k = 0; use[s] && k < m.surfaces[s].numIndexes; k++) {
+                const u32 v = tris[m.surfaces[s].firstIndex + k], t = tris[m.surfaces[s].firstIndex + k / 3 * 3];
+                const auto& p = a.places[v];
+                ok &= c.facing[v] == c.facing[t] && p.x > 0 && p.y > 0 && p.x < 1 && p.y < 1 && int(p.page) < a.pages && a.places[t].page == p.page;
+            }
+        for (auto& q : a.corners) ok &= q.x > -0.01f && q.y > -0.01f && q.x < LightAtlas::kSide + 0.01f && q.y < LightAtlas::kSide + 0.01f && q.facing < 10;
+        logf("     %s: %d pieces on %d pages", name, a.pieces, a.pages);
+        check(ok, "every piece of the map has a place for its light");
+    }
+}
+
 int main(int argc, char** argv) {
     huffmanInit();
+    timing();
     Vfs fs;
     fs.mountGame(findQuakeLive());
     MaterialLib lib;
@@ -461,6 +526,7 @@ int main(int argc, char** argv) {
     ClientGame game(r, au, con, fs, lib);
     applyLook(con, r.set);
     Theatre s{r, au, con, game, fs, argc > 1 && std::string(argv[1]) != "-" ? argv[1] : "", {}, {}};
+    pages(fs);
     pickup(s);
     lift(s);
     scene(s);

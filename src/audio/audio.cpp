@@ -154,7 +154,7 @@ struct Audio::Impl {
         }
     }
     std::atomic<int> active{0}, blocks{0}, misses{0};
-    std::atomic<double> margin{2.5};
+    std::atomic<double> margin{1.0};   // mixing takes 0.03 ms, at worst half of one
     IMMDevice* dev = nullptr;
     IAudioClient* client = nullptr;
     IAudioRenderClient* render = nullptr;
@@ -509,7 +509,7 @@ struct Audio::Impl {
                 blocks++;
                 if (!late || WaitForSingleObject(ev, 0) != WAIT_OBJECT_0) break;
                 misses++;
-                margin = std::min(margin.load() + 1.5, block - 0.3);
+                margin = std::min(margin.load() + 0.7, block - 0.3);
             }
         }
         close();

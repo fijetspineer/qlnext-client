@@ -41,7 +41,7 @@ The server's side was read from `qagamex86.dll`, the rest was measured.
 * **Measured on a local server through a relay**: ping 55, enemies drawn 17 ms behind instead of 29; ping 95, look back 82 ms
   instead of 127.
 * **Tried without gain and removed.** NVIDIA Reflex "boost": 0.40 against 0.40 ms per frame at 700 fps on an RTX 4070 SUPER. Its
-  queue control is not needed, the renderer already waits for the card before it starts the next frame.
+  queue control is not needed, `Pacer` does the same on every card (see "What a frame waits for").
 
 ## What a player does is worked out here
 
@@ -79,15 +79,12 @@ times a second, and the renderer times each pass on the card (`stats.passes`).
 
 | Found | Cost | Now |
 |---|---|---|
-| Next frame only started after the card had finished the last one | a third of all time idle | Work overlaps. The start is timed so that a frame is handed over just as the card gets free; the measured wait steers it (`Renderer::waitForFrame`) |
+| Next frame only started after the card had finished the last one | a third of all time idle | Work overlaps, and `Pacer` times the start |
 | Hitbox outline switched material on every line segment | 1,600 draws a frame instead of 240 | One closed band, two draws per player |
 | Same wall state set again for every piece | 20% of our time in the driver | Pieces that need the same become one draw (all of them with white walls) |
 | Walls shaded, then covered by nearer walls | 10% of the scene pass, more with mirrors | Depth of the solid world first |
 | Settings looked up through lower-case copies of their names | 5% | A hash of the name, no copies |
 | Fog material compiled again for every frame, light angles through sin and cos, skin parts by name | 3% | Looked up once |
-
-Overlapping on its own added 0.14 ms of delay, because one late frame made the next ones queue. With the steering the time from
-reading the mouse to the finished picture is 0.41 ms either way. Set `QLNEXT_SERIAL=1` to compare without overlap.
 
 Recorded Clan Arena match, 2560x1440, white walls, hitboxes on, RTX 4070 SUPER: 1,563 frames per second before, 2,800 to 3,200 after.
 Taking out the ray tracing later gave 2,961 to 3,556 with the same settings.
@@ -230,12 +227,50 @@ Checked with `truth=2`: on the target in 96% of 270 hits. Their health is never 
 
 Only fullscreen at the screen's own resolution counts; a small window is composed by Windows and shows numbers about twice as high. `qlnext --bench 10 +demo <file>` measures that way, `--window` is for quick looks only.
 
-- After each picture it shows, the graphics driver takes no new work for about 50 to 65 us (its interrupt work on one processor core). That puts the limit near 12,000 to 13,000 fps on an RTX 4070 SUPER with Windows 11, whatever is drawn. Direct3D 12, OpenGL and exclusive fullscreen were not faster.
-- A frame that has reached the card before that pause keeps it busy during it. So `renderView` only works things out, `submitView` sends the map first with as few calls as possible, and `sendOff` has the driver's own thread pass it on.
+- After each picture it shows, the graphics driver takes no new work for a while (its interrupt work on one processor core). That puts the limit near 12,000 fps on an RTX 4070 SUPER with Windows 11, whatever is drawn. Direct3D 12, Vulkan, OpenGL and exclusive fullscreen were not faster.
+- A frame that has reached the card before that pause keeps it busy during it. So the map goes first with as few calls as possible, and `sendOff` has the driver's own thread pass it on.
 - Upload buffers start over without asking the driver for a new one (`Lap`); that allocation was a hitch of about 80 us in 1 to 2 % of frames.
 - With a material on walls, floors and ceilings, colour, shine and relief sit in one texture (`Scenery::packed`), and `PsLaid` needs 75 steps per pixel instead of 192.
 - The sky is one pass over everything the map leaves open, so holes never show earlier pictures.
 - Async reprojection is not worth it here: it helps a game that runs slower than the screen, moves neither enemies nor clicks sooner, and each warped picture has to be shown too, at the same fixed cost.
+
+## What a frame waits for (0.28.0)
+
+Every frame of a fullscreen match was recorded with the times of the processor and the card on one clock (`D3DKMTQueryClockCalibration`
+knows both to a microsecond). 2560x1440, materials on everything, RTX 4070 SUPER, Ryzen 5 7600X:
+
+- From the end of one picture until the card may begin something new: 80 us, unless it was sent before that end. Then 14.
+- The driver does its part on one processor core and fills two thirds of it. Windows put the drawing thread there in every fourth
+  frame. `Cores` measures which core that is and keeps the whole program off it, and the drawing thread alone on a quiet one:
+  8,400 became 9,100 fps within one run.
+- `Present` returns when the card *starts* on the picture. Reading the hand right after that is a whole picture too early as soon as
+  the card is the slower part. `Pacer` works out when it gets free and lets the hand be read just before. With 8 samples a pixel
+  0.75 became 0.58 ms from the hand to the finished picture at 2,600 fps, on four times the pixels 3.4 became 2.2 ms at 590 fps, with
+  the same average and slowest frames within a few percent. About one frame in a hundred is allowed to come late; that steers how
+  early "just before" is.
+- The map needs nothing but the view. `Renderer::startView` sends it 5 us after the hand was read instead of 31, and players, effects
+  and the interface are worked out while the card draws it. Lights that move are those of the last frame then.
+- Every refresh of the screen (2.78 ms) costs one frame another 0.15 ms. That is Windows, nothing here changes it.
+- Two screen buffers instead of four would fit into the card's cache, and the map would take 39 us instead of 55. But then the card
+  waits for the screen: 6,000 fps. One batch per frame instead of two: 6,700. The driver without its own thread: 6,450.
+
+All of it together: 7,440 became 8,860 fps in a recorded match and 9,110 in a practice match, 0.2 ms
+from the hand to the finished picture. The driver has a second way of working that it falls into after a few starts in a row, nobody
+knows why: there it is 7,115 against 9,830, but once per refresh a frame takes 0.44 ms. So only compare runs that take turns, or
+switch between two ways within one run.
+
+The map itself, on the card and offscreen, 109 us a frame before and 57 after:
+
+- Smoothing the light maps took four looks and their weights at every pixel: a third of the frame. `Renderer::Impl::bakeLight` does it
+  once per map, at four times the size. Straight lines between those points follow the curve to within one step of 255.
+- With a material on everything, the light and the direction it comes from are worked out once per map too (`light_atlas.h`). Many
+  surfaces share one point of the map's light, so each piece gets an area of its own. All 175 maps were compared with the old way at
+  four places each: 0.07 of 255 off on average.
+- With several samples a pixel the map is drawn without the depth pass before it as well: it goes from front to back in one draw,
+  hardly any pixel is coloured twice.
+- Most effects and sky layers are a picture in one colour, and get a program that does only that.
+
+Sound is mixed 1 ms before Windows wants it instead of 2.5. It takes 0.03, at worst half of one.
 
 ## The interface
 

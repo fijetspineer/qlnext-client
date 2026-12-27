@@ -2714,6 +2714,7 @@ void ClientGame::render(double t, double ms) {
     viewAngles_ = ang;
     view_.timeMs = t;
     view_.areamask = cur_->areamask;
+    if (!hidden) r_.startView(view_);
     self_.cur.weapon = pred_.weapon;
     mixer();
     audio_.frame(org, view_.axis, pred_.clientNum);

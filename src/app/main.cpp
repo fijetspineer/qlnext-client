@@ -11,6 +11,7 @@
 #include "game/weapon_choice.h"
 #include "app/priority.h"
 #include "app/practice.h"
+#include "app/cores.h"
 #include "app/home.h"
 #include "game/looks.h"
 #include <windowsx.h>
@@ -46,6 +47,7 @@ struct App : MessageSink {
     Gamestate liveGs;
     PracticeServer practice;
     Priority priority;
+    Cores cores;
     bool full = false;
     RECT windowed{};
     int hz = 60;
@@ -1302,6 +1304,7 @@ struct App : MessageSink {
         if (!game->showChat) game->chatBack = 0;
         game->net.live = mode == Live;
         priority.playing((active && mode == Live) || measuring);
+        cores.frame((active || measuring) && game->ready() && ((mode == Live && live.state() == LinkState::Active) || mode == Demo));
         waitForSlot();
         if (game->attention) {   // something needs you while another window is in front
             game->attention = false;
@@ -2180,7 +2183,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     i64 last = nowNs(), next = last, start = last;
     std::vector<double> ft;
-    double spent[5] = {}, card = 0;   // game, building the picture, handing it over, waiting, everything else
+    double spent[5] = {}, card = 0, hand = 0;   // game, building the picture, handing it over, waiting, everything else; hand: see delayMs
     std::vector<float> cards;
     double parts[7] = {};   // --passes: what the card spends its time on
     bool shot = false;
@@ -2250,6 +2253,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         if (benchSecs > 0) {
             double t = double(now - start) / 1e9;
             if (t > 3) {
+                hand += a.r.stats.delayMs;
                 ft.push_back(ms);
                 const auto& q = a.r.stats;
                 spent[0] += q.gameMs;
@@ -2287,6 +2291,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         logf("bench: a frame: game %.4f, building %.4f, handing over %.4f, waiting %.4f, rest %.4f ms; the card drew for %.4f ms (p99 %.3f)",
             spent[0] / n, spent[1] / n, spent[2] / n, spent[3] / n, (spent[4] - spent[0] - spent[1] - spent[2] - spent[3]) / n, card / n,
             cards.empty() ? 0.0 : double(cards[size_t(double(cards.size() - 1) * 0.99)]));
+        logf("bench: from reading your hand to the finished picture %.3f ms", hand / n);
         if (a.r.stats.passes)
             logf("bench: on the card: depth %.4f, map %.4f, players and effects %.4f, silhouettes %.4f, outlines %.4f, final picture %.4f, interface %.4f ms; %d draws",
                 parts[0] / n, parts[1] / n, parts[2] / n, parts[3] / n, parts[4] / n, parts[5] / n, parts[6] / n, a.r.stats.draws);

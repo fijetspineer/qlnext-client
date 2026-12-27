@@ -7,6 +7,7 @@
 //   TEXTURED  a map surface that shows its texture; without it the colour comes from the settings alone
 //   LIGHTMAP  light from the map's light maps instead of from its corners
 //   RELIEF    a surface with a normal map
+//   PLAIN     a picture and a colour, without light, fog and holes
 //   FAST      no lights that move, no pattern, no fading and no gamma to think of
 
 struct Light {
@@ -37,11 +38,12 @@ cbuffer Frame : register(b0) {
     float4 edgeColor;   // lines on corners
     float4 edgeParm;   // width in pixels, picture size, 1 / fade distance
     float4 finalParm;   // exposure, saturation, contrast, 1 / gamma
-    float4 finalMore;   // how much dark parts are lifted
+    float4 finalMore;   // how much dark parts are lifted; light maps: factor, most; brightness of black with finalK
     float4 skyParm;   // turned by: cosine, sine; brightness; 1 when there is a sky to look at
     float4 matParm[3];   // walls, floors, ceilings: 1 / size, relief, shine, 1 when a material lies on them
     float4 laidK[12];   // for each of them: what its picture's channels stand for, rgb and shine; the last one: rgb, slice
-    float4 laidMore;   // light and exposure in one: factor, most
+    float4 laidMore;   // light and exposure in one: factor, most; relief: factor, start
+    float4 finalK;   // saturation and contrast in one: what grey adds, by colour, and the factor
     float4 lookRight, lookUp, lookFront;   // to the edges of the picture and straight ahead
     Light lights[16];
 };
@@ -115,7 +117,7 @@ struct ObjData {
 };
 
 Texture2D tex0 : register(t0);
-Texture2DArray lightmaps : register(t1);
+Texture2DArray lightmaps : register(t1);   // for drawing the ones from PsLightPage, for baking those of the map
 Texture3D gridDirTex : register(t2);
 Texture2D normalTex : register(t3);
 SamplerState sWrap : register(s0);
@@ -127,6 +129,7 @@ TextureCube skyCube : register(t8);
 Texture2D matCol[3] : register(t9);   // walls, floors, ceilings
 Texture2D matRel[3] : register(t12);
 Texture2DArray laidTex : register(t15);   // the same in one picture each, see Scenery::packed
+Texture2DArray laidFrom : register(t7);   // where the light comes from, see light_atlas.h
 
 // ---- from light to the colour on the screen --------------------------------------------------------------------
 static const float3 kLuma = float3(0.299, 0.587, 0.114);
@@ -342,6 +345,13 @@ float3 sampleLightmap(float3 lm) {
     return r;
 }
 
+// The map's light as it is drawn: smooth and within the limits of the settings. Both are worked out once for the whole map,
+// at four times the size, so that here one look is enough.
+float3 mapLight(float3 lm) {
+    float3 l = lightmaps.SampleLevel(sLinClamp, lm, 0).rgb;
+    return l * min(finalMore.y, finalMore.z / max(l.r, max(l.g, l.b)));   // keep the hue when a light is capped
+}
+
 float3x3 cotangent(float3 n, float3 p, float2 uv) {
     float3 dp1 = ddx(p), dp2 = ddy(p);
     float2 du1 = ddx(uv), du2 = ddy(uv);
@@ -555,6 +565,13 @@ PsModelOut PsStage(VsModelOut i) {
     mo.col = shown(c, a, i.pos.xy);
     return mo;
 }
+#elif PLAIN   // most effects, layers of the sky and glows are a picture in a colour and nothing else
+float4 PsStage(VsOut i) : SV_Target {
+    float4 t = tex0.Sample(sWrap, i.uv);
+    t.a *= (flags & F_VALPHA ? i.col.a : flags & F_VALPHA_INV ? 1 - i.col.a : 1) * color.a;
+    t.rgb *= (flags & F_VCOLOR ? i.col.rgb : flags & F_VCOLOR_INV ? 1 - i.col.rgb : 1) * color.rgb;
+    return shown(t.rgb, t.a, i.pos.xy);
+}
 #else
 float4 PsStage(VsOut i) : SV_Target {
     float4 t = tex0.Sample(sWrap, i.uv);
@@ -589,12 +606,12 @@ float4 PsStage(VsOut i) : SV_Target {
         nb = normalize(mul(float3(xy, sqrt(saturate(1 - dot(xy, xy)))), cotangent(n, i.wpos, i.uv)));
     }
     if (flags & (F_LIT | F_LMONLY)) {
-        float3 l = fullbright > 0 ? fullbright.xxx : vertexLight > 0 ? i.col.rgb * lightScale
-            : sampleLightmap(i.lm) * lightScale;
+        float3 l = fullbright > 0 ? fullbright.xxx : i.col.rgb * lightScale;
         // keep the hue when a light is capped
         float lm = max(l.r, max(l.g, l.b));
         if (lm > lightCap && fullbright == 0) l *= lightCap / lm;
         l *= lightPost;
+        if (fullbright <= 0 && vertexLight <= 0) l = mapLight(i.lm);
         if (whiteWalls > 0) c = color.rgb;
         if (flags & F_LIT) c = styled(c, n);
         if ((flags & F_BUMP) && bumpScale > 0 && fullbright == 0) {
@@ -674,13 +691,13 @@ PsPlayerOut PsPlayerStyled(VsModelOut i) {
 [earlydepthstencil] float4 PsSolid(VsOut i) : SV_Target {
     float3 n = normalize(i.nrm), nb = n, extra = 0;
 #if LIGHTMAP
-    float3 l = sampleLightmap(i.lm) * lightScale;
+    float3 l = mapLight(i.lm);
 #else
     float3 l = i.col.rgb * lightScale;
-#endif
     float lm = max(l.r, max(l.g, l.b));   // keep the hue when a light is capped
     if (lm > lightCap) l *= lightCap / lm;
     l *= lightPost;
+#endif
 #if RELIEF
     float3 m = normalTex.Sample(sWrap, i.uv).xyz, v = normalize(eye - i.wpos);
     float2 xy = (1 - m.xy * 2) * bumpScale;
@@ -752,13 +769,13 @@ Laid laid(int w, float3 p, float3 px, float3 py, float3 n, float4 tint) {
 [earlydepthstencil] float4 PsMaterial(VsOut i) : SV_Target {
     float3 n = normalize(i.nrm), v = normalize(eye - i.wpos), px = ddx(i.wpos), py = ddy(i.wpos);
 #if LIGHTMAP
-    float3 l = sampleLightmap(i.lm) * lightScale;
+    float3 l = mapLight(i.lm);
 #else
     float3 l = i.col.rgb * lightScale;
-#endif
-    float lm = max(l.r, max(l.g, l.b));
+    float lm = max(l.r, max(l.g, l.b));   // keep the hue when a light is capped
     if (lm > lightCap) l *= lightCap / lm;
     l *= lightPost;
+#endif
     int w = n.z > 0.7 ? 1 : n.z < -0.7 ? 2 : 0;
     float4 tint = w == 1 ? floorColor : w == 2 ? ceilColor : wallColor;
     Laid m;
@@ -856,15 +873,15 @@ void VsLaid(VsWorldIn i, out LaidOut o, out float3 lm : PAGE) {
     float up = sqrt(saturate(1 - q) + 0.001);
     float lean = clamp(1 + 0.85 * (xy.x * dot(i.across, L) + xy.y * dot(i.down, L) + (up - 1) * dot(n, L)), 0.45, 1.5);
 #if LIGHTMAP
-    float3 l = sampleLightmap(lm) * lightScale;
+    float3 l = lightmaps.SampleLevel(sLinClamp, lm, 0).rgb;
 #else
-    float3 l = i.col.rgb * lightScale;
+    float3 l = i.col.rgb;
 #endif
     float most = max(l.r, max(l.g, l.b));
 #if FAST && DIRECT
     l *= min(laidMore.x, laidMore.y / most) * lean;
 #else
-    l *= min(lightPost, lightCap * lightPost / most) * lean;
+    l *= min(finalMore.y, finalMore.z / most) * lean;
 #endif
 #if GLOSS || !FAST
     float3 N = normalize(i.across * xy.x + i.down * xy.y + n * up);
@@ -896,6 +913,124 @@ void VsLaid(VsWorldIn i, out LaidOut o, out float3 lm : PAGE) {
     c.rgb *= kHdrScale;
 #endif
     return float4(c.rgb, 1);
+}
+
+// And once more for all that never moves, while nothing else lights it. The light on every place and where it comes from were
+// painted beforehand, each piece of the map in its own corner of a few pages (light_atlas.h), so three looks are enough.
+struct LaidStillIn {
+    float3 pos : POSITION;
+    float2 at : AT;
+    uint4 info : INFO;   // page, facing
+    float4 col : COLOR;
+    float4 nrm : NORMAL;
+};
+struct LaidStillOut {
+    float4 pos : SV_Position;
+    float2 uv : UV;   // in the pattern
+    centroid float2 at : AT;   // on the page. Never from outside of the triangle: there is another piece's light
+    nointerpolation uint2 on : ON;   // wall, floor or ceiling; page
+    float shade : SHADE;   // how much surfaces that face this way differ
+#if !LIGHTMAP
+    float3 col : COLOR;
+#endif
+#if GLOSS
+    float3 v : VIEW;   // to the eye, as steps along the pattern, down it and off the wall
+    float2 skew : SKEW;   // how far the wall is from standing square on its pattern
+#endif
+};
+
+void facingAxes(uint f, out float3 across, out float3 down) {
+    float s, c;
+    sincos(f * 0.7853982, s, c);
+    across = f < 8 ? float3(-s, c, 0) : float3(1, 0, 0);
+    down = f < 8 ? float3(0, 0, -1) : float3(0, f == 9 ? 1 : -1, 0);
+}
+
+LaidStillOut VsLaidStill(LaidStillIn i) {
+    LaidStillOut o;
+    float3 n = normalize(i.nrm.xyz), across, down;
+    facingAxes(i.info.y, across, down);
+    o.pos = mul(viewProj, float4(i.pos, 1));
+    o.on = uint2(i.info.y < 8 ? 0 : i.info.y - 7, i.info.x);
+    o.uv = float2(dot(i.pos, across), dot(i.pos, down)) * matParm[o.on.x].x;
+    o.at = i.at;
+    o.shade = 1 + worldParm.z * (dot(n, float3(0.42, 0.24, 0.3)) - 0.12);
+#if !LIGHTMAP
+    o.col = i.col.rgb;
+#endif
+#if GLOSS
+    float3 v = eye - i.pos;
+    o.skew = float2(dot(across, n), dot(down, n));
+    float k = (dot(n, v) - dot(across, v) * o.skew.x - dot(down, v) * o.skew.y) / (1 - dot(o.skew, o.skew));
+    o.v = float3(dot(across, v) - k * o.skew.x, dot(down, v) - k * o.skew.y, k);
+#endif
+    return o;
+}
+
+[earlydepthstencil] float4 PsLaidStill(LaidStillOut i) : SV_Target {
+    const uint k = i.on.x * 4;
+    float4 t = laidTex.Sample(sWrap, float3(i.uv, laidK[k + 3].w));
+#if PAIR
+    float2 xy = laidTex.Sample(sWrap, float3(i.uv, laidK[k + 3].w + 1)).xy;
+    float3 c = laidK[k].rgb + laidK[k + 1].rgb * t.x + laidK[k + 2].rgb * t.y + laidK[k + 3].rgb * t.z;
+    float gloss = laidK[k].w * t.w;
+#else
+    float2 xy = t.zw;
+    float3 c = laidK[k].rgb + laidK[k + 1].rgb * t.x + laidK[k + 2].rgb * t.y;
+    float gloss = laidK[k].w + laidK[k + 1].w * t.x + laidK[k + 2].w * t.y;
+#endif
+    float3 L = laidFrom.SampleLevel(sLinClamp, float3(i.at, i.on.y), 0).xyz;
+    xy = xy * laidMore.z + laidMore.w;
+    float q = dot(xy, xy);
+#if DEEP
+    [branch] if (q > 1) xy /= sqrt(q);
+#endif
+    float up = sqrt(saturate(1 - q) + 0.001);
+    float lean = xy.x * L.x + xy.y * L.y + up * L.z;
+#if GLOSS   // the same angles as with vectors in the world, in steps of the pattern
+    float3 v = float3(i.v.x + i.v.z * i.skew.x, i.v.y + i.v.z * i.skew.y, dot(i.v.xy, i.skew) + i.v.z);
+    float r = rsqrt(dot(i.v, v));
+    float3 n = float3(xy, up);
+    float sp = saturate((lean + dot(n, v) * r) * rsqrt((dot(n, n) + 2 * up * dot(xy, i.skew)) * (2 + 2 * r * dot(i.v, L))));
+    sp *= sp; sp *= sp; sp *= sp; sp *= sp; sp *= sp;
+    c = c * i.shade + sp * gloss * gloss * 0.09;
+    i.shade = 1;
+#endif
+#if LIGHTMAP
+    float3 l = lightmaps.SampleLevel(sLinClamp, float3(i.at, i.on.y), 0).rgb;
+#else
+    float3 l = i.col;
+#endif
+    c *= l * (min(laidMore.x, laidMore.y / max(l.r, max(l.g, l.b))) * i.shade * clamp(1 + 0.85 * (lean - L.z), 0.45, 1.5));
+    c = tonemap(c);
+    c = saturate(c * finalK.w + (dot(c, finalK.xyz) + finalMore.w));
+    return float4(c + (frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0, 1);
+}
+
+// Paints a page of that. Straight lines between points have to follow a curve, see PsLightPage.
+struct LightBake {
+    float4 pos : SV_Position;
+    float3 wpos : WHERE;
+    float3 nrm : NORMAL;
+    float3 lm : PAGE;
+    nointerpolation uint facing : FACING;
+};
+LightBake VsLightBake(float2 at : POSITION, float3 pos : WHERE, float3 nrm : NORMAL, float3 lm : PAGE, uint facing : FACING) {
+    LightBake o;
+    o.pos = float4(at.x / 512 - 1, 1 - at.y / 512, 0.5, 1);
+    o.wpos = pos;
+    o.nrm = nrm;
+    o.lm = lm;
+    o.facing = facing;
+    return o;
+}
+void PsLightBake(LightBake i, out float4 light : SV_Target0, out float4 from : SV_Target1) {
+    float3 dx = float3(ddx(i.lm.xy), 0), dy = float3(ddy(i.lm.xy), 0), across, down;
+    light = float4(saturate(sampleLightmap(i.lm) * 1.25 - (sampleLightmap(i.lm + dx) + sampleLightmap(i.lm - dx) + sampleLightmap(i.lm + dy)
+        + sampleLightmap(i.lm - dy)) * 0.0625), 1);
+    facingAxes(i.facing, across, down);
+    float3 L = normalize(gridDirTex.SampleLevel(sLinClamp, ((i.wpos - gridOrigin) * gridInvSize + 0.5) * gridInvDim, 0).xyz * 2 - 1 + i.nrm * 0.35);
+    from = float4(dot(across, L), dot(down, L), dot(i.nrm, L), 0);
 }
 
 // ---- lines on the corners of the map ------------------------------------------------------------------------------
@@ -1357,6 +1492,15 @@ float4 PsMegaBake(VsOut i) : SV_Target {
     return float4(c, 1.0);
 }
 
+// One page of the map's light, four times as fine; color.x: which. What lies between two points is drawn as a straight line
+// although it bends, so every point goes a little beyond the curve: that halves how far the lines are off.
+float4 PsLightPage(FsOut i) : SV_Target {
+    const float2 h = float2(1.0 / 512, 0);
+    float3 at = float3(i.pos.xy / 512, color.x), c = sampleLightmap(at);
+    float3 r = sampleLightmap(at + h.xyy) + sampleLightmap(at - h.xyy) + sampleLightmap(at + h.yxy) + sampleLightmap(at - h.yxy);
+    return float4(saturate(c * 1.25 - r * 0.0625), 1);
+}
+
 float4 PsMegaDilate(FsOut i) : SV_Target {
     int2 p = int2(i.pos.xy);
     float4 c = tex0.Load(int3(p, 0));
@@ -1372,8 +1516,34 @@ float4 PsMegaDilate(FsOut i) : SV_Target {
     return cnt > 0 ? float4(sum / cnt, 1.0) : float4(0, 0, 0, 0);
 }
 
-[earlydepthstencil] float4 PsMegaSolid(VsOut i) : SV_Target {
+#if FAST
+struct MegaOut {   // nothing else is looked at
+    float4 pos : SV_Position;
+    float2 at : AT;
+    nointerpolation float page : PAGE;
+};
+#else
+#define MegaOut VsOut
+#endif
+
+MegaOut VsMega(VsWorldIn i) {
+#if FAST
+    MegaOut o;
+    o.pos = mul(viewProj, float4(i.pos, 1));
+    o.at = i.lm.xy;
+    o.page = i.lm.z;
+    return o;
+#else
+    return VsWorldStatic(i);
+#endif
+}
+
+[earlydepthstencil] float4 PsMegaSolid(MegaOut i) : SV_Target {
+#if FAST
+    float3 c = lightmaps.Sample(sClamp, float3(i.at, i.page)).rgb;
+#else
     float3 c = lightmaps.Sample(sClamp, i.lm).rgb;
+#endif
 #if !FAST
     c *= kHdrInv;
     float3 n = normalize(i.nrm);

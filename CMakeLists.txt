@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(qlnext VERSION 0.27.1 LANGUAGES CXX RC)
+project(qlnext VERSION 0.28.0 LANGUAGES CXX RC)
 find_program(QLNEXT_GCC_AR gcc-ar)
 find_program(QLNEXT_GCC_RANLIB gcc-ranlib)
 if(QLNEXT_GCC_AR AND QLNEXT_GCC_RANLIB)
@@ -52,7 +52,7 @@ foreach(part sky surfaces showroom)
     COMMAND hlslc ${CMAKE_SOURCE_DIR}/src/render/${part}.hlsl ${CMAKE_BINARY_DIR}/gen/${part}.gen.h
     DEPENDS hlslc src/render/${part}.hlsl)
 endforeach()
-add_library(render STATIC src/render/renderer.cpp src/render/scenery.cpp src/render/showroom.cpp src/render/gate.cpp src/render/typeface.cpp src/render/texture_work.cpp src/render/edges.cpp
+add_library(render STATIC src/render/renderer.cpp src/render/scenery.cpp src/render/showroom.cpp src/render/gate.cpp src/render/light_atlas.cpp src/render/typeface.cpp src/render/texture_work.cpp src/render/edges.cpp
   ${CMAKE_BINARY_DIR}/gen/shaders.gen.h ${CMAKE_BINARY_DIR}/gen/sky.gen.h ${CMAKE_BINARY_DIR}/gen/surfaces.gen.h ${CMAKE_BINARY_DIR}/gen/showroom.gen.h)
 target_include_directories(render PRIVATE ${CMAKE_BINARY_DIR}/gen)
 target_link_libraries(render PUBLIC core d3d11 dxgi dxguid gdi32 user32)

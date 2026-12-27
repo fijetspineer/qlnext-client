@@ -177,6 +177,7 @@ public:
     PolyVert* addTriangles(int material, int count);   // to be filled in at once: 3 corners each
     void addPoly(int material, const PolyVert* v, int count, double shaderTime = 0);   // convex fan
     void addLight(Vec3 pos, float radius, Vec3 color);
+    void startView(const View& v);   // as soon as the view is known; renderView with the same one has to follow
     void renderView(const View& v);
     void renderScene(const Scene& s);   // instead of a view
     bool figureReady(const Scene& s);   // everything of it is there; loads what is not
@@ -218,7 +219,8 @@ public:
     void forgetMissing();   // looks again for what was not there, after new files came in
 private:
     struct Impl;
-    void submitView();
+    void prepareView(const View& v, int lights);
+    void submitView(bool mapOnly = false);
     std::unique_ptr<Impl> d;
 };
 Color colorCode(char c);

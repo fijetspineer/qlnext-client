@@ -5,7 +5,7 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 ![The first screen: your fighter in front of the gate to the server you would join](docs/images/home.jpg)
 
 - jumps, shots and weapon switches show up right away instead of after your ping
-- runs at thousands of fps, and fps doesn't change how you move
+- runs at thousands of fps, and fps doesn't change how you move. On a slower graphics card your mouse is read just before the card gets free, so nothing waits in a queue
 - own sensitivity, fov, zoom and crosshair for every weapon
 - saves your LG fights: accuracy of both sides, damage, who won, how you aimed and dodged
 - keeps a match as a demo afterwards, even if you weren't recording
