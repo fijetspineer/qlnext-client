@@ -62,8 +62,8 @@ Your own projectile starts one ping ahead of the server's version. After the han
 enemies are drawn in the past too and it has to meet them there. Enemy projectiles go the other way: a dodge pressed now
 reaches the server `rewind` ms after the picture, so that is how much further they are drawn, never past a wall.
 
-The server puts health and armour of *every* player into the updates (`health`, `armor` in the entity state). The team list
-uses it for teammates only.
+The updates have a place for everybody's health and armour (`health`, `armor` in the entity state). It is filled in for teammates,
+and for all while you are dead or watching. While you play, an enemy's is 0. The team list uses it.
 
 ## Sound for headphones
 
@@ -145,7 +145,18 @@ the second clock in 59% and 10%.
 
 Seen through the opponent's eyes (`Eyes`), nothing says how late their picture was. `LateFinder` tries every delay up to 160 ms
 and takes the one that puts their beam on the target when it hit. The aim of a hit is only in the update after its damage.
-Checked with `truth=2`: on the target in 96% of 270 hits. Their health is never shown.
+Checked with `truth=2`: on the target in 96% of 270 hits.
+
+Their health is counted (`HealthLog`), only in replays. Every hit on anybody comes with its owner, its damage and its place, and the
+scream of whoever was hit says if less than 25, 50 or 75 is left. A life starts at the server's value, and where the recording has
+the real number, that is taken. How much a hit gives back to its owner is measured. Checked on two LG recordings by hiding the real
+numbers: 6,537 of 6,537 updates right for the one who recorded, 1,888 of 1,888 for the others. Not in the recording: hits far out of
+sight and damage without an owner, like falling or one's own rockets, so with more weapons and players it can be off until the next
+scream. If the recording starts in the middle of a life and nothing tells the value, none is shown.
+
+The keys they hold (`HeldKeys`): the direction they run is there, but it stays when they let go. Then friction takes their speed
+within a few updates, so the last speed is carried on both with and without thrust, and the closer one is true. Compared with the
+real keys of the one who recorded: 97 to 99% right at 125 updates a second, 94 to 99% at 40.
 
 ## Bugs found and fixed in this client
 

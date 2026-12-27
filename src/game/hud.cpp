@@ -256,7 +256,7 @@ void ClientGame::hudVitals(double t) {
         u.chip(q, cPlate);
         u.image({q.x + 7, q.y + 7, 40, 40}, itemIcons_[item], {255, 255, 255, 255});
     }
-    if (lgHud_) return;
+    if (lgHud_ || eyes) return;
     static const int full[16] = {0, 0, 150, 25, 25, 25, 150, 25, 150, 25, 0, 25, 5, 200, 150, 0};
     if (wp > 0 && wp < WP_COUNT) {
         const Rect q{cx + w + 6, y, 206, h};
@@ -903,7 +903,7 @@ void ClientGame::hudPerf() {
             u.box({x + gw - 8 - float(lag_.size() - i) * 2, y + gh - v, 1.6f, v}, lag_[i].loss > 0 ? bad : lag_[i].ping > 100 ? warn : dim);
         }
     }
-    if (const int keys = con_.find("cg_drawInputCmds")->i; (keys == 1 || (keys && pred_.pm_flags & PMF_FOLLOW)) && pred_.stats[STAT_HEALTH] > 0) {
+    if (const int keys = con_.find("cg_drawInputCmds")->i; (keys == 1 || (keys && (eyes || pred_.pm_flags & PMF_FOLLOW))) && pred_.stats[STAT_HEALTH] > 0) {
         // same position settings as the original: a 640x480 grid
         const float k = std::clamp(con_.find("cg_drawInputCmdsSize")->f, 8.0f, 64.0f) * 1.4f, g = k + 2,
             x0 = cx + (con_.find("cg_drawInputCmdsX")->f - 320) * 2.25f - g * 1.5f,
@@ -1005,7 +1005,7 @@ void ClientGame::hud(double t, double ms) {
         hudName(t);
         if (playing) {
             hudCrosshair(t);
-            if (con_.find("cg_hudVitals")->i < 3 && !eyes) hudVitals(t);
+            if (con_.find("cg_hudVitals")->i < 3 && (!eyes || eyesHealth)) hudVitals(t);
         }
         if (con_.find("cg_hudTop")->i) hudMatch(t);
         hudTeam(t);

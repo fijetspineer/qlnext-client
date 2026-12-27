@@ -2,6 +2,7 @@
 #include "app/input.h"
 #include "game/cgame.h"
 #include "game/eyes.h"
+#include "game/health_log.h"
 #include "net/demo.h"
 #include "app/update.h"
 #include "net/people.h"
@@ -94,6 +95,7 @@ struct App : MessageSink {
     std::vector<Mark> marks;
     std::map<int, int> lates;   // how late everybody saw the one who recorded, under marksM like the marks
     Eyes eyes;
+    std::shared_ptr<const HealthLog> healths;   // and everybody's health, the same way
     std::mutex marksM;
     std::thread marker;
     std::atomic<bool> markStop{false};
@@ -735,8 +737,13 @@ struct App : MessageSink {
 
     void showSnapshot(const Snapshot& s) {
         if (mode != Demo || eyes.who() < 0) { game->addSnapshot(s); return; }
+        if (!eyes.health) {   // it may still have been reading when you changed over
+            std::lock_guard l(marksM);
+            eyes.health = healths;
+        }
         game->addSnapshot(eyes.through(s));
         game->eyesSeen = eyes.seen();
+        game->eyesHealth = eyes.hurtKnown();
     }
 
     // Between your view and that of whoever you are fighting.
@@ -898,6 +905,7 @@ struct App : MessageSink {
         std::lock_guard l(marksM);
         marks.clear();
         lates.clear();
+        healths.reset();
     }
 
     void findMarks(const std::string& file) {
@@ -907,12 +915,17 @@ struct App : MessageSink {
             DemoReader d;
             if (!d.open(file)) return;
             struct Find : MessageSink {
+                ServerMessageParser* parser;
+                std::shared_ptr<HealthLog> health = std::make_shared<HealthLog>();
                 std::map<int, int> seen;   // an event stays in several updates; it counts once
                 std::vector<Mark> out;
                 LateFinder late;
 
+                void onGamestate() override { health->gamestate(parser->gs); }
+                void onServerCommand(int, const std::string& c) override { health->command(c); }
                 void onSnapshot(const Snapshot& s) override {
                     late.add(s);
+                    health->add(s);
                     for (auto& e : s.entities) {
                         if (e.eType != ET_EVENTS + 58) continue;
                         const auto it = seen.find(e.number);
@@ -923,10 +936,12 @@ struct App : MessageSink {
                     }
                 }
             } f;
+            f.parser = &d.parser;
             while (!markStop && d.next(f)) {}
             auto late = f.late.find();
+            f.health->finish();
             std::lock_guard l(marksM);
-            if (!markStop) { marks = std::move(f.out); lates = std::move(late); }
+            if (!markStop) { marks = std::move(f.out); lates = std::move(late); healths = f.health; }
         });
     }
 

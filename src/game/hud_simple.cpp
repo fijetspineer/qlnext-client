@@ -55,7 +55,7 @@ void ClientGame::hudSimple(double t, bool playing) {
         // ---- health in the middle; armour and ammunition only where they exist ----
         const int hp = p.stats[STAT_HEALTH], ar = p.stats[STAT_ARMOR], w = p.weapon;
         part(HUD_HEALTH);
-        if (hp > 0 && !eyes) say(80.4f, cx + 2, 958, std::to_string(hp), hp > 25 ? kWhite : Color{255, 64, 56, 255}, 1);
+        if (hp > 0 && (!eyes || eyesHealth)) say(80.4f, cx + 2, 958, std::to_string(hp), hp > 25 ? kWhite : Color{255, 64, 56, 255}, 1);
         part(HUD_ARMOR);
         if (hp > 0 && ar > 0) say(80.4f, cx + 300, 958, std::to_string(ar), {150, 230, 140, 255}, 1);
         part(HUD_WEAPON);

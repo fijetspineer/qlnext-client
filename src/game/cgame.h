@@ -128,7 +128,7 @@ public:
     // instant hits: agreed with the server, not confirmed, not foreseen
     struct { int right = 0, wrong = 0, missed = 0; double lead = 0; } guessStats;
     bool showAcc = false;
-    bool eyes = false, eyesSeen = true;   // a replay as the opponent saw it, and whether they are in the recording right now
+    bool eyes = false, eyesSeen = true, eyesHealth = false;   // a replay as the opponent saw it: are they in the recording right now, is their health known
     int lateMost = 80;   // the server looks back no further than this
     int underBeam() const { return shotTarget(aimEye_, aimDir_, 768); }   // whom a lightning beam would touch in this picture
     int facing() const;   // who the player is fighting or looking at, -1 nobody

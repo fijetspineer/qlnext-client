@@ -1,5 +1,6 @@
 #include "game/eyes.h"
 #include "game/cgame.h"
+#include "game/health_log.h"
 
 static float top(const EntityState& e) { return e.solid ? float((e.solid >> 16) & 255) - 32 : 32; }   // 32 standing, 16 crouched
 
@@ -65,11 +66,56 @@ std::map<int, int> LateFinder::find() const {
     return r;
 }
 
+// The speed after `ms` of running towards dir, or of holding nothing (dir -1): friction and thrust as in Pmove.
+static Vec3 coasted(Vec3 v, int ms, int dir, const HeldKeys::Look& l) {
+    static const int ahead[] = {1, 1, 0, -1, -1, -1, 0, 1}, side[] = {0, -1, -1, -1, 0, 1, 1, 1};
+    Vec3 f, r, want{};
+    angleVectors({0, l.yaw, 0}, &f, &r, nullptr);
+    if (dir >= 0) want = normalize(f * float(ahead[dir & 7]) + r * float(side[dir & 7]));
+    const float wish = l.ducked && l.ground ? 80 : 320;
+    v.z = 0;
+    for (; ms > 0; ms -= 8) {
+        const float ft = 0.008f, speed = length(v);
+        if (l.ground) v = speed < 1 ? Vec3{} : v * (std::max(speed - ft * std::max(speed, 100.0f) * 6, 0.0f) / speed);
+        if (dir >= 0)
+            if (const float add = wish - dot(v, want); add > 0) v += want * std::min(ft * wish * (l.ground ? 10 : 1), add);
+    }
+    return v;
+}
+
+void HeldKeys::step(const Look& l) {
+    static const int ahead[] = {1, 1, 0, -1, -1, -1, 0, 1}, side[] = {0, -1, -1, -1, 0, 1, 1, 1};
+    const int dt = l.time - was_.time;
+    const bool settled = (was_.dir == 2 && l.dir == 1) || (was_.dir == 6 && l.dir == 7);   // what a pure strafe leaves behind
+    if (!any_ || dt < 0 || dt > 200)
+        held_ = l.ground ? std::hypot(l.vel.x, l.vel.y) > 200 : true;
+    else if (l.dir == 2 || l.dir == 6 || (l.dir != was_.dir && !settled))
+        held_ = true;
+    else if (l.ground && std::hypot(l.vel.x, l.vel.y) < 5)
+        held_ = (l.legs & 127) >= 13 && (l.legs & 127) <= 16;   // running on the spot: against a wall
+    else if (dt > 0) {
+        // Their commands do not come in step with the updates, so a little more or less time is as good.
+        float on = 1e9f, off = 1e9f;
+        const int n = std::max((dt + 4) / 8, 1);
+        for (int k = std::max(n - 1, 1); k <= n + 1; k++) {
+            on = std::min(on, length(coasted(was_.vel, k * 8, l.dir, l) - Vec3{l.vel.x, l.vel.y, 0}));
+            off = std::min(off, length(coasted(was_.vel, k * 8, -1, l) - Vec3{l.vel.x, l.vel.y, 0}));
+        }
+        if (std::fabs(on - off) > (l.ground ? 1.0f : 4.0f) && std::min(on, off) < 14) held_ = on < off;   // else somebody pushed them
+    }
+    if (l.jumped) jumpAt_ = l.time;
+    any_ = true;
+    was_ = l;
+    forward = i8(held_ ? ahead[l.dir & 7] * 127 : 0);
+    right = i8(held_ ? side[l.dir & 7] * 127 : 0);
+    up = i8(l.ducked ? -127 : jumpAt_ && l.time - jumpAt_ < 200 ? 127 : 0);
+}
+
 Snapshot Eyes::through(const Snapshot& s) {
     Snapshot o = s;
     const PlayerState& me = s.ps;
     o.entities.clear();
-    seen_ = false;
+    seen_ = known_ = false;
     for (auto& e : s.entities) {
         if (e.number != who_ || e.eType != ET_PLAYER) { o.entities.push_back(e); continue; }
         seen_ = true;
@@ -89,7 +135,10 @@ Snapshot Eyes::through(const Snapshot& s) {
         p.weapon = p.weaponPrimary = e.weapon;
         p.speed = 320;
         p.gravity = me.gravity;
-        p.stats[STAT_HEALTH] = dead ? 0 : 100;   // never shown: see ClientGame::eyes
+        const HealthLog::Vital v = health ? health->at(who_, s.serverTime) : HealthLog::Vital{0, -1, 0};
+        known_ = v.health > 0;
+        p.stats[STAT_HEALTH] = dead ? 0 : known_ ? v.health : 100;   // only shown when it is known
+        p.stats[STAT_ARMOR] = known_ ? v.armor : 0;
         p.stats[STAT_WEAPONS] = 1 << (e.weapon & 31);
         for (i32& a : p.ammo) a = -1;
         p.persistant[PERS_TEAM] = me.persistant[PERS_TEAM];
@@ -102,6 +151,12 @@ Snapshot Eyes::through(const Snapshot& s) {
             p.eventParms[seq & 1] = e.eventParm;
             p.eventSequence++;
         }
+        keys_.step({s.serverTime, p.velocity, p.viewangles.y, int(e.angles2.y), e.legsAnim, e.groundEntityNum != kEntNone,
+            !dead && top(e) <= 20, e.event != event_ && (e.event & 255) == EV_JUMP});
+        p.forwardmove = keys_.forward;
+        p.rightmove = keys_.right;
+        p.upmove = keys_.up;
+        p.movementDir = int(e.angles2.y);
         event_ = e.event;
         ps_ = p;
     }

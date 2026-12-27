@@ -4,6 +4,7 @@
 #include "game/cgame.h"
 #include "net/demo.h"
 #include "game/eyes.h"
+#include "game/health_log.h"
 #include "core/settings.h"
 #include "sampler.h"
 #include <filesystem>
@@ -19,6 +20,7 @@ struct Feed : MessageSink {
     void onSnapshot(const Snapshot& s0) override {
         const Snapshot s = eyes ? eyes->through(s0) : s0;
         g->addSnapshot(s);
+        if (eyes) { g->eyesSeen = eyes->seen(); g->eyesHealth = eyes->hurtKnown(); }
         if (truth) own[s.serverTime] = s.ps;
         for (auto& e : s.entities) if (e.eType == ET_SPEAKER) speakers[e.number] = e;
     }
@@ -139,15 +141,33 @@ int main(int argc, char** argv) {
     Eyes eyes;
     f.truth = truth;
     if (theirs) {
-        struct Scan : MessageSink { LateFinder l; void onSnapshot(const Snapshot& s) override { l.add(s); } } scan;
+        struct Scan : MessageSink {
+            ServerMessageParser* p;
+            LateFinder l;
+            std::shared_ptr<HealthLog> h = std::make_shared<HealthLog>();
+            std::vector<std::array<int, 3>> own;   // the one who recorded: counted like everybody else, but here the truth is known
+            void onGamestate() override { h->gamestate(p->gs); }
+            void onServerCommand(int, const std::string& c) override { h->command(c); }
+            void onSnapshot(const Snapshot& s) override {
+                l.add(s);
+                h->add(s);
+                if (s.ps.pm_type == PM_NORMAL && s.ps.stats[STAT_HEALTH] > 0) own.push_back({s.serverTime, s.ps.clientNum, s.ps.stats[STAT_HEALTH]});
+            }
+        } scan;
         DemoReader e;
+        scan.p = &e.parser;
         const i64 a = nowNs();
         if (e.open(argv[1])) while (e.next(scan)) {}
         const auto late = scan.l.find();
+        scan.h->finish();
+        size_t same = 0;
+        for (auto& [at, who, hp] : scan.own) same += scan.h->at(who, at).health == hp;
+        logf("%s counted health is right in %zu of %zu updates", same * 100 >= scan.own.size() * 95 ? "ok  " : "FAIL", same, scan.own.size());
         logf("whole recording read in %.0f ms", nsToMs(nowNs() - a));
         for (auto& [who, ms] : late) logf("ok   player %d saw the recording player %d ms late", who, ms);
         if (late.empty()) { logf("FAIL nobody hit often enough"); return 1; }
         eyes.watch(late.begin()->first, late.begin()->second);
+        eyes.health = scan.h;
         f.eyes = &eyes;
         g.eyes = true;
         g.lateMost = 200;
