@@ -2,7 +2,7 @@
 
 A Quake Live client written from scratch, mostly for LG duels. You play on the normal servers with your Steam account.
 
-![The first screen: your fighter in the arena of the server you would join](docs/images/home.jpg)
+![The first screen: your fighter in front of the gate to the server you would join](docs/images/home.jpg)
 
 - jumps, shots and weapon switches show up right away instead of after your ping
 - runs at thousands of fps, and fps doesn't change how you move
@@ -11,9 +11,9 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 - keeps a match as a demo afterwards, even if you weren't recording
 - during a fight you can hear only your opponent
 - a plain HUD with just your health, or a full one with bars, accuracy and a kill feed. Drag every part to where you want it
-- opens on the best servers for you right now: your fighter stands in their arena, Enter joins
+- opens on the best server for you right now: its arena is behind the gate, Enter takes you through
 - Easy settings with a handful of choices per page, Advanced with everything
-- white, dark or plain walls, enemy colours, sharp crosshairs and hit sounds
+- white, dark or plain walls, enemy colours, hit sounds, and sharp crosshairs or a picture of your own
 - 13 painted skies that cost no fps, or your own panorama
 - brick, marble, steel, ice and 18 more materials for the map, 22 for enemies
 - 35 ready-made looks without beams, and one click back to your own

@@ -45,14 +45,14 @@ std::vector<std::string> textRows(const Ui& u, Font f, float size, const std::st
 }
 
 static constexpr Color kRed{246, 88, 78, 255}, kBlue{96, 150, 255, 255};
-static Color cPlate{9, 11, 15, 214};   // its strength is a setting
-static Color cText = theme::hi, cAccent = theme::accent;   // both can be chosen
+static Color cPlate{13, 12, 14, 214};   // its strength is a setting
+static Color cText = theme::hi, cAccent = theme::hi;   // both can be chosen
 static constexpr float kFoot = 26, kBlock = 96, kLine = 14;   // the block at the bottom: room below, height, and its line of bars
 
 void ClientGame::hudColors() {
     cPlate.a = u8(std::clamp(con_.find("cg_hudOpacity")->f, 0.0f, 1.0f) * 255);
     cText = col("cg_hudColor", theme::hi);
-    cAccent = col("cg_hudAccent", theme::accent);
+    cAccent = col("cg_hudAccent", theme::hi);
     rise_ = std::clamp(con_.find("cg_hudRise")->f, 0.0f, 400.0f);
 }
 
@@ -209,32 +209,32 @@ void ClientGame::hudVitals(double t) {
         }
     } else if (look <= 0) {
         // Both sides shrink towards the middle, so the length reads out of the corner of the eye.
-        const float by = y + h - kLine - 9, tilt = 9;
+        const float by = y + h - kLine - 9, tilt = -kLine * kSlope;
         auto side = [&](bool l, const Strip& s) {
             const float in = 12, bw = w - in - 24;
             s.pieces(5.0f / bw, [&](float a, float b, Color top, Color low) {
-                u.lean({l ? cx - in - bw * b : cx + in + bw * a, by, bw * (b - a), kLine}, top, l ? -tilt : tilt, low);
+                u.lean({l ? cx - in - bw * b : cx + in + bw * a, by, bw * (b - a), kLine}, top, tilt, low);
             });
         };
         const Color back = mix(cPlate, a(bad, std::max(int(cPlate.a), 150)), hurt * 0.6f), deep = a(back, int(float(back.a) * 0.86f));
         if (alone) {
-            u.plate({cx - w, y, w * 2, h}, back, 26, 3, clear, 1, deep);
+            u.lean({cx - w, y, w * 2, h}, back, -h * kSlope, deep);
             side(true, life);
             side(false, life);
-            const float nw = u.width(Font::Display, 82, hn);
+            const float nw = u.width(Font::Title, 84, hn);
             plusSign(u, cx - nw / 2 - 42, y + 36, a(number, 200));
-            u.text(Font::Display, 82, cx, y - 12, hn, number, 1);
+            u.text(Font::Title, 84, cx, y - 9, hn, number, 1);
         } else {
-            u.plate({cx - w, y, w - 2, h}, back, 26, 1, clear, 1, deep);
+            u.lean({cx - w, y, w - 2, h}, back, -h * kSlope, deep);
             side(true, life);
-            plusSign(u, cx - w + 40, y + 36, a(number, 200));
-            u.text(Font::Display, 82, cx - 28, y - 12, hn, number, 2);
+            plusSign(u, cx - w + 34, y + 36, a(number, 200));
+            u.text(Font::Title, 84, cx - 34, y - 9, hn, number, 2);
             part(HUD_ARMOR);
             const Color ab = mix(cPlate, back, armor_.hit > 0 ? 1.0f : 0.0f);
-            u.plate({cx + 2, y, w - 2, h}, ab, 26, 2, clear, 1, a(ab, int(float(ab.a) * 0.86f)));
+            u.lean({cx + 2, y, w - 2, h}, ab, -h * kSlope, a(ab, int(float(ab.a) * 0.86f)));
             side(false, armour);
-            shieldSign(u, cx + w - 64, y + 36, a(plates, 200));
-            u.text(Font::Display, 82, cx + 28, y - 12, an, plates, 0);
+            shieldSign(u, cx + w - 62, y + 36, a(plates, 200));
+            u.text(Font::Title, 84, cx + 24, y - 9, an, plates, 0);
         }
     }
 
@@ -246,30 +246,30 @@ void ClientGame::hudVitals(double t) {
             const int left = (p.powerups[i] - int(t) + 999) / 1000;
             if (left > 999) continue;
             const Rect q{cx + w + 24, y - 66 - float(n++) * 60, 132, 54};
-            u.plate(q, cPlate, 14, 4);
-            u.image({q.x + 8, q.y + 7, 40, 40}, itemIcons_[25 + i], {255, 255, 255, 255});
-            u.text(Font::Display, 42, q.x + q.w - 14, q.y + 1, std::to_string(left), left <= 5 ? bad : cText, 2);
+            u.chip(q, cPlate);
+            u.image({q.x + 10, q.y + 7, 40, 40}, itemIcons_[25 + i], {255, 255, 255, 255});
+            u.text(Font::Title, 42, q.x + q.w - 20, q.y + 4, std::to_string(left), left <= 5 ? bad : cText, 2);
         }
     if (const int item = p.stats[STAT_HOLDABLE_ITEM]; item > 0 && item < kNumItems) {
         const Rect q{cx - w - 24 - 54, y - 66, 54, 54};
         part(HUD_ITEM);
-        u.plate(q, cPlate, 14, 8);
+        u.chip(q, cPlate);
         u.image({q.x + 7, q.y + 7, 40, 40}, itemIcons_[item], {255, 255, 255, 255});
     }
     if (lgHud_) return;
     static const int full[16] = {0, 0, 150, 25, 25, 25, 150, 25, 150, 25, 0, 25, 5, 200, 150, 0};
     if (wp > 0 && wp < WP_COUNT) {
-        const Rect q{cx + w + 8, y, 190, h};
+        const Rect q{cx + w + 6, y, 206, h};
         const bool counts = wp != WP_GAUNTLET && wp != WP_GRAPPLE;
         const Color c = ammo == 0 ? bad : ammo > 0 && full[wp] && ammo * 5 <= full[wp] ? warn : cText;
         part(HUD_WEAPON);
-        u.plate(q, cPlate, 20, 4);
-        u.image({q.x + 18, y + 14, 48, 48}, weaponIcons_[wp], {255, 255, 255, 255});
+        u.chip(q, cPlate);
+        u.image({q.x + 14, y + 14, 48, 48}, weaponIcons_[wp], {255, 255, 255, 255});
         if (counts) {
-            u.text(Font::Display, 66, q.x + q.w - 20, y - 2, ammo < 0 ? "-" : std::to_string(ammo), c, 2);
-            const float k = ammo < 0 || !full[wp] ? 1.0f : std::clamp(float(ammo) / float(full[wp]), 0.0f, 1.0f), bw = q.w - 48;
-            u.lean({q.x + 16, y + h - kLine - 5, bw, 8}, a(cText, 34), 6);
-            u.lean({q.x + 16, y + h - kLine - 5, bw * k, 8}, c, 6);
+            u.text(Font::Title, 62, q.x + q.w - 34, y + 2, ammo < 0 ? "-" : std::to_string(ammo), c, 2);
+            const float k = ammo < 0 || !full[wp] ? 1.0f : std::clamp(float(ammo) / float(full[wp]), 0.0f, 1.0f), bw = q.w - 62;
+            u.lean({q.x + 36, y + h - kLine - 5, bw, 8}, a(cText, 34), -8 * kSlope);
+            u.lean({q.x + 36, y + h - kLine - 5, bw * k, 8}, c, -8 * kSlope);
         }
     }
     if (const int side = con_.find("cg_weaponBar")->i) {
@@ -288,12 +288,11 @@ void ClientGame::hudVitals(double t) {
             const int k = own[i], am = p.ammo[k];
             const Rect q{side == 1 ? x0 + float(i) * cw : x0, side == 1 ? y0 : y0 + float(i) * ch, cw, ch};
             const bool sel = k == held, dry = am == 0 && k != WP_GAUNTLET;
-            if (sel) u.plate({q.x - 2, q.y - 2, q.w + 2, q.h + 2}, cText, 10, 4);
-            else u.box({q.x, q.y, q.w - 2, q.h - 2}, cPlate);
-            if (sel) u.box({q.x + 4, q.y + 3, 38, 34}, {20, 22, 27, 255});   // the icons need something dark behind them
+            if (sel) u.chip({q.x, q.y - 2, q.w - 2, q.h + 2}, red);
+            else u.chip({q.x, q.y, q.w - 2, q.h - 2}, cPlate);
             u.image({q.x + 10, q.y + 7, 28, 28}, weaponIcons_[k], dry ? Color{150, 80, 80, 190} : Color{255, 255, 255, 255});
             if (k != WP_GAUNTLET && k != WP_GRAPPLE && am >= 0)
-                u.text(Font::Number, 25, q.x + cw - 10, q.y + 6, std::to_string(am), sel ? ink : am == 0 ? bad : am * 5 <= full[k & 15] ? warn : dim, 2);
+                u.text(Font::Number, 25, q.x + cw - 10, q.y + 6, std::to_string(am), sel ? hi : am == 0 ? bad : am * 5 <= full[k & 15] ? warn : dim, 2);
         }
     }
 }
@@ -309,26 +308,26 @@ void ClientGame::hudFight(double t) {
         const Rect d{cx - off - w, y, w, h}, c{cx + off, y, w, h};
         const float bw = w - 40;
         part(HUD_DAMAGE);
-        u.plate(d, cPlate, 20, 8);
+        u.chip(d, cPlate);
         const float share = f.dealt + f.taken > 0 ? float(f.dealt) / float(f.dealt + f.taken) : 0.5f, k = u.anim(7001, share, 90);
         // damage: yours against theirs
-        u.text(Font::Display, 46, d.x + 18, y + 1, any ? std::to_string(f.dealt) : "-", any ? cAccent : dim);
-        u.text(Font::Display, 46, d.x + w - 18, y + 1, any ? std::to_string(f.taken) : "-", any && on ? cText : dim, 2);
-        u.lean({d.x + 22, by, bw * k - 3, 8}, any ? cAccent : a(cText, 34), -5);
-        u.lean({d.x + 22 + bw * k + 3, by, bw * (1 - k) - 3, 8}, any ? a(cText, 190) : a(cText, 34), -5);
+        u.text(Font::Title, 44, d.x + 14, y + 4, any ? std::to_string(f.dealt) : "-", any ? cAccent : dim);
+        u.text(Font::Title, 44, d.x + w - 32, y + 4, any ? std::to_string(f.taken) : "-", dim, 2);
+        u.lean({d.x + 22, by, bw * k - 3, 8}, any ? cAccent : a(cText, 34), -8 * kSlope);
+        u.lean({d.x + 22 + bw * k + 3, by, bw * (1 - k) - 3, 8}, any ? a(cText, 110) : a(cText, 34), -8 * kSlope);
         const int am = pred_.ammo[WP_LIGHTNING];
         part(HUD_ACCURACY);
-        u.plate(c, cPlate, 20, 4);
-        u.text(Font::Display, 46, c.x + 18, y + 1, any ? strf("%.0f%%", double(f.accuracy())) : "-", any ? cAccent : dim);
-        u.text(Font::Number, 21, c.x + w - 18, y + 5, any ? strf("%d / %d", f.hits, f.shots) : "", dim, 2);
-        u.text(Font::Number, 21, c.x + w - 18, y + 27, am > 0 ? strf("%d ammo", am) : fights.totalShots
+        u.chip(c, cPlate);
+        u.text(Font::Title, 44, c.x + 14, y + 4, any ? strf("%.0f%%", double(f.accuracy())) : "-", any ? cAccent : dim);
+        u.text(Font::Strong, 19, c.x + w - 26, y + 7, any ? strf("%d / %d", f.hits, f.shots) : "", dim, 2);
+        u.text(Font::Strong, 19, c.x + w - 32, y + 28, am > 0 ? strf("%d ammo", am) : fights.totalShots
             ? strf("%.0f%% all", 100.0 * fights.totalHits / fights.totalShots) : "", am > 0 && am <= 20 ? bad : mute, 2);
         // the last 40 shots: a hit stands up
         const float tw = bw / 40;
         const size_t n = fights.recent.size();
         for (size_t i = 0; i < 40; i++) {
             const bool have = i + n >= 40, hit = have && fights.recent[i + n - 40];
-            u.box({c.x + 18 + tw * float(i), hit ? by - 2 : by + 5, tw - 1.4f, hit ? 12.0f : 3.0f}, hit ? cAccent : have ? a(cText, 120) : a(cText, 34));
+            u.box({c.x + 26 + tw * float(i), hit ? by - 2 : by + 5, tw - 1.4f, hit ? 12.0f : 3.0f}, hit ? cAccent : have ? a(cText, 120) : a(cText, 34));
         }
     }
     // The result of a fight, gone early when the next one is already on.
@@ -338,7 +337,7 @@ void ClientGame::hudFight(double t) {
         return;
     const LgFight& l = fights.last;
     const double k = std::clamp(age / 90, 0.0, 1.0) * std::clamp((4600 - age) / 250, 0.0, 1.0);
-    const std::string head = l.won > 0 ? "Won" : l.won < 0 ? "Lost" : "Draw", name = r_.ellipsize(Font::Title, 26 * u.s, stripColors(names ? names->called(l.steam, l.opponent) : l.opponent), 300 * u.s);
+    const std::string head = l.won > 0 ? "Won" : l.won < 0 ? "Lost" : "Draw", name = r_.ellipsize(Font::Strong, 26 * u.s, stripColors(names ? names->called(l.steam, l.opponent) : l.opponent), 300 * u.s);
     std::vector<std::pair<std::string, std::string>> cell = {
         {strf("%.0f%%", double(l.accuracy())), "you"},
         {l.theirShots > 0 ? strf("%.0f%%", double(l.theirAccuracy())) : "-", "them"},
@@ -347,19 +346,19 @@ void ClientGame::hudFight(double t) {
         {std::to_string(l.streak), "in a row"}
     };
     if (l.aimed && std::fabs(l.behind) >= 0.5f) cell.push_back({strf("%.0f", double(std::fabs(l.behind))), l.behind > 0 ? "behind" : "ahead"});
-    const float hw = u.capsWidth(Font::Title, 25, head) + 38, nw = u.width(Font::Title, 26, name);
+    const float hw = u.capsWidth(Font::Title, 25, head) + 38, nw = u.width(Font::Strong, 26, name);
     float tw = hw + 20 + nw + 34;
-    for (auto& [v, n] : cell) tw += u.width(Font::Number, 28, v) + u.width(Font::Body, 20, n) + 7 + 26;
+    for (auto& [v, n] : cell) tw += u.width(Font::Number, 27, v) + u.width(Font::Body, 20, n) + 7 + 26;
     float x = cx - tw / 2;
     const float ry = 92 - float(1 - ease(float(age) / 220)) * 14, rh = 60;
     part(HUD_SUMMARY);
-    u.plate({x, ry, tw, rh}, fade({9, 11, 15, 236}, k), 18, 4);
-    u.plate({x, ry, hw, rh}, fade(l.won > 0 ? good : l.won < 0 ? bad : dim, k), 18, 1);
-    u.caps(Font::Title, 25, x + 18, ry + 15, head, fade(ink, k));
+    u.chip({x, ry, tw, rh}, fade({13, 12, 14, 238}, k));
+    u.chip({x, ry, hw, rh}, fade(l.won > 0 ? hi : l.won < 0 ? red : dim, k));
+    u.caps(Font::Title, 25, x + 18, ry + 15, head, fade(l.won < 0 ? hi : ink, k));
     x += hw + 20;
-    x += u.text(Font::Title, 26, x, ry + 14, name, fade(cText, k)) + 34;
+    x += u.text(Font::Strong, 26, x, ry + 14, name, fade(cText, k)) + 34;
     for (auto& [v, n] : cell) {
-        x += u.text(Font::Number, 28, x, ry + 12, v, fade(&v == &cell[0].first ? cAccent : cText, k)) + 7;
+        x += u.text(Font::Number, 27, x, ry + 13, v, fade(&v == &cell[0].first ? cAccent : cText, k)) + 7;
         x += u.text(Font::Body, 20, x, ry + 19, n, fade(mute, k)) + 26;
     }
 }
@@ -387,17 +386,19 @@ void ClientGame::hudMatch(double t) {
         return played < limit ? limit - played + 999 : played - limit;
     };
     part(HUD_MATCH);
-    u.plate({cx - cw / 2, y, cw, h + 10}, cPlate, 18, 12);
-    u.text(Font::Display, warm ? 32 : 50, cx, y + (warm ? 15 : 3),
+    u.box({cx - cw / 2, y, cw, h}, cPlate);
+    u.text(Font::Title, warm ? 26 : 44, cx, y + (warm ? 17 : 6),
         warm < 0 ? "Warmup" : warm > int(t) ? "Starting" : clockText(levelClock(matchClock(t) - start) / 1000), warm ? warn : cText, 1);
     // A name on its plate, and the score next to the clock on the colour of its side.
     auto side = [&](bool left, const std::string& nm, const std::string& score, Color c, bool strong, int alive = -1, int of = 0) {
         const float sc = 92;
-        const Rect q{left ? cx - cw / 2 - sw - 4 : cx + cw / 2 + 4, y, sw, h}, n{left ? q.x + sw - sc : q.x, y, sc, h};
-        u.plate({left ? q.x : q.x + sc, y, sw - sc, h}, a(cPlate, int(float(cPlate.a) * 0.8f)), 24, left ? 8 : 4);
+        const Rect q{left ? cx - cw / 2 - sw - 3 : cx + cw / 2 + 3, y, sw, h}, n{left ? q.x + sw - sc : q.x, y, sc, h};
+        const Color back = a(cPlate, int(float(cPlate.a) * 0.8f));
+        if (left) u.slabLeft({q.x - h * kSlope, y, sw - sc + h * kSlope, h}, back);
+        else u.slab({q.x + sc, y, sw - sc + h * kSlope, h}, back);
         u.box(n, c.a ? c : cPlate);
-        const float sz = score.size() > 4 ? 28 : 50;   // a race time
-        u.text(Font::Display, sz, n.x + sc / 2, y + 1 + (50 - sz) * 0.62f, score, c.a ? ink : strong ? cText : dim, 1);
+        const float sz = score.size() > 4 ? 26 : 44;   // a race time
+        u.text(Font::Title, sz, n.x + sc / 2, y + 6 + (44 - sz) * 0.62f, score, c.a ? c.r == red.r && c.g == red.g ? hi : ink : strong ? cText : dim, 1);
         const float x = left ? n.x - 16 : n.x + sc + 16;
         const bool pips = alive >= 0 && of > 0;
         u.textFit(Font::Strong, 22, x, y + (pips ? 6 : 16), sw - sc - 30, nm, strong ? cText : dim, left ? 2 : 0);
@@ -475,15 +476,15 @@ void ClientGame::hudTeam(double) {
     float y = u.H * 0.42f - float(v.size()) * rh / 2;
     part(HUD_TEAM);
     for (auto& e : v) {
-        u.plate({x, y, w, rh - 2}, cPlate, 12, 4);
+        u.slab({x, y, w, rh - 2}, cPlate);
         u.textFit(Font::Strong, 21, x + 14, y + 6, 160, e.name, e.dead ? mute : cText);
         if (e.dead)
             u.text(Font::Body, 20, x + w - 14, y + 7, "dead", mute, 2);
         else {
             const Color c = healthColor(e.health, e.armor, cText);
             if (e.weapon > 0 && e.weapon < WP_COUNT) u.image({x + 180, y + 6, 24, 24}, weaponIcons_[e.weapon], {255, 255, 255, 255});
-            u.text(Font::Number, 24, x + 262, y + 4, std::to_string(e.health), c, 2);
-            u.text(Font::Number, 24, x + w - 12, y + 4, std::to_string(std::max(e.armor, 0)), e.armor > 0 ? good : mute, 2);
+            u.text(Font::Number, 22, x + 252, y + 5, std::to_string(e.health), c, 2);
+            u.text(Font::Number, 22, x + w - 30, y + 5, std::to_string(std::max(e.armor, 0)), e.armor > 0 ? good : mute, 2);
             u.box({x, y + rh - 6, w * std::clamp(float(e.health) / 200, 0.0f, 1.0f), 4}, c);
         }
         y += rh;
@@ -529,10 +530,10 @@ void ClientGame::hudMessages(double t) {
             if (e == center_.npos) e = center_.size();
             const bool first = !i;
             const float sz = first ? 36.0f : 24.0f;
-            for (auto& l : textRows(u, Font::Title, sz, center_.substr(i, e - i), u.W * 0.86f))
-                if (const float w = u.width(Font::Title, sz, l); w > 0) {
+            for (auto& l : textRows(u, Font::Strong, sz, center_.substr(i, e - i), u.W * 0.86f))
+                if (const float w = u.width(Font::Strong, sz, l); w > 0) {
                     u.band(cx, y, w + 300, sz * 1.5f, fade(cPlate, k));
-                    u.text(Font::Title, sz, cx, y + sz * 0.15f, l, fade(first ? cText : dim, k), 1);
+                    u.text(Font::Strong, sz, cx, y + sz * 0.15f, l, fade(first ? cText : dim, k), 1);
                     y += sz * 1.5f;
                 }
             i = e + 1;
@@ -555,13 +556,14 @@ void ClientGame::hudMessages(double t) {
             const double k = std::min(1.0, (5000 - q) / 300);
             const float wb = u.width(Font::Strong, 21, o.b), wa = u.width(Font::Strong, 21, o.a), tot = wa + wb + (wa > 0 ? 82 : 72), x = u.W - tot;
             // your own stand out: light when you did it, red when it was you
-            u.plate({x, y, tot, 38}, fade(o.self ? o.won ? cText : bad : cPlate, k), 12, 8);
-            u.text(Font::Strong, 21, x + 14, y + 7, o.self ? stripColors(o.a) : o.a, fade(o.self ? ink : o.ca, k));
+            const Color on = o.won ? ink : hi;
+            u.slabLeft({x - 18, y, tot + 18, 38}, fade(o.self ? o.won ? cText : red : cPlate, k));
+            u.text(Font::Strong, 21, x + 14, y + 7, o.self ? stripColors(o.a) : o.a, fade(o.self ? on : o.ca, k));
             const float ix = x + 14 + wa + (wa > 0 ? 12 : 0);
             if (o.self) u.box({ix - 4, y, 34, 38}, fade(ink, k));   // the icons need something dark behind them
             if (o.weapon > 0) u.image({ix, y + 6, 26, 26}, weaponIcons_[o.weapon], fade({255, 255, 255, 255}, k));
             else u.text(Font::Strong, 21, ix + 13, y + 7, "x", fade(bad, k), 1);
-            u.text(Font::Strong, 21, x + tot - 14, y + 7, o.self ? stripColors(o.b) : o.b, fade(o.self ? ink : o.cb, k), 2);
+            u.text(Font::Strong, 21, x + tot - 14, y + 7, o.self ? stripColors(o.b) : o.b, fade(o.self ? on : o.cb, k), 2);
             y += 40;
         }
     int shown = 0, skip = showChat ? chatBack : 0;
@@ -735,22 +737,24 @@ void ClientGame::hudScores(double) {
     const float w = std::min(teams ? 1560.0f : 1080.0f, u.W - 60), head = 116 + (teams ? 64 : 0) + 38, foot = count[TEAM_SPEC] ? 60 : 20,
         rh = std::clamp((u.H - 150 - head - foot) / float(n0), 26.0f, 46.0f), tot = head + float(n0) * rh + foot,
         x0 = std::round((u.W - w) / 2), y0 = std::round(std::max((u.H - tot) * 0.36f, 76.0f));
-    u.glass({x0, y0, w, tot}, {9, 11, 15, 196}, 0, 30, 5, {7, 8, 12, 222});
+    u.box({x0, y0, w, tot}, {13, 12, 14, 240});
     // Where, and how long already. A map has a title of its own; many servers put their name there instead, in colours.
     const std::string &title = gs_.cs[CS_MESSAGE], &map = title.empty() || title.size() > 32 || title.find('^') != title.npos ? mapName : title;
     const int start = hudLevelStart_;
     const std::string clock = hudWarmup_ < 0 ? "Warmup" : hudWarmup_ > int(now_) ? "Starting" : clockText((matchClock(now_) - start) / 1000);
-    u.textFit(Font::Display, 60, x0 + 28, y0 + 6, w - 280, Ui::upper(map), cText);
+    float big = 54;
+    while (big > 30 && u.width(Font::Display, big, map) > w - 330) big -= 3;
+    u.word(Font::Display, big, x0 + 26, y0 + 64, r_.ellipsize(Font::Display, big * u.s, map, (w - 330) * u.s), cText);
     u.textFit(Font::Body, 21, x0 + 28, y0 + 74, w - 280, infoValue(gs_.cs[0], "sv_hostname"), dim);
-    u.text(Font::Display, 60, x0 + w - 28, y0 + 6, clock, cText, 2);
+    u.word(Font::Title, 54, x0 + w - 28, y0 + 64, clock, cText, 2);
     u.text(Font::Body, 21, x0 + w - 28, y0 + 74, strf("%d playing", int(count[0] + count[1] + count[2])), dim, 2);
     auto column = [&](int team, float x, float cw) {
         float y = y0 + 116;
         if (teams) {
             const Color c = team == TEAM_RED ? kRed : kBlue;
-            u.box({x, y, cw, 56}, c);
-            u.caps(Font::Display, 40, x + 28, y + 5, team == TEAM_RED ? "Red" : "Blue", ink);
-            u.text(Font::Display, 58, x + cw - 28, y - 5, gs_.cs[size_t(team == TEAM_RED ? CS_SCORES1 : CS_SCORES2)], ink, 2);
+            u.slab({x, y, cw + (team == TEAM_BLUE ? 14.0f : 0.0f), 56}, c, team == TEAM_BLUE ? kSlope : 0.0f);
+            u.wordIn(Font::Display, 38, x + 28, y + 28, team == TEAM_RED ? "Red" : "Blue", ink);
+            u.wordIn(Font::Title, 52, x + cw - 40, y + 28, gs_.cs[size_t(team == TEAM_RED ? CS_SCORES1 : CS_SCORES2)], ink, 2);
             y += 64;
         }
         const float r = x + cw - 28, k = std::min(cw / 1080, 1.0f), c[6] = {r, r - 76 * k, r - 152 * k, r - 262 * k, r - 372 * k, r - 480 * k};
@@ -763,22 +767,22 @@ void ClientGame::hudScores(double) {
             if (!ci.valid || (teams ? ci.team != team : ci.team == TEAM_SPEC)) continue;
             const bool me = s.client == pred_.clientNum, dead = rounds && !s.alive;
             const float sz = std::min(rh * 0.52f, 23.0f), ty = y + (rh - 2) / 2 - sz * 0.58f;
-            const Color a1 = me ? ink : dead ? mute : cText, a2 = me ? ink : dead ? mute : dim;
-            if (me) u.box({x, y, cw, rh - 2}, cText);
-            if (!teams) u.text(Font::Number, sz, x + 44, ty, std::to_string(++rank), me ? inkDim : mute, 2);
+            const Color a1 = me ? hi : dead ? mute : cText, a2 = me ? hi : dead ? mute : dim, soft{255, 206, 198, 255};
+            if (me) u.slab({x - (x > x0 ? 0.0f : 16.0f), y, cw + (x > x0 ? 0.0f : 16.0f) + (!teams || x > x0 ? 16 + (rh - 2) * kSlope : 0.0f), rh - 2}, red, !teams || x > x0 ? kSlope : 0.0f);
+            if (!teams) u.text(Font::Strong, sz, x + 44, ty, std::to_string(++rank), me ? soft : mute, 2);
             const float fx = x + (teams ? 28.0f : 58.0f), fs = rh - 10;
             face({fx, y + 4, fs, fs}, s.client);
             const std::string hc = ci.handicap < 100 ? strf("HC %d", ci.handicap) : "";
             const float hz = sz * 0.8f, nw = c[5] - fx - fs - 90 * k - (dead ? 50 : 0) - (hc.empty() ? 0 : u.width(Font::Body, hz, hc) + 12);
             u.textFit(Font::Strong, sz, fx + fs + 12, ty, nw, me || dead ? stripColors(ci.name) : ci.name, a1);
-            if (!hc.empty()) u.text(Font::Body, hz, fx + fs + 24 + std::min(u.width(Font::Strong, sz, ci.name), nw), ty + sz * 0.16f, hc, me ? inkDim : mute);
+            if (!hc.empty()) u.text(Font::Body, hz, fx + fs + 24 + std::min(u.width(Font::Strong, sz, ci.name), nw), ty + sz * 0.16f, hc, me ? soft : mute);
             if (dead) u.text(Font::Body, 18, c[5] - 90 * k, ty + sz * 0.1f, "dead", a2, 2);
-            u.text(Font::Number, sz * 1.15f, c[5], ty - sz * 0.08f, s.ping < 0 && !s.score ? "-" : scoreText(s.score), a1, 2);
-            u.text(Font::Number, sz, c[4], ty, s.damage ? std::to_string(s.damage) : "-", a2, 2);
-            u.text(Font::Number, sz, c[3], ty, s.kills || s.deaths ? strf("%d / %d", s.kills, s.deaths) : "-", a2, 2);
-            u.text(Font::Number, sz, c[2], ty, s.accuracy ? strf("%d%%", s.accuracy) : "-", a2, 2);
-            u.text(Font::Number, sz, c[1], ty, std::to_string(s.time), a2, 2);
-            u.text(Font::Number, sz, c[0], ty, s.ping < 0 ? "-" : std::to_string(s.ping), me ? ink : s.ping > 120 ? bad : s.ping > 80 ? warn : a2, 2);
+            u.wordIn(Font::Number, sz * 1.05f, c[5], y + (rh - 2) / 2, s.ping < 0 && !s.score ? "-" : scoreText(s.score), a1, 2);
+            u.text(Font::Strong, sz, c[4], ty, s.damage ? std::to_string(s.damage) : "-", a2, 2);
+            u.text(Font::Strong, sz, c[3], ty, s.kills || s.deaths ? strf("%d / %d", s.kills, s.deaths) : "-", a2, 2);
+            u.text(Font::Strong, sz, c[2], ty, s.accuracy ? strf("%d%%", s.accuracy) : "-", a2, 2);
+            u.text(Font::Strong, sz, c[1], ty, std::to_string(s.time), a2, 2);
+            u.text(Font::Strong, sz, c[0], ty, s.ping < 0 ? "-" : std::to_string(s.ping), me ? hi : s.ping > 120 ? bad : s.ping > 80 ? warn : a2, 2);
             y += rh;
         }
     };
@@ -807,9 +811,9 @@ void ClientGame::hudAccuracy(double t) {
     part(HUD_WEAPON_ACC);
     for (int k = 1; k < WP_COUNT; k++) {
         if (acc_[size_t(k)] <= 0) continue;
-        u.plate({x, y, w, 46}, cPlate, 12, 8);
-        u.image({x + 14, y + 7, 32, 32}, weaponIcons_[k], {255, 255, 255, 255});
-        u.text(Font::Display, 34, u.W - 18, y + 1, strf("%d%%", acc_[size_t(k)]), k == WP_LIGHTNING ? cAccent : cText, 2);
+        u.slabLeft({x - 14, y, w + 14, 46}, cPlate);
+        u.image({x + 18, y + 7, 32, 32}, weaponIcons_[k], {255, 255, 255, 255});
+        u.text(Font::Title, 32, u.W - 18, y + 5, strf("%d%%", acc_[size_t(k)]), k == WP_LIGHTNING ? cAccent : cText, 2);
         y += 48;
     }
     if (y == y0) {
@@ -885,13 +889,13 @@ void ClientGame::hudPerf() {
         while (cachedLine.ends_with(" ")) cachedLine.pop_back();
     }
     if (!cachedLine.empty()) {
-        const float w = u.width(Font::Number, 20, cachedLine) + 28;
+        const float w = u.width(Font::Strong, 18, cachedLine) + 34;
         part(HUD_PERF);
-        u.plate({u.W - w, u.H - 34, w, 34}, cPlate, 10, 1);
-        u.text(Font::Number, 20, u.W - 14, u.H - 28, cachedLine, trouble ? bad : dim, 2);
+        u.slabLeft({u.W - w, u.H - 32, w, 32}, cPlate);
+        u.text(Font::Strong, 18, u.W - 12, u.H - 27, cachedLine, trouble ? bad : dim, 2);
     }
     if (lag > 1 && net.live) {   // the last twelve seconds: ping, red where something got lost
-        const float gw = 252, gh = 48, x = u.W - gw, y = u.H - 34 - gh;
+        const float gw = 252, gh = 48, x = u.W - gw, y = u.H - 32 - gh;
         part(HUD_NET);
         u.box({x, y, gw, gh}, cPlate);
         for (size_t i = 0; i < lag_.size(); i++) {
@@ -935,8 +939,8 @@ void ClientGame::hudSpeed(double t) {
         u.text(Font::Classic, 30, cx + 1.4f, y + 1.4f, n, {26, 22, 30, 204}, 1);
         u.text(Font::Classic, 30, cx, y, n, {255, 247, 250, 255}, 1);
     } else {
-        u.plate({cx - 50, y, 100, 40}, cPlate, 12, 3);
-        u.text(Font::Display, 34, cx, y - 1, n, cText, 1);
+        u.chip({cx - 54, y, 108, 40}, cPlate);
+        u.text(Font::Title, 32, cx, y + 3, n, cText, 1);
     }
     if (canvas_ == 0 && (t < speedAt_ || t - speedAt_ >= 25)) {   // by time, so it looks the same at every frame rate
         if (t < speedAt_ || t - speedAt_ > 1000) speeds_.clear();

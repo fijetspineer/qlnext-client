@@ -2,28 +2,31 @@
 // Layout is written for a 1080-unit-high canvas and scaled to whole pixels.
 //
 // The rules (where they come from is in docs/ANALYSIS.md):
-// - The scene is the background, never a grey wall. Writing stands on frosted glass or on the dark side of the picture.
-// - What is selected is a white block with dark writing, and it glides to where you go. Nothing else is that bright.
-// - Orange means one thing: the main action, or the player's own numbers. Green, yellow and red only judge a value.
-// - Big words in capitals say where you are, everything else is written normally. Nothing below 18.
-// - Whatever can be pressed says which key does the same. Changes count at once, there is no Apply.
-// - A page comes in within a quarter of a second, and nothing ever waits for it.
+// - The picture is the hall or the game. The interface is flat: ink, bone and one red. No glass, no metal, no glow, no frames.
+// - Red means where you are. There is one red bar on the screen, it is under the mouse or the arrow keys, and it glides.
+// - The one thing to do on a page is a block of bone with dark letters. Everything else is writing.
+// - Every bar and block ends in the cut of the Q. Nothing else is slanted.
+// - Our own letters say where you are, what a button does and how much something is. All that people type is in the other face.
+// - Options are words next to each other, the chosen one is bright. What a key does stands at the bottom left and can be clicked.
+// - Changes count at once. A page is there within a quarter of a second, and nothing ever waits for it.
 #pragma once
 #include "render/renderer.h"
 #include <deque>
 #include <functional>
+#include <unordered_map>
 #include <utility>
 
 namespace theme {
-    constexpr Color hi{247, 248, 250, 255}, dim{200, 204, 212, 255}, mute{152, 158, 168, 255};
-    constexpr Color ink{11, 13, 17, 255}, inkDim{74, 78, 86, 255};   // on a white block
-    constexpr Color accent{255, 96, 34, 255}, warm{255, 150, 96, 255};
-    constexpr Color glass{8, 10, 14, 150}, deep{6, 7, 10, 205};   // what lies on what is behind
-    constexpr Color panel{255, 255, 255, 18}, hover{255, 255, 255, 38}, hair{255, 255, 255, 52};
-    constexpr Color rail{6, 7, 10, 255}, bg{12, 14, 18, 255}, side{18, 20, 25, 255};   // where nothing may shine through
-    constexpr float kTitle = 64, kName = 34, kText = 21, kNote = 18;
-    constexpr Color good{104, 214, 128, 255}, warn{246, 200, 72, 255}, bad{255, 74, 84, 255}, blue{96, 162, 255, 255},
-        clear{0, 0, 0, 0};
+    constexpr Color hi{244, 240, 232, 255}, dim{197, 192, 184, 255}, mute{143, 138, 132, 255};   // bone, in three strengths
+    constexpr Color ink{13, 12, 14, 255};   // on bone, and what lies under everything
+    constexpr Color red{224, 28, 18, 255}, deepRed{150, 14, 8, 255};
+    constexpr Color accent = red, warm{255, 150, 96, 255};
+    constexpr Color deep{10, 9, 11, 232};   // what lies over the game
+    constexpr Color panel{244, 240, 232, 20}, hover{244, 240, 232, 30}, hair{244, 240, 232, 52};
+    constexpr Color bg{13, 12, 14, 255}, side{22, 20, 23, 255};   // where nothing may shine through
+    constexpr float kTitle = 60, kText = 22, kNote = 18;
+    constexpr float kSlope = 0.541f;   // of the stroke of the Q: so far to the right for every step down
+    constexpr Color good{122, 208, 118, 255}, warn{244, 190, 66, 255}, bad{255, 74, 60, 255}, blue{104, 162, 255, 255}, clear{0, 0, 0, 0};
     constexpr Color a(Color c, int alpha) { return {c.r, c.g, c.b, u8(alpha)}; }
 
     inline Color mix(Color x, Color y, float t) {
@@ -112,13 +115,30 @@ public:
     void box(Rect q, Color c, float rad = 0, Color border = theme::clear, float bw = 1) {
         cover(q);
         c = seen(c);
-        r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h),
-            {c, c, seen(border), rad * s, border.a ? std::max(bw * s, 1.0f) : 0, false});
+        r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), {c, c, seen(border), rad * s, border.a ? std::max(bw * s, 1.0f) : 0, false});
     }
 
     void grad(Rect q, Color a, Color b, bool horizontal) {
         cover(q);
         r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), {seen(a), seen(b), theme::clear, 0, 0, horizontal});
+    }
+
+    // The shape everything is made of: straight on the left, cut like the stroke of the Q on the right. q.w reaches to the
+    // lower corner. cut: how high the part is that is cut, all of it when below 0.
+    void slab(Rect q, Color c, float slope = theme::kSlope) {
+        cover(q);
+        Box b{seen(c), seen(c), theme::clear};
+        b.slash = q.h * slope * s;
+        r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), b);
+    }
+    // The same cut on both sides; q is where its middle line runs.
+    void chip(Rect q, Color c) { lean(q, c, -q.h * theme::kSlope); }
+    void slabLeft(Rect q, Color c) {   // only on the left, for what ends at the right edge of something
+        const float d = q.h * theme::kSlope;
+        clip({q.x, q.y, d, q.h});
+        lean({q.x + d / 2, q.y, d * 2, q.h}, c, -d);
+        unclip();
+        box({q.x + d, q.y, q.w - d, q.h}, c);
     }
 
     // With corners cut off: 1 top left, 2 top right, 4 bottom right, 8 bottom left.
@@ -144,38 +164,6 @@ public:
         grad({cx, y, w / 2, h}, c, theme::a(c, 0), true);
     }
 
-    // Frosted glass: shows the scene behind it out of focus. edge: over how much it ends on the right, below 0 on the left.
-    void glass(Rect q, Color tint = theme::glass, float edge = 0, float cut = 0, int corners = 4, Color tint2 = theme::clear) {
-        Box b{tint, tint2.a ? tint2 : tint, theme::clear};
-        b.glass = std::max(fade, 0.004f);
-        b.fade = edge * s;
-        b.cut = cut * s;
-        b.corners = corners;
-        r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), b);
-    }
-
-    // The controls are one material at three temperatures: cold steel for what can be pressed, white hot for what is chosen,
-    // glowing for the one main action. Groove: where something lies or is written. Frame: the edge of a picture.
-    // warm: how much the mouse is on it, press: how much it is pressed, on: see plates.hlsl. shine: how far its light reaches.
-    enum Stuff { Steel, Groove, White, Hot, Frame };
-    static constexpr Color kSteel{19, 22, 28, 214}, kGroove{6, 7, 10, 186};
-    void lit(Rect q, Stuff stuff, float warm = 0, float press = 0, float on = 0, float shine = 0, Color fill = theme::clear, float cut = 0, int corners = 4) {
-        cover(q);
-        Plate p;
-        p.kind = int(stuff);
-        p.fill = fill.a ? fill : stuff == White ? theme::hi : stuff == Groove ? kGroove : kSteel;
-        p.cut = cut * s;
-        p.corners = corners;
-        p.on = on;
-        p.warm = warm;
-        p.press = press;
-        p.mouse = {mouse.x, mouse.y};
-        p.unit = s;
-        p.shine = shine * s;
-        p.seen = fade;
-        r.plate(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), p);
-    }
-
     void shadow(Rect q, float size, int strength) {
         Box b{seen({0, 0, 0, u8(strength)}), seen({0, 0, 0, u8(strength)}), theme::clear};
         b.soft = size * s;
@@ -188,7 +176,7 @@ public:
         float f, x, y;
         ~Entry() { u.fade = f; u.ox = x; u.oy = y; }
     };
-    [[nodiscard]] Entry enter(float after, float dx = 0, float dy = 16, float ms = 260) {
+    [[nodiscard]] Entry enter(float after, float dx = 0, float dy = 0, float ms = 240) {
         Entry e{*this, fade, ox, oy};
         const float k = theme::ease((age - after) / ms);
         fade *= k;
@@ -197,8 +185,8 @@ public:
         return e;
     }
 
-    // A marker that glides to where you go; returns where it is now.
-    Rect glide(int i, Rect to, float ms = 38) {
+    // Something that glides to where you go; returns where it is now.
+    Rect glide(int i, Rect to, float ms = 26) {
         auto [it, fresh] = marks_.try_emplace(i, to);
         Rect& m = it->second;
         const float k = fresh ? 1.0f : 1 - std::exp(-dt / ms);
@@ -209,15 +197,6 @@ public:
         if (std::fabs(m.x - to.x) + std::fabs(m.y - to.y) + std::fabs(m.w - to.w) < 0.3f) m = to;
         return m;
     }
-    // The marker, and once more what lies below it, dark: letters turn exactly where it covers them, also on its way.
-    // show(true) draws in dark whatever show(false) has drawn already. glow: how much light it throws.
-    template <class Show> void mark(Rect m, Show show, float glow = 1) {
-        if (m.w <= 0 || m.h <= 0) return;
-        lit(m, White, hot(m) ? 1.0f : 0.0f, 0, glow, 26);
-        clip(m);
-        show(true);
-        unclip();
-    }
 
     void rule(float x, float y, float w) { box({x, y, w, 1}, theme::hair); }
 
@@ -227,16 +206,15 @@ public:
         return w;
     }
 
-    // In capitals and a little apart, for the few words that say where you are or what happens.
     static std::string upper(std::string_view t) {
         std::string o(t);
         for (char& c : o) if (c >= 'a' && c <= 'z') c = char(c - 32);
         return o;
     }
-    float caps(Font f, float size, float x, float y, std::string_view t, Color c, int align = 0, float apart = 0.02f) {
+    float caps(Font f, float size, float x, float y, std::string_view t, Color c, int align = 0, float apart = 0) {
         return r.label(f, size * s, x * s + ox, y * s + oy, upper(t), seen(c), align, apart) / s;
     }
-    float capsWidth(Font f, float size, std::string_view t, float apart = 0.02f) const { return r.labelWidth(f, size * s, upper(t), apart) / s; }
+    float capsWidth(Font f, float size, std::string_view t, float apart = 0) const { return r.labelWidth(f, size * s, upper(t), apart) / s; }
 
     float width(Font f, float size, std::string_view t) const { return r.labelWidth(f, size * s, t) / s; }
 
@@ -244,58 +222,20 @@ public:
         text(f, size, x, y, r.ellipsize(f, size * s, t, maxW * s), c, align);
     }
 
+    // In our own letters, standing with their feet on this line.
+    float word(Font f, float size, float x, float base, std::string_view t, Color c, int align = 0) {
+        return text(f, size, x, base - r.baseline(f, size * s) / s, t, c, align);
+    }
+    // The same, in the middle of a height.
+    float wordIn(Font f, float size, float x, float cy, std::string_view t, Color c, int align = 0) { return word(f, size, x, cy + size * 0.35f, t, c, align); }
+
     float paragraph(Font f, float size, float x, float y, float w, std::string_view t, Color c);   // returns the new y
 
-    void icon(const char* g, float size, float cx, float cy, Color c) {
-        text(Font::Icon, size, cx, cy - size / 2, g, c, 1);
-    }
+    void icon(const char* g, float size, float cx, float cy, Color c) { text(Font::Icon, size, cx, cy - size / 2, g, c, 1); }
 
     void image(Rect q, int mat, Color c, float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1, float rad = 0) {
         cover(q);
         r.image(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), mat, seen(c), rad * s, u0, v0, u1, v1);
-    }
-
-    // A line of a list. What is written on it: what matters, the rest, notes.
-    struct Line { bool on, warm; Color a, b, c; };
-    Line row(Rect q, bool on) {
-        const bool warm = hot(q);
-        if (warm) touch(q);
-        if (on) lit(q, White, warm ? 1.0f : 0.0f, 0, 0.6f, 22);
-        else if (warm) lit(q, Steel, 1, 0, 0, 0, {40, 45, 54, 120});
-        return {on, warm, on ? theme::ink : theme::hi, on ? theme::ink : theme::dim, on ? theme::inkDim : theme::mute};
-    }
-    // The same for lists with a marker that glides, see mark(): once for what is there, once for what it covers.
-    Line tone(Rect q, bool on) {
-        const bool warm = hot(q);
-        if (warm) touch(q);
-        if (!on && warm) lit(q, Steel, 1, 0, 0, 0, {40, 45, 54, 120});
-        return {on, warm, on ? theme::ink : theme::hi, on ? theme::ink : theme::dim, on ? theme::inkDim : theme::mute};
-    }
-
-    // Something to choose among others of its kind: a plate, white hot when it is the one. i: its own number.
-    Line tile(Rect q, bool on, int i, float glow = 0.6f) {
-        const bool warm = hot(q);
-        if (warm) touch(q);
-        const float t = anim(id("tile", scope ^ i * 7919), warm ? 1.0f : 0.0f, warm ? 26.0f : 70.0f);
-        if (on) lit(q, White, t, 0, glow, 20);
-        else lit(q, Steel, t);
-        return {on, warm, on ? theme::ink : theme::hi, on ? theme::ink : warm ? theme::hi : theme::dim, on ? theme::inkDim : theme::mute};
-    }
-    // The edge of a picture; the chosen one gets a second line and light around it.
-    void rim(Rect q, bool on, int i, bool plain = false) {   // plain: what is in it keeps its colour
-        const bool warm = hot(q);
-        const float t = anim(id("rim", scope ^ i * 7919), warm ? 1.0f : 0.0f, warm ? 26.0f : 70.0f), k = anim(id("rimon", scope ^ i * 7919), on ? 1.0f : 0.0f, 50);
-        lit(q, Frame, t, 0, k, 10 + 16 * k, {0, 0, 0, u8(plain ? 1 : 214)}, 0, -1);
-    }
-    // Light that rises from a line, softer to both sides.
-    void beam(Rect q, Color c) {
-        cover(q);
-        for (int k : {-1, 1}) {
-            Box b{seen(theme::a(c, 0)), seen(c), theme::clear};
-            b.fade = float(k) * q.w * 0.5f * s;
-            const float x = k < 0 ? q.x : q.x + q.w / 2;
-            r.box(px(x) + ox, px(q.y) + oy, pw(x, q.w / 2), pw(q.y, q.h), b);
-        }
     }
 
     void line(float x0, float y0, float x1, float y1, float w, Color c) {
@@ -314,8 +254,7 @@ public:
     void clip(Rect q) {
         r.clip(q.x * s + ox, q.y * s + oy, q.w * s, q.h * s);
         Rect p = clips_.empty() ? Rect{0, 0, W, H} : clips_.back();
-        float x0 = std::max(q.x, p.x), y0 = std::max(q.y, p.y), x1 = std::min(q.x + q.w, p.x + p.w),
-            y1 = std::min(q.y + q.h, p.y + p.h);
+        float x0 = std::max(q.x, p.x), y0 = std::max(q.y, p.y), x1 = std::min(q.x + q.w, p.x + p.w), y1 = std::min(q.y + q.h, p.y + p.h);
         clips_.push_back({x0, y0, std::max(x1 - x0, 0.0f), std::max(y1 - y0, 0.0f)});
     }
 
@@ -347,9 +286,6 @@ public:
     int scope = 0;
     int spot(Rect q) const { return scope ? scope : int(q.x) * 4096 + int(q.y); }
 
-    // How much a control is pressed: at once with the click, and it fades when let go, like something that was hot.
-    float pressing(int i, bool now) { return anim(i, now ? 1.0f : 0.0f, now ? 0.1f : 110.0f); }
-
     // Eased value per control: exponential approach, so it is smooth at any frame rate and interruptible.
     float anim(int i, float target, float ms = 70) {
         auto [it, fresh] = anim_.try_emplace(i, target);
@@ -360,20 +296,37 @@ public:
         return it->second;
     }
 
+    // ---- lists: the red bar lies under the line that is chosen, a pale one under the mouse ----
+    struct Line { bool on, warm; Color a, b, c; };   // what is written on it: what matters, the rest, notes
+    Line tone(Rect q, bool on) {
+        const bool warm = hot(q);
+        if (warm) touch(q);
+        if (!on && warm) box(q, theme::hover);
+        return {on, warm, theme::hi, on ? theme::hi : theme::dim, on ? Color{255, 206, 198, 255} : theme::mute};
+    }
+    Line row(Rect q, bool on) {
+        if (on) slab(q, theme::red);
+        return tone(q, on);
+    }
+    void bar(int i, Rect to, float y = 0) {   // glides from line to line; y: how far its list is scrolled away
+        if (to.w <= 0) return;
+        Rect m = glide(i, to);
+        m.y += y;
+        slab(m, theme::red);
+    }
+
     // ---- controls ----
     enum Kind { Primary, Secondary, Danger };
     bool button(Rect q, std::string_view label, Kind k = Secondary, bool enabled = true, std::string_view shortcut = "");
-    // plain text button; moves x past it
-    bool link(float& x, float y, std::string_view label, bool rightAligned = false, float size = 19);
-    bool toggle(float right, float y, bool on);   // a switch, by its right edge; true when clicked
-    int segments(Rect q, const std::vector<std::string>& opt, int sel);   // two or three ways to see a page
-    void cap(float right, float y, std::string_view k, Color c, Color edge);   // a key, as it looks on the keyboard
-    int stepper(float right, float y, float w, const std::string& now, int at = -1, int n = 0);   // one of many: -1 and 1 for the arrows
-    float choiceWidth(const std::vector<std::string>& opt) const;
-    // options side by side as plain words, the chosen one marked; returns the clicked one or -1
-    int choice(float x, float y, const std::vector<std::string>& opt, int sel, float maxW = 1e6f, float h = 34);
-    // value box, which can be typed into, then a track
-    bool slider(Rect q, float& v, float lo, float hi, float step, int i, const char* fmt);
+    bool link(float& x, float y, std::string_view label, bool rightAligned = false, float size = 20);   // writing that can be pressed; moves x past it
+    float cap(float x, float cy, std::string_view k, bool dark = false, int align = 0);   // a key; returns its width
+    bool prompt(float& x, float cy, std::string_view k, std::string_view label);   // a key and what it does; also takes the click
+    // Words next to each other, the chosen one bright and underlined. Returns the clicked one or -1. align 2: x is the right end.
+    int words(float x, float cy, const std::vector<std::string>& opt, int sel, bool lit = false, int align = 0, float size = theme::kText, float gap = 26);
+    float wordsWidth(const std::vector<std::string>& opt, float size = theme::kText, float gap = 26) const;
+    int tabs(float x, float y, const std::vector<std::string>& names, int sel, float size = theme::kText, float gap = 34, float most = 1e6f);
+    int stepper(float right, float cy, float w, const std::string& now, int at = -1, int n = 0, bool lit = false);   // one of many: -1 and 1 for the arrows
+    bool slider(Rect q, float& v, float lo, float hi, float step, int i, const char* fmt, bool lit = false);   // a track and its number, which can be typed
     bool field(Rect q, std::string& v, std::string_view hint);   // true when Enter is pressed
     float scroll(Rect view, float content, int i);   // smooth offset to subtract from y; draws the bar
     void scrollTo(int i, float y) { scrollTo_[i] = y; }

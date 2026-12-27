@@ -14,9 +14,9 @@ int main(int argc, char** argv) {
     auto str = [&](const char* k, const char* d) { return a.count(k) ? a[k] : std::string(d); };
     auto num = [&](const char* k, float d) { return a.count(k) ? float(atof(a[k].c_str())) : d; };
     auto vec = [&](const char* k, Vec3 d) { if (a.count(k)) sscanf(a[k].c_str(), "%f,%f,%f", &d.x, &d.y, &d.z); return d; };
-    if (a.count("logo")) {   // the name at this height, or with icon=file the icon of the program
-        const Image im = drawLogo(int(num("logo", 40)));
-        if (a.count("icon") && !saveIcon(a["icon"])) return 1;
+    if (a.count("icon")) {   // the icon of the program, and a picture of it
+        const Image im = drawIcon(256);
+        if (!saveIcon(a["icon"])) return 1;
         return savePng(argv[1], im.w, im.h, im.rgba.data(), true) ? 0 : 1;
     }
     Vfs fs;
@@ -97,6 +97,23 @@ int main(int argc, char** argv) {
     s.ms = ms;
     for (int i = 0; i < int(num("bolts", 0)); i++) s.bolts.push_back({{0, 0, 0}, {14.0f + float(i) * 3, float(i % 3 - 1) * 5, float(i % 2) * 5 - 2}, num("wide", 1.1f), 0.22f, {0.5f, 0.8f, 1.6f}, u32(i + 1 + int(num("seed", 0)))});
     s.dye = vec("dye", {0.2f, 1, 0.2f});
+    if (num("hall", 0) > 0) {
+        auto& h = s.hall;
+        h.on = true;
+        h.at = vec("gate", h.at);
+        h.turn = num("turn", h.turn);
+        h.half = num("half", h.half);
+        h.open = num("open", h.open);
+        h.glow = num("airglow", h.glow);
+        h.mist = num("mist", h.mist);
+        h.thick = num("thick", h.thick);
+        h.rays = num("rays", h.rays);
+        h.enter = num("enter", 0);
+        h.line = vec("line", h.line) * num("linek", 1);
+        h.light = vec("through", h.light) * num("throughk", 1);
+        h.air = vec("air", h.air);
+        s.at = vec("at", {0, 0, 0});
+    }
     if (a.count("skins")) {
         std::vector<std::string> models, skins;
         for (auto& f : fs.list("models/players/", "/lower.md3")) models.push_back(f.substr(15, f.size() - 15 - 10));
@@ -155,6 +172,14 @@ int main(int argc, char** argv) {
         r.renderScene(s);
         r.endFrame();
         printf("frame %d: %.1f ms\n", i, nsToMs(nowNs() - a));
+    }
+    if (const int n = int(num("speed", 0)); n > 0) {   // what a picture costs the card: many of them, until the last one is there
+        r.capture(argv[1]);
+        const i64 a = nowNs();
+        for (int i = 0; i < n; i++) { r.beginFrame(); r.renderScene(s); r.endFrame(); }
+        r.capture(argv[1]);
+        printf("%.2f ms for each of %d pictures\n", nsToMs(nowNs() - a) / n, n);
+        return 0;
     }
     return r.capture(argv[1]) ? 0 : 1;
 }

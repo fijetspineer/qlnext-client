@@ -47,7 +47,7 @@ int settingPart(const std::string& n0) {
 // Settings the original does not have. Old configs contain some of these names from other mods, with another meaning.
 static const std::set<std::string> kOnlyHere = {
     "cg_isolate", "cg_beam", "cg_beamcolor", "cg_beamhit", "cg_beamhitcolor", "cg_beamopacity", "cg_beamstart", "cg_beamwidth",
-    "cg_brightitems", "cg_crosshairdot", "cg_crosshairgap", "cg_crosshairhitrgb", "cg_crosshairoutline", "cg_crosshairrgb",
+    "cg_brightitems", "cg_crosshairdot", "cg_crosshairfile", "cg_crosshairgap", "cg_crosshairhitrgb", "cg_crosshairoutline", "cg_crosshairrgb",
     "cg_crosshairthickness", "cg_damagedirection",
     "cg_damageplumcolor", "cg_damageplummode", "cg_damageplumsize", "cg_deadbodies", "cg_drawclock", "cg_enemybeam",
     "cg_enemybeamcolor", "cg_enemybeamwidth", "cg_enemydetail", "cg_enemygun", "cg_enemyhitflash", "cg_enemyoutline",

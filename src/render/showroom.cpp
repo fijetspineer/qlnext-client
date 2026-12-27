@@ -7,7 +7,8 @@ namespace {
     struct ShotCb {
         Mat4 view, lamp;
         float eye[4], right[4], up[4], front[4], keyDir[4], keyCol[4], backDir[2][4], backCol[2][4], glowAt[4], glowCol[4], sky[4], ground[4],
-            plateA[4], plateB[4], plateK[4], tone[4], lens[4], size[4], veil[4], haze[4], sun[4];
+            plateA[4], plateB[4], plateK[4], tone[4], lens[4], size[4], veil[4], haze[4], sun[4],
+            gateAt[4], gateN[4], gateR[4], gateMap[4], openCol[4], lineCol[4], air[4], airK[4], lensK[4];
     };
     struct PartCb { float tint[4], scroll[4], round, relief, shine, rough, glow, detail, holes, lacquer; };   // tint: the dye, and how it is used
     void set(float* o, Vec3 v, float w = 0) { o[0] = v.x; o[1] = v.y; o[2] = v.z; o[3] = w; }
@@ -41,6 +42,13 @@ void Showroom::start(ID3D11Device* dev, ID3D11DeviceContext1* ctx, const Vfs* fs
     ps(kPsDown[0], psDown_);
     ps(kPsUp[0], psUp_);
     ps(kPsFilm[0], psFilm_);
+    ps(kPsHall[0], psHall_);
+    ps(kPsSet[0], psSet_);
+    ps(kPsLine[0], psLine_);
+    ps(kPsHole[0], psHole_);
+    ps(kPsFloor[0], psFloor_);
+    ps(kPsRays[0], psRays_);
+    vs(kVsSet[0], vsSet_);
     const D3D11_INPUT_ELEMENT_DESC in[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
@@ -105,17 +113,19 @@ void Showroom::start(ID3D11Device* dev, ID3D11DeviceContext1* ctx, const Vfs* fs
     dev->CreateBlendState(&b, &holes_);
 }
 
-void Showroom::target(Target& t, DXGI_FORMAT f, int w, int h, int samples) {
+void Showroom::target(Target& t, DXGI_FORMAT f, int w, int h, int samples, bool mips) {
     t = {};
     t.w = std::max(w, 1);
     t.h = std::max(h, 1);
     D3D11_TEXTURE2D_DESC d{};
     d.Width = UINT(t.w);
     d.Height = UINT(t.h);
-    d.MipLevels = d.ArraySize = 1;
+    d.MipLevels = mips ? 0 : 1;
+    d.ArraySize = 1;
     d.Format = f;
     d.SampleDesc.Count = UINT(samples);
     d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    d.MiscFlags = mips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
     dev_->CreateTexture2D(&d, nullptr, &t.tex);
     dev_->CreateRenderTargetView(t.tex.p, nullptr, &t.rtv);
     dev_->CreateShaderResourceView(t.tex.p, nullptr, &t.srv);
@@ -454,6 +464,13 @@ void Showroom::draw(const Scene& s, ID3D11RenderTargetView* to, int w, int h) {
         d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
         dev_->CreateTexture2D(&d, nullptr, &depth_);
         dev_->CreateDepthStencilView(depth_.p, nullptr, &dsv_);
+        target(mirror_, DXGI_FORMAT_R11G11B10_FLOAT, w / 2, h / 2, 1, true);
+        target(rays_, DXGI_FORMAT_R11G11B10_FLOAT, w / 4, h / 4);
+        d.Width = UINT(mirror_.w);
+        d.Height = UINT(mirror_.h);
+        d.SampleDesc.Count = 1;
+        dev_->CreateTexture2D(&d, nullptr, &mirrorDepth_);
+        dev_->CreateDepthStencilView(mirrorDepth_.p, nullptr, &mirrorDsv_);
     }
     if (!shadeDsv_) {
         D3D11_TEXTURE2D_DESC d{};
@@ -648,6 +665,34 @@ void Showroom::draw(const Scene& s, ID3D11RenderTargetView* to, int w, int h) {
     set(k.veil, s.veilFrom, s.veilTo, s.veil, s.veilLow);
     set(k.haze, s.haze, s.hazeK);
     set(k.sun, s.sunX, s.sunY, s.sunSize, s.dust);
+    float raysAt[4] = {0.5f, 0.5f, 0, 0};
+    const Scene::Hall& hall = s.hall;
+    if (hall.on) {
+        buildHall(hall);
+        set(k.gateAt, gate_.at, hall.floor);
+        set(k.gateN, gate_.front, gate_.high);
+        set(k.gateR, gate_.right, gate_.wide);
+        set(k.openCol, hall.light, one ? hall.open : hall.open * 0.25f);
+        set(k.lineCol, hall.line);
+        set(k.air, hall.air, hall.thick);
+        set(k.airK, hall.glow, hall.mist, 0, hall.rays);
+        set(k.lensK, 1 / sx, 1 / sy, s.shiftX, s.shiftY);
+        // where the opening is on the screen, and how much of its picture fits into it
+        auto see = [&](Vec3 p, float (&o)[2]) {
+            const float z = std::max(dot(f, p) - dot(f, s.eye), 1.0f);
+            o[0] = 0.5f + 0.5f * ((dot(r, p) - dot(r, s.eye)) * sx / z + s.shiftX);
+            o[1] = 0.5f - 0.5f * ((dot(u, p) - dot(u, s.eye)) * sy / z + s.shiftY);
+        };
+        float mid[2], top[2];
+        see(gate_.at, mid);
+        see(gate_.at + Vec3{0, 0, gate_.high}, top);
+        const float tall = std::max(mid[1] - top[1], 0.02f), v = 0.5f * 0.94f / tall, uu = v * asp / (16.0f / 9);
+        const float n = hall.enter * hall.enter * (3 - 2 * hall.enter);
+        const float own[4] = {uu, v, 0.5f - mid[0] * uu + s.panX, 0.5f - mid[1] * v + s.panY};
+        for (int i = 0; i < 4; i++) k.gateMap[i] = lerp(own[i], k.plateA[i], n);
+        raysAt[0] = mid[0];
+        raysAt[1] = mid[1];
+    }
     ShotCb lampShot = k;
     lampShot.view = k.lamp;
     stream(verts_, vertCap_, D3D11_BIND_VERTEX_BUFFER, verts.data(), verts.size() * sizeof(Vert));
@@ -701,15 +746,59 @@ void Showroom::draw(const Scene& s, ID3D11RenderTargetView* to, int w, int h) {
         c->PSSetShader(nullptr, nullptr, 0);
         figure(true);
     }
-    put(shot_.p, &k, sizeof k);
     ID3D11ShaderResourceView* behind[2] = {pa, pb};
-    c->PSSetShaderResources(2, 2, behind);
     const float none[4] = {};
-    pass(psPlate_.p, many_.rtv.p, w, h, {}, none);
-    c->ClearDepthStencilView(dsv_.p, D3D11_CLEAR_DEPTH, 0, 0);
-    c->OMSetRenderTargets(1, &many_.rtv.p, dsv_.p);
-    c->PSSetShaderResources(4, 1, &shade_.srv.p);
-    figure(false);
+    auto stands = [&](ID3D11PixelShader* ps, const GateMesh::Part& p) {   // a part of the hall
+        const UINT st = sizeof(GateVert), of = 0;
+        ID3D11ShaderResourceView* t[2] = {nullptr, grain_.p};
+        c->IASetInputLayout(layout_.p);
+        c->IASetVertexBuffers(0, 1, &gateVerts_.p, &st, &of);
+        c->IASetIndexBuffer(gateIdx_.p, DXGI_FORMAT_R32_UINT, 0);
+        c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        c->VSSetShader(vsSet_.p, nullptr, 0);
+        c->PSSetShader(ps, nullptr, 0);
+        c->PSSetShaderResources(0, 2, t);
+        c->OMSetBlendState(nullptr, nullptr, ~0u);
+        c->OMSetDepthStencilState(solid_.p, 0);
+        c->DrawIndexed(p.count, p.first, 0);
+    };
+    auto hallAndAll = [&](ID3D11RenderTargetView* to2, ID3D11DepthStencilView* deep, int w2, int h2, bool floor) {
+        c->PSSetShaderResources(2, 2, behind);
+        if (!hall.on) pass(psPlate_.p, to2, w2, h2, {}, none);
+        else pass(psHall_.p, to2, w2, h2, {nullptr, grain_.p}, none);
+        c->ClearDepthStencilView(deep, D3D11_CLEAR_DEPTH, 0, 0);
+        c->OMSetRenderTargets(1, &to2, deep);
+        c->PSSetShaderResources(4, 1, &shade_.srv.p);
+        if (hall.on) {
+            stands(psSet_.p, gate_.body);
+            stands(psSet_.p, gate_.hall);
+            stands(psLine_.p, gate_.line);
+            stands(psHole_.p, gate_.hole);
+            if (floor) {
+                c->PSSetShaderResources(5, 1, &mirror_.srv.p);
+                stands(psFloor_.p, gate_.floor);
+            }
+        }
+        figure(false);
+    };
+    if (hall.on) {   // first what the wet floor shows: everything once more, upside down
+        ShotCb m = k;
+        const float fl = hall.floor;
+        for (int i = 0; i < 4; i++) {   // the camera sees every point where its reflection is
+            m.view.m[12 + i] += k.view.m[8 + i] * 2 * fl;
+            m.view.m[8 + i] = -k.view.m[8 + i];
+        }
+        m.eye[2] = 2 * fl - k.eye[2];
+        for (float* v : {m.right, m.up, m.front}) v[2] = -v[2];
+        set(m.size, float(mirror_.w), float(mirror_.h), 1 / float(mirror_.w), 1 / float(mirror_.h));
+        m.airK[2] = 1;
+        put(shot_.p, &m, sizeof m);
+        hallAndAll(mirror_.rtv.p, mirrorDsv_.p, mirror_.w, mirror_.h, false);
+        c->OMSetRenderTargets(0, nullptr, nullptr);
+        c->GenerateMips(mirror_.srv.p);
+    }
+    put(shot_.p, &k, sizeof k);
+    hallAndAll(many_.rtv.p, dsv_.p, w, h, true);
     if (!pieces.empty() && (!s.bolts.empty() || length(s.gunLight) > 0)) {   // lightning: broken lines that always face you
         std::vector<Vert> a;
         auto quad = [&](Vec3 p, Vec3 q, float wide, Vec3 col) {
@@ -754,8 +843,8 @@ void Showroom::draw(const Scene& s, ID3D11RenderTargetView* to, int w, int h) {
         c->PSSetShader(psFlare_.p, nullptr, 0);
         if (a.size() > bolts) c->Draw(UINT(a.size()) - bolts, bolts);
     }
-    ID3D11ShaderResourceView* clear[5] = {};
-    c->PSSetShaderResources(0, 5, clear);
+    ID3D11ShaderResourceView* clear[6] = {};
+    c->PSSetShaderResources(0, 6, clear);
     pass(psMerge_.p, whole_.rtv.p, w, h, {many_.srv.p}, none);
     // light that spreads in the lens: halved again and again, and back up with a little of each size
     const Target* from = &whole_;
@@ -763,6 +852,10 @@ void Showroom::draw(const Scene& s, ID3D11RenderTargetView* to, int w, int h) {
         const float d[4] = {1 / float(from->w), 1 / float(from->h), 0, 0};
         pass(psDown_.p, t.rtv.p, t.w, t.h, {from->srv.p}, d);
         from = &t;
+    }
+    if (hall.on && hall.rays > 0) {
+        pass(psRays_.p, rays_.rtv.p, rays_.w, rays_.h, {chain_[1].srv.p}, raysAt);
+        c->PSSetShaderResources(2, 1, &rays_.srv.p);
     }
     for (size_t i = chain_.size() - 1; i > 0; i--) {
         const float d[4] = {1 / float(chain_[i].w), 1 / float(chain_[i].h), 1, 1};
@@ -772,23 +865,10 @@ void Showroom::draw(const Scene& s, ID3D11RenderTargetView* to, int w, int h) {
     c->ClearState();
 }
 
-ID3D11ShaderResourceView* Showroom::frost(ID3D11Texture2D* pic, int w, int h) {
-    if (copy_.w != w || copy_.h != h) {
-        D3D11_TEXTURE2D_DESC d{};
-        pic->GetDesc(&d);
-        target(copy_, d.Format, w, h);
-        for (size_t i = 0; i < frost_.size(); i++) target(frost_[i], DXGI_FORMAT_R11G11B10_FLOAT, w >> (i + 1), h >> (i + 1));
-    }
-    ctx_->CopyResource(copy_.tex.p, pic);
-    const Target* from = &copy_;
-    for (auto& t : frost_) {
-        const float d[4] = {1 / float(from->w), 1 / float(from->h), 0, 0};
-        pass(psDown_.p, t.rtv.p, t.w, t.h, {from->srv.p}, d);
-        from = &t;
-    }
-    for (size_t i = frost_.size() - 1; i > 0; i--) {
-        const float d[4] = {1 / float(frost_[i].w), 1 / float(frost_[i].h), 1, 1};
-        pass(psUp_.p, frost_[i - 1].rtv.p, frost_[i - 1].w, frost_[i - 1].h, {frost_[i].srv.p}, d);
-    }
-    return frost_[0].srv.p;
+void Showroom::buildHall(const Scene::Hall& h) {   // again only when it stands somewhere else
+    if (built_.on && built_.at.x == h.at.x && built_.at.y == h.at.y && built_.at.z == h.at.z && built_.turn == h.turn && built_.half == h.half && built_.floor == h.floor) return;
+    built_ = h;
+    gate_ = buildGate(h.at, h.turn, h.half, h.floor);
+    stream(gateVerts_, gateVertCap_, D3D11_BIND_VERTEX_BUFFER, gate_.verts.data(), gate_.verts.size() * sizeof(GateVert));
+    stream(gateIdx_, gateIdxCap_, D3D11_BIND_INDEX_BUFFER, gate_.idx.data(), gate_.idx.size() * 4);
 }

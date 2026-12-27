@@ -103,7 +103,7 @@ struct App : MessageSink {
     float frameMs[240] = {};
     int frameMsN = 0, frameMsPos = 0;
     int lastCursor = -1;
-    HCURSOR arrows[2] = {};   // white, and orange over what can be pressed
+    HCURSOR arrows[2] = {};   // bone, and red over what can be pressed
 
     // Our own arrow, drawn at the size it is shown and still moved by the hardware, so it costs no time at all.
     void makeCursors() {
@@ -128,7 +128,7 @@ struct App : MessageSink {
             void* px = nullptr;
             HBITMAP col = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &px, nullptr, 0), mask = CreateBitmap(n, n, 1, 1, nullptr);
             if (!col || !mask) return;
-            const Color in = c ? theme::accent : theme::hi;
+            const Color in = c ? Color{255, 52, 38, 255} : theme::hi;
             for (int y = 0; y < n; y++)
                 for (int x = 0; x < n; x++) {
                     const float d = far1({(float(x) + 0.5f) / float(n), (float(y) + 0.5f) / float(n)}) * float(n), line = float(n) / 15;
@@ -372,7 +372,8 @@ struct App : MessageSink {
         C("togglemenu", "", [&](auto&) {
             overlay = overlay == MenuOv && mode != Menu ? None : MenuOv;
             ui.editing = nullptr;
-            if (mode == Live && overlay == MenuOv) { pages.open(::Menu::Match); live.command("score"); }
+            if (mode != Menu && overlay == MenuOv) pages.open(::Menu::Match);
+            if (mode == Live && overlay == MenuOv) live.command("score");
         });
         C("togglefullscreen", "same as Alt+Enter", [&](auto&) { setFullscreen(!full); });
         C("practice", "practice <map> [bots] [skill] [lg|all]", [&](auto& a) {
@@ -853,7 +854,7 @@ struct App : MessageSink {
         if (mode != Menu) {
             overlay = MenuOv;
             game->leaveGame();
-            if (pages.page == ::Menu::Match) pages.open(::Menu::Play);
+            if (pages.page == ::Menu::Match) pages.open(::Menu::Home);
         }
         mode = Menu;
         eyes.watch(-1, 0);
@@ -1389,7 +1390,7 @@ struct App : MessageSink {
             game->weaponSelect = weapon;
             const auto tune = game->tune();
             cmdFov = int(F("cg_fov"));
-            if (game->showScores || (overlay == MenuOv && pages.page == ::Menu::Match)
+            if (game->showScores || (overlay == MenuOv && (pages.page == ::Menu::Match || pages.page == ::Menu::People))
                 || (p && p->pm_type == PM_INTERMISSION))
                 if (static i64 asked = 0; now - asked > 2000000000LL) { asked = now; live.command("score"); }
             if (now - statsAt > 50000000LL) {
@@ -1633,12 +1634,12 @@ struct App : MessageSink {
             o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
             return GetOpenFileNameW(&o) ? stdfs::path(f).string() : std::string();
         };
-        sh.pickPicture = [&] {
+        sh.pickPicture = [&](bool crosshair) {
             wchar_t f[1024] = {};
             OPENFILENAMEW o{};
             o.lStructSize = sizeof o;
             o.hwndOwner = wnd;
-            o.lpstrFilter = L"Panoramas\0*.jpg;*.jpeg;*.png;*.hdr\0All files\0*.*\0";
+            o.lpstrFilter = crosshair ? L"Pictures\0*.png;*.tga;*.jpg;*.jpeg;*.bmp;*.gif;*.webp\0All files\0*.*\0" : L"Panoramas\0*.jpg;*.jpeg;*.png;*.hdr\0All files\0*.*\0";
             o.lpstrFile = f;
             o.nMaxFile = 1024;
             o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
@@ -1737,13 +1738,13 @@ struct App : MessageSink {
             const Vec2 to = game->hudShift(HUD_CHAT);   // stays with the messages
             const float w = 860, h = 50, y = std::clamp(ui.H - 136 + to.y / ui.s, 0.0f, ui.H - h);
             ui.ox = std::clamp(to.x, 0.0f, (ui.W - w) * ui.s);
-            ui.glass({0, y, w, h}, {8, 10, 14, 190}, 0, 16, 4);
+            ui.slab({0, y, w + 26, h}, {13, 12, 14, 236});
             // who will read it, before you send it
             const bool all = chatCmd == "say", team = chatCmd == "say_team";
             const std::string who = all ? "Everyone" : team ? "Team" : "To " + stripColors(whisperTo);
-            const float l = ui.width(Font::Strong, 21, who) + 32;
-            ui.box({0, y, l, h}, all ? theme::hi : team ? theme::good : theme::accent);
-            ui.text(Font::Strong, 21, 16, y + 12, who, theme::ink);
+            const float l = ui.width(Font::Strong, 21, who) + 48;
+            ui.slab({0, y, l + 8, h}, all ? theme::hi : team ? theme::good : theme::red);
+            ui.text(Font::Strong, 21, 16, y + 12, who, all || team ? theme::ink : theme::hi);
             ui.clip({l + 14, y, w - l - 24, h});
             const float tw = ui.width(Font::Body, 22, typed), off = std::max(tw - (w - l - 50), 0.0f);
             ui.text(Font::Body, 22, l + 16 - off, y + 11, typed, theme::hi);
@@ -1776,7 +1777,7 @@ struct App : MessageSink {
 
     void console() {
         const float h = std::round(ui.H * 0.6f), bar = 56;
-        ui.glass({0, 0, ui.W, h}, {6, 7, 10, 206}, 0, 0, 0, {6, 7, 10, 228});
+        ui.box({0, 0, ui.W, h}, {13, 12, 14, 240});
         conScroll = std::max(0, conScroll + wheel * 3);
         std::vector<std::string> l;
         { std::lock_guard k(g_logM); l.assign(g_log.begin(), g_log.end()); }
@@ -1790,7 +1791,7 @@ struct App : MessageSink {
         }
         ui.unclip();
         ui.box({0, h - bar, ui.W, bar}, theme::panel);
-        ui.box({0, h - 2, ui.W, 2}, theme::hi);
+        ui.box({0, h - 4, ui.W, 4}, theme::red);
         const float w = ui.text(Font::Mono, 20, 24, h - bar + 16, typed, theme::hi);
         if ((nowNs() / 530000000) % 2 == 0) ui.box({26 + w, h - bar + 14, 2, 28}, theme::hi);
         // what it could become; Tab takes the first
@@ -1799,7 +1800,7 @@ struct App : MessageSink {
         float sy = h;
         for (size_t i = 0; i < std::min(may.size(), size_t(8)); i++) {
             const Cvar* c = con.find(may[i]);
-            ui.glass({0, sy, 900, 34}, i ? Color{8, 10, 14, 205} : Color{60, 66, 78, 215});
+            ui.box({0, sy, 900, 34}, i ? Color{13, 12, 14, 236} : theme::deepRed);
             ui.textFit(Font::Mono, 18, 24, sy + 6, 380, may[i], theme::hi);
             ui.textFit(Font::Body, 19, 420, sy + 5, 460, c ? c->value.empty() ? "empty" : c->value : con.helpFor(may[i]), theme::dim);
             sy += 34;
@@ -1817,30 +1818,30 @@ struct App : MessageSink {
         if (k < 0.02f) return;
         const double len = std::max(demo.last - demo.first, 1);
         const float bh = 84, x = 190, w = ui.W - 190 - 520, y = ui.H - bh * k, cy = y + bh / 2;
-        ui.glass({0, y, ui.W, bh}, {6, 7, 10, 190}, 0, 0, 0, {6, 7, 10, 222});
+        ui.box({0, y, ui.W, bh}, {13, 12, 14, 236});
         auto tm = [](double s) { return strf("%d:%02d", int(s) / 60, int(s) % 60); };
         ui.pressed = click;
         // pause, and where you are
         const Rect play{0, y, 76, bh};
         const bool warm = ui.hot(play);
-        if (warm) ui.box(play, theme::hi);
-        ui.icon(demoPaused ? "\uE768" : "\uE769", 24, 38, cy, warm ? theme::ink : theme::hi);
+        if (warm) ui.slab({0, y, 76 + 20, bh}, theme::red);
+        ui.icon(demoPaused ? "\uE768" : "\uE769", 24, 38, cy, theme::hi);
         if (warm && click) { demoPaused = !demoPaused; click = false; }
-        ui.text(Font::Number, 26, 172, cy - 16, tm((demoTime - demo.first) / 1000), theme::hi, 2);
+        ui.wordIn(Font::Title, 24, 172, cy, tm((demoTime - demo.first) / 1000), theme::hi, 2);
         auto X = [&](double t) { return x + w * float(std::clamp((t - demo.first) / len, 0.0, 1.0)); };
         ui.box({x, cy - 3, w, 6}, theme::hair);
         ui.box({x, cy - 3, X(demoTime) - x, 6}, theme::hi);
         {   // your frags above the line, your deaths below
             std::lock_guard l(marksM);
-            for (auto& m : marks) ui.lean({X(m.time) - 2.5f, m.frag ? cy - 27 : cy + 10, 5, 17}, m.frag ? theme::accent : theme::mute, 5);
+            for (auto& m : marks) ui.lean({X(m.time) - 2.5f, m.frag ? cy - 27 : cy + 10, 5, 17}, m.frag ? theme::red : theme::mute, -17 * theme::kSlope);
         }
-        ui.plate({X(demoTime) - 6, cy - 15, 12, 30}, theme::hi, 4, 5);
-        ui.text(Font::Number, 26, x + w + 18, cy - 16, tm(len / 1000), theme::dim);
-        if (const int s = ui.stepper(ui.W - 270, cy - 17, 130, strf("%.3gx", demoSpeed)); s) {
+        ui.lean({X(demoTime) - 6, cy - 16, 12, 32}, theme::hi, -32 * theme::kSlope);
+        ui.wordIn(Font::Title, 24, x + w + 18, cy, tm(len / 1000), theme::dim);
+        if (const int s = ui.stepper(ui.W - 270, cy, 150, strf("%.3gx", demoSpeed)); s) {
             demoSpeed = std::clamp(demoSpeed * (s > 0 ? 2 : 0.5), 0.125, 8.0);
             click = false;
         }
-        if (const int v = ui.segments({ui.W - 248, cy - 21, 230, 42}, {"You", "Opponent"}, eyes.who() >= 0); v >= 0 && (v == 1) != (eyes.who() >= 0)) {
+        if (const int v = ui.words(ui.W - 40, cy, {"You", "Opponent"}, eyes.who() >= 0, false, 2); v >= 0 && (v == 1) != (eyes.who() >= 0)) {
             click = false;
             switchEyes();
             return;
@@ -1849,9 +1850,9 @@ struct App : MessageSink {
         if (ui.hot(line)) {
             const double at = demo.first + len * double(std::clamp((ui.at().x - x) / w, 0.0f, 1.0f));
             const std::string l = tm((at - demo.first) / 1000);
-            const float lw = ui.width(Font::Number, 22, l) + 20;
+            const float lw = ui.width(Font::Title, 20, l) + 24;
             ui.box({ui.at().x - lw / 2, y - 38, lw, 34}, theme::hi);
-            ui.text(Font::Number, 22, ui.at().x, y - 34, l, theme::ink, 1);
+            ui.wordIn(Font::Title, 20, ui.at().x, y - 21, l, theme::ink, 1);
             if (click) seekDemo(at);
         }
         click = false;
@@ -1867,26 +1868,32 @@ struct App : MessageSink {
         r.renderScene(pages.travel(map, float(ms)));
         sceneUp = true;
         // the arena, and at the bottom where you are going and how far it is
-        const float x = 64, w = ui.W - 128 - 260, y = ui.H - 250;
-        const std::string name = s.name.empty() ? live.address : stripColors(s.name);
-        float size = 116;
-        while (size > 48 && ui.capsWidth(Font::Display, size, name, 0.01f) > w) size -= 4;
-        ui.caps(Font::Title, 23, x + 2, y - 26 + (116 - size), "Joining", theme::dim, 0, 0.06f);
-        ui.caps(Font::Display, size, x - 3, y + (116 - size), r.ellipsize(Font::Display, size * ui.s, Ui::upper(name), w * ui.s), theme::hi, 0, 0.01f);
+        const float x = std::round(std::clamp(ui.W * 0.05f, 52.0f, 120.0f)), w = ui.W - x * 2, in = theme::ease((pages.onTheWay() - 480) / 300);
+        const std::string name = s.name.empty() ? live.address : stripColors(s.name), arena = s.map.empty() ? map : s.map;
+        ui.fade = in;
+        ui.ox = std::round((1 - in) * -60 * ui.s);
+        if (!arena.empty()) {
+            float size = 150;
+            while (size > 56 && ui.width(Font::Display, size, arena) > w) size -= 6;
+            ui.word(Font::Display, size, x - 6, ui.H - 178, arena, theme::hi);
+        }
         const std::string what = !fetch.text.empty() ? fetch.text : live.message().empty() || live.message().find(live.address) != std::string::npos
             ? "Connecting" : live.message();
-        float fx = x + 2;
-        if (!s.map.empty()) fx += ui.text(Font::Strong, 25, fx, y + 134, s.map, theme::hi) + 30;
-        ui.textFit(Font::Strong, 25, fx, y + 134, ui.W - fx - 340, what, theme::dim);
-        ui.cap(ui.W - 64, y + 149, "Esc", theme::hi, theme::hair);
-        ui.caps(Font::Title, 22, ui.W - 64 - 58, y + 135, "Cancel", theme::hi, 2, 0.04f);
+        const float nw = std::min(ui.width(Font::Strong, 28, name), w * 0.5f);
+        ui.textFit(Font::Strong, 28, x, ui.H - 148, w * 0.5f, name, theme::hi);
+        ui.textFit(Font::Body, 24, x + nw + 30, ui.H - 145, w - nw - 200, what, theme::dim);
+        ui.fade = 1;
+        ui.ox = 0;
+        ui.active = active || noGrab;
+        float kx = x;
+        ui.pressed = false;
+        ui.prompt(kx, ui.H - 58, "Esc", "Cancel");
         // how much of a download is here; otherwise something that moves as long as the program is alive
-        const float ly = ui.H - 56, lw = ui.W - 128;
-        ui.box({x, ly, lw, 4}, theme::hair);
-        if (fetch.share > 0) ui.box({x, ly, lw * float(fetch.share), 4}, theme::accent);
+        const float ly = ui.H - 6;
+        if (fetch.share > 0) ui.box({0, ly, ui.W * float(fetch.share), 6}, theme::red);
         else {
-            const float k = float(double(nowNs() % 1500000000LL) / 1.5e9), a0 = std::max(k * 1.35f - 0.35f, 0.0f), a1 = std::min(k * 1.35f, 1.0f);
-            ui.box({x + lw * a0, ly, lw * (a1 - a0), 4}, theme::hi);
+            const float k = float(double(nowNs() % 1300000000LL) / 1.3e9), a0 = std::max(k * 1.35f - 0.35f, 0.0f), a1 = std::min(k * 1.35f, 1.0f);
+            ui.box({ui.W * a0, ly, ui.W * (a1 - a0), 6}, theme::red);
         }
         overlayUi(ms);
         r.endFrame();
@@ -2149,6 +2156,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     if (benchSecs <= 0 && !a.names.open(a.home + "/names.txt"))   // the first time: whoever you fought already
         for (auto& f : a.game->fights.log()) a.names.seen(f.steam, f.opponent, f.when);
     a.game->soundDir = a.home + "/sounds";
+    crosshairFolder = a.home + "/crosshairs";
     a.linkShell();
     DragAcceptFiles(a.wnd, TRUE);
     a.live.sampleInput = [](i64 t) { return g_app->sample(t); };

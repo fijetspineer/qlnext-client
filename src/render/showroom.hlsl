@@ -17,6 +17,16 @@ cbuffer Shot : register(b0) {
     float4 veil;   // darker towards the left: from, to, how much; w: towards the bottom
     float4 haze;   // the light in the air; w: how much
     float4 sun;    // where it comes from, on the screen; z: how wide; w: dust
+    // the hall with the gate, see gate.h
+    float4 gateAt;    // the middle of its opening; w: height of the floor
+    float4 gateN;     // from there towards the camera; w: half the height of the opening
+    float4 gateR;     // to its right; w: half the width
+    float4 gateMap;   // from the screen to the picture in it: scale x, y, offset x, y
+    float4 openCol;   // what comes through it takes the colour of the picture; w: how much there is
+    float4 lineCol;   // of the line of light in its frame
+    float4 air;       // colour of the air; w: how thick it is
+    float4 airK;      // how much the gate lights it, mist above the floor, 1 while the reflection is drawn, rays
+    float4 lensK;     // from a point of the screen to a direction: 1 / scale x, y, shift x, y
 };
 
 cbuffer Part : register(b1) {
@@ -32,6 +42,7 @@ Texture2D tex1 : register(t1);
 Texture2D texA : register(t2);
 Texture2D texB : register(t3);
 Texture2D<float> shade : register(t4);
+Texture2D texM : register(t5);   // the hall upside down, for the floor
 Texture2DMS<float4> many : register(t0);
 SamplerState sWrap : register(s0);
 SamplerState sEdge : register(s1);
@@ -51,6 +62,75 @@ FsOut VsWhole(uint id : SV_VertexID) {
     FsOut o;
     o.uv = float2((id << 1) & 2, id & 2);
     o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return o;
+}
+
+// ---- the hall: air, light through the gate ------------------------------------------------------------------------------
+float3 through() {   // the light of the arena: the colour of its picture, however dark that is
+    float3 a = lerp(texA.SampleLevel(sEdge, float2(0.5, 0.5), 9).rgb, texB.SampleLevel(sEdge, float2(0.5, 0.5), 9).rgb, plateK.x);
+    float l = max(dot(a, kLuma), 0.004);
+    return openCol.rgb * max(lerp(1, a / l, 0.85), 0.05) * (0.45 + 2.2 * min(l, 0.35)) * openCol.w;
+}
+
+float inAir(float3 d, float t, float3 at, float r) {   // what a lamp adds to a view of length t through even haze
+    float3 o = at - eye.xyz;
+    float b = dot(o, d), h = sqrt(max(dot(o, o) - b * b, 0) + r * r);
+    return (atan((t - b) / h) + atan(b / h)) / h;
+}
+
+float3 onFloor(float3 p, float3 light) {   // how much of it lands there
+    float3 d = gateAt.xyz - p;
+    float r2 = gateN.w * gateN.w, d2 = dot(d, d);
+    return light * r2 * abs(dot(d, gateN.xyz)) / (sqrt(d2) + 1) / (d2 * 0.55 + r2);
+}
+
+// A colour after its way through the air, with everything the air adds to it.
+float3 hazy(float3 c, float3 p, float3 light) {
+    float3 d = p - eye.xyz;
+    float t = length(d);
+    d /= max(t, 1e-3);
+    float left = exp(-max(t - 150, 0) * air.w);
+    float3 add = air.rgb * (1 - left);
+    add += light * airK.x * gateN.w * 0.16 * inAir(d, t, gateAt.xyz, gateN.w * 0.62);
+    add += lineCol.rgb * airK.x * gateN.w * 0.014 * inAir(d, t, gateAt.xyz + gateN.xyz * 8, gateN.w * 1.05);
+    add += float3(0.55, 0.80, 1.25) * airK.x * 3.2 * inAir(d, t, float3(620, 520, 120), 260);   // daylight from far behind the columns
+    [branch] if (airK.y > 0 && airK.z < 0.5) {   // thin sheets of mist, one above the other
+        [unroll] for (int i = 0; i < 3; i++) {
+            float k = (gateAt.w + 2.5 + 5 * i - eye.z) / d.z;
+            if (k > 0 && k < t) {
+                float3 q = eye.xyz + d * k;
+                float2 w = q.xy * 0.0016 + float2(eye.w * (0.006 + 0.003 * i), eye.w * 0.0025) + i * 0.37;
+                float n = tex1.SampleLevel(sWrap, w, 2).g * 0.65 + tex1.SampleLevel(sWrap, w * 2.7 - eye.w * 0.004, 2).g * 0.35;
+                n = smoothstep(0.42, 0.78, n) * saturate((k - 60) / 140) * exp(-k * 0.0011);
+                add += (onFloor(q, light) * 0.55 + air.rgb * 1.6) * n * airK.y;
+            }
+        }
+    }
+    return c * left + add;
+}
+
+float3 towards(float2 uv) {   // where a point of the screen looks
+    float2 n = uv * float2(2, -2) + float2(-1, 1);
+    return normalize(front.xyz + right.xyz * (n.x - lensK.z) * lensK.x + up.xyz * (n.y - lensK.w) * lensK.y);
+}
+
+float4 PsHall(FsOut i) : SV_Target { return float4(hazy(0, eye.xyz + towards(i.uv) * 6000, through()), 1); }
+
+struct SetIn { float3 pos : POSITION; float3 nrm : NORMAL; float2 uv : TEXCOORD0; };
+struct SetOut {
+    float4 pos : SV_Position;
+    float3 wpos : TEXCOORD0;
+    float3 nrm : TEXCOORD1;
+    float2 uv : TEXCOORD2;
+    float far : SV_ClipDistance0;   // nothing below the floor is reflected in it
+};
+SetOut VsSet(SetIn i) {
+    SetOut o;
+    o.pos = mul(viewProj, float4(i.pos, 1));
+    o.wpos = i.pos;
+    o.nrm = i.nrm;
+    o.uv = i.uv;
+    o.far = airK.z > 0.5 ? i.pos.z - gateAt.w : 1;
     return o;
 }
 
@@ -109,7 +189,7 @@ struct FigOut {
     float2 uv : TEXCOORD0;
     float3 wpos : TEXCOORD1;
     float3 nrm : TEXCOORD2;
-};
+};   // whoever stands on the floor has nothing below it
 FigCorner VsFig(FigIn i) {
     FigCorner o;
     o.pos = i.pos;
@@ -234,6 +314,13 @@ float4 PsFig(FigOut i, bool face : SV_IsFrontFace) : SV_Target {
     float far2 = dot(g, g), fall = 1 / (1 + far2 / (glowAt.w * glowAt.w * 0.08)) * saturate(1 - far2 / (glowAt.w * glowAt.w));
     c += lamp(n, v, g / sqrt(max(far2, 1e-3)), glowCol.rgb * fall, rest, f0, a, 0.35);
     c += base * (glow + 0.30 * dye);   // bright skins shine a little by themselves
+    [branch] if (openCol.w > 0) {   // the gate is right behind them
+        float3 light = through(), w = gateAt.xyz - i.wpos;
+        float w2 = dot(w, w), r3 = gateN.w * gateN.w;
+        c += lamp(n, v, w / sqrt(w2), light * 11 * r3 / (w2 + r3), rest, f0, a, 0.35) * (0.22 + 1.5 * edge);
+        c += lamp(n, v, normalize(w + gateR.xyz * -60), lineCol.rgb * 0.55 * r3 / (w2 + r3), rest, f0, a, 0.2) * (0.15 + 1.6 * edge);
+        c = hazy(c, i.wpos, light);
+    }
     return float4(c, holes > 0 ? cover : t.a);
 }
 
@@ -248,6 +335,114 @@ float4 PsShine(FigOut i) : SV_Target {   // lies on the picture as light
             + pow(saturate(dot(r, backDir[1].xyz)), 24) * backCol[1].rgb * 0.4;
     }
     return float4(c, 0);
+}
+
+// ---- the gate, the columns, the floor --------------------------------------------------------------------------------------
+float grainOn(float3 p, float3 n) { return tri(tex1, p, n); }
+
+float3 openingSeen(float3 p, float3 r, float a) {   // the lit opening in something that shines, blurred as the surface is rough
+    float k = dot(gateAt.xyz - p, gateN.xyz) / (abs(dot(r, gateN.xyz)) < 1e-3 ? 1e-3 : dot(r, gateN.xyz));
+    if (k <= 0) return 0;
+    float3 q = p + r * k - gateAt.xyz;
+    float2 e = float2(dot(q, gateR.xyz) / gateR.w, q.z / gateN.w);
+    float soft = 0.08 + a * 1.6, m = smoothstep(1 + soft, 1 - soft, max(abs(e.x), abs(e.y)));
+    return m * lerp(texA.SampleLevel(sEdge, 0.5 + float2(e.x, -e.y) * 0.4, 3 + 6 * a).rgb, texB.SampleLevel(sEdge, 0.5 + float2(e.x, -e.y) * 0.4, 3 + 6 * a).rgb, plateK.x) * plateK.z * openCol.w;
+}
+
+float4 PsSet(SetOut i) : SV_Target {   // dark cast stone, worn where it has edges
+    float3 p = i.wpos, n = normalize(i.nrm), v = normalize(eye.xyz - p);
+    int band = int(i.uv.y);
+    float t = frac(i.uv.y), big = grainOn(p * 0.0042, n), mid = grainOn(p * 0.021, n), fine = grainOn(p * 0.10, n);
+    // relief from the same grain
+    float3 tx = abs(n.z) > 0.8 ? float3(1, 0, 0) : normalize(cross(float3(0, 0, 1), n)), ty = cross(n, tx);
+    float e = 0.9, h = mid * 0.8 + fine * 0.45;
+    float hx = grainOn((p + tx * e) * 0.021, n) * 0.8 + grainOn((p + tx * e) * 0.10, n) * 0.45, hy = grainOn((p + ty * e) * 0.021, n) * 0.8 + grainOn((p + ty * e) * 0.10, n) * 0.45;
+    n = normalize(n - (tx * (hx - h) + ty * (hy - h)) * (band >= 40 ? 0.9 : 0.55));
+    bool gate = band < 40;
+    bool bevel = band == 1 || band == 3 || band == 5 || band == 7 || band == 9 || band == 11;
+    float wear = gate ? (bevel ? 1 : saturate(1 - min(t, 1 - t) * 14) * 0.6) * smoothstep(0.30, 0.72, mid * 0.6 + fine * 0.4) : 0;
+    float3 base = (gate ? float3(0.040, 0.039, 0.042) : float3(0.050, 0.048, 0.050)) * (0.45 + 0.75 * big + 0.35 * (fine - 0.5));
+    base = lerp(base, float3(0.20, 0.185, 0.17), wear * 0.55);
+    float a = clamp(0.52 + (fine - 0.5) * 0.4 + (mid - 0.5) * 0.3 - wear * 0.18, 0.16, 0.95);
+    a *= a;
+    float3 f0 = lerp(0.05, 0.35 * float3(1, 0.95, 0.9), wear * 0.5);
+    float3 light = through(), c = base * (lerp(groundCol.rgb, skyCol.rgb, n.z * 0.5 + 0.5) * 0.8);
+    float3 g = gateAt.xyz - p;
+    float g2 = dot(g, g), r2 = gateN.w * gateN.w;
+    float3 l = g / sqrt(max(g2, 1));
+    float faces = saturate(dot(n, l) * 0.8 + 0.2) * (0.25 + 0.75 * abs(dot(l, gateN.xyz)));
+    c += base * light * faces * 2.2 * r2 / (g2 * 0.45 + r2);
+    float3 r = reflect(-v, n);
+    float edge = pow(1 - saturate(dot(n, v)), 5);
+    c += openingSeen(p, r, a) * (f0 + (1 - f0) * edge * (1 - a)) * 1.1;
+    c += lamp(n, v, keyDir.xyz, keyCol.rgb * (gate ? 0.30 : 0.10), base, f0, a, 0.2);
+    c += lamp(n, v, backDir[1].xyz, backCol[1].rgb * 0.05, base, f0, a, 0.2);
+    if (gate) {   // the line of light spills over what is next to it
+        static const float at[15] = {0, 0, 0.045, 0.185, 0.205, 0.255, 0.275, 0.610, 0.640, 0.705, 0.735, 0.930, 1, 1, 1};
+        float x = band < 14 ? lerp(at[band], at[band + 1], t) : 0, d = max(abs(x - 0.6725) - 0.0325, 0) * gateN.w * 0.33;
+        bool wall = band == 7 || band == 9;
+        c += (base + 0.02) * lineCol.rgb * (wall ? 0.9 : 0.55 * exp(-d * 0.55)) * (band == 0 || band >= 12 ? 0.02 : 1);
+    }
+    float3 q = glowAt.xyz - p;
+    float q2 = dot(q, q);
+    c += base * glowCol.rgb * saturate(dot(n, q / sqrt(max(q2, 1)))) * 260 / (q2 + 260);
+    c *= saturate(0.35 + (p.z - gateAt.w) * 0.05);   // darker where it stands on the floor
+    return float4(hazy(c, p, light), 1);
+}
+
+float4 PsLine(SetOut i) : SV_Target {
+    float x = abs(frac(i.uv.y) * 2 - 1), n = tex1.SampleLevel(sWrap, float2(i.uv.x * 0.004 - eye.w * 0.03, 0.3), 1).g;
+    float3 c = lineCol.rgb * (1.1 + 1.6 * exp(-x * x * 3)) * (0.86 + 0.28 * n);
+    return float4(hazy(c, i.wpos, through()), 1);
+}
+
+float4 PsHole(SetOut i) : SV_Target {   // the arena, as if seen through water that stands on its edge
+    float2 s = i.pos.xy * size.zw;
+    float e = saturate(i.uv.y), out2 = e * e;
+    float2 w = i.wpos.yz * 0.006;
+    float n1 = tex1.SampleLevel(sWrap, w + float2(eye.w * 0.012, eye.w * 0.02), 1).g - 0.5, n2 = tex1.SampleLevel(sWrap, w * 1.9 - float2(eye.w * 0.015, 0), 1).g - 0.5;
+    float2 push = float2(n1, n2) * (0.006 + 0.030 * out2 * out2), uv = s * gateMap.xy + gateMap.zw + push;
+    float k = plateK.x, m = smoothstep(k * 1.35 - 0.30, k * 1.35 - 0.05, e + n1 * 0.3);
+    float3 c = m > 0.001 ? sharpAt(texA, uv) * m : 0;
+    [branch] if (m < 0.999) c += sharpAt(texB, uv) * (1 - m);
+    c = lerp(dot(c, kLuma).xxx, c, plateK.w) * plateK.z * openCol.w;
+    float ring = k > 0 && k < 1 ? exp(-pow((e + n1 * 0.3 - (k * 1.35 - 0.17)) / 0.07, 2)) : 0;   // one picture opens in the middle of the other
+    float3 light = through();
+    c += light * (ring * 1.6 + 0.30 * pow(e, 9));
+    return float4(hazy(c, i.wpos, light), 1);
+}
+
+float4 PsFloor(SetOut i) : SV_Target {   // large slabs, wet in places
+    float3 p = i.wpos, v = normalize(eye.xyz - p);
+    float d = length(eye.xyz - p);
+    float a = tex1.Sample(sWrap, p.xy * 0.0021).g, b = tex1.Sample(sWrap, p.xy * 0.0092).g, f = tex1.Sample(sWrap, p.xy * 0.047).g;
+    float2 cell = (p.xy + float2(20, 31)) / 74, k = floor(cell), g = abs(frac(cell) - 0.5) * 74;
+    float joint = smoothstep(35.6, 36.7, max(g.x, g.y)) * saturate(1.6 - d / 700), tone1 = hash1(k + 3.7);
+    float wet = smoothstep(0.40, 0.60, a * 0.62 + b * 0.38 + (tone1 - 0.5) * 0.10) * (1 - joint);
+    float2 slope = float2(tex1.Sample(sWrap, (p.xy + float2(2, 0)) * 0.047).g - f, tex1.Sample(sWrap, (p.xy + float2(0, 2)) * 0.047).g - f) * (1 - wet) * 0.30;
+    slope += (float2(tex1.Sample(sWrap, p.xy * 0.02 + eye.w * 0.010).g, tex1.Sample(sWrap, p.xy * 0.02 + 0.4 - eye.w * 0.008).g) - 0.5) * 0.012 * wet;
+    float3 n = normalize(float3(-slope, 1));
+    float nv = saturate(dot(n, v)), rough = lerp(0.62 + 0.3 * (f - 0.5), 0.10, wet);
+    float edge = pow(1 - nv, 5);
+    float2 s = i.pos.xy * size.zw + float2(dot(n.xy, right.xy), -dot(n.xy, front.xy)) * float2(0.35, 0.75);
+    float3 seen = 0;   // stretched towards you, as wet stone does
+    float lod = rough * 6.2;
+    [unroll] for (int j = -2; j <= 2; j++) seen += texM.SampleLevel(sEdge, s + float2(0, j * 0.022 * rough), lod * 0.8).rgb;
+    seen /= 5;
+    float3 light = through();
+    float3 base = 0.055 * (0.55 + 0.9 * b) * (0.75 + 0.5 * tone1) * lerp(1, 0.55, wet) * (1 - 0.75 * joint);
+    float3 c = base * (skyCol.rgb * 0.6 + onFloor(p, light) * 2.4);
+    c += base * lamp(n, v, keyDir.xyz, keyCol.rgb * 0.5, 1, 0.04, 0.5, 0).rgb * 0.8;
+    float3 q = glowAt.xyz - p;
+    c += base * glowCol.rgb * 1.4 * q.z / sqrt(dot(q, q)) * 500 / (dot(q, q) + 500);
+    c += seen * lerp(0.05 + 0.40 * edge, 0.16 + 0.84 * edge, wet) * (1 - joint * 0.7);
+    // whoever stands there: dark below the feet, and a long soft shadow towards the camera, away from the gate
+    float2 o = p.xy, away = normalize(-gateAt.xy + float2(0, 0));
+    float along = dot(o, away), side = dot(o, float2(-away.y, away.x)), wide = 9 + 0.20 * max(along, 0);
+    float shadow = exp(-side * side / (wide * wide)) * smoothstep(-12, 6, along) * exp(-max(along, 0) / 95) * 0.80;
+    float feet = exp(-dot(o, o) / 190) * 0.85;
+    c *= (1 - shadow) * (1 - feet);
+    return float4(hazy(c, p, light), 1);
 }
 
 struct AirOut {
@@ -304,6 +499,18 @@ float4 PsUp(FsOut i) : SV_Target {   // double the size
     return float4(c / 12 * tint.z, tint.w);
 }
 
+float4 PsRays(FsOut i) : SV_Target {   // light from the opening past whoever stands in front of it; tint.xy: its middle on the screen
+    float2 d = (tint.xy - i.uv) / 28;
+    float3 c = 0;
+    float w = 1, all = 0, k = grainAt(i.pos.xy);
+    [unroll] for (int j = 0; j < 28; j++) {
+        c += min(tex0.SampleLevel(sEdge, i.uv + d * (j + k), 0).rgb, 6) * w;
+        all += w;
+        w *= 0.955;
+    }
+    return float4(c / all, 1);
+}
+
 // ---- the picture ----------------------------------------------------------------------------------------------------------
 float3 film(float3 x) {   // soft in the lights, deep in the darks
     x = max(x, 0);
@@ -328,6 +535,7 @@ float dust(float2 uv, float t) {   // a few motes in the light
 float4 PsFilm(FsOut i) : SV_Target {
     float3 c = tex0.SampleLevel(sEdge, i.uv, 0).rgb, b = tex1.SampleLevel(sEdge, i.uv, 0).rgb / 7;   // seven sizes were added up
     c = lerp(c, b, lens.z);
+    [branch] if (airK.w > 0) c += texA.SampleLevel(sEdge, i.uv, 0).rgb * airK.w;
     float2 d = (i.uv - sun.xy) * float2(size.x * size.w, 1);
     float near = exp(-dot(d, d) / max(sun.z * sun.z * 2.2, 1e-4));
     [branch] if (sun.w > 0) c += haze.rgb * dust(i.uv, eye.w) * sun.w * near;

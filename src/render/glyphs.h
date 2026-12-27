@@ -2,6 +2,7 @@
 // at and cached in one texture. Scaled font atlases blur at small sizes; this does not.
 #pragma once
 #include "render/renderer.h"
+#include "render/typeface.h"
 #include <windows.h>
 #include <array>
 #include <memory>
@@ -164,11 +165,11 @@ private:
             const wchar_t* name;
             int weight;
         } names[int(Font::Count)] = {
-            {L"Bahnschrift Condensed", FW_BOLD},
-            {L"Bahnschrift SemiBold SemiCondensed", FW_SEMIBOLD},
+            {kFaceWide, FW_NORMAL},
+            {kFaceSlim, FW_NORMAL},
             {L"Bahnschrift SemiCondensed", FW_NORMAL},
             {L"Bahnschrift SemiBold SemiCondensed", FW_SEMIBOLD},
-            {L"Bahnschrift SemiBold Condensed", FW_SEMIBOLD},
+            {kFaceSlim, FW_NORMAL},
             {L"Segoe Fluent Icons", FW_NORMAL},
             {L"Consolas", FW_NORMAL},
             {L"Tempus Sans ITC", FW_NORMAL}
@@ -177,7 +178,9 @@ private:
             return CreateFontW(-size, 0, 0, 0, w, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, 0, ANTIALIASED_QUALITY, 0,
                 n);
         };
+        loadFaces();
         auto& n = names[int(f)];
+        const bool ours = f == Font::Display || f == Font::Title || f == Font::Number;   // these have no small letters and no accents
         Face c;
         c.h[0] = make(n.name, n.weight);
         if (f == Font::Classic) {   // comes with Office; without it something as round and as light
@@ -189,8 +192,8 @@ private:
         if (f == Font::Icon)
             c.h[1] = make(L"Segoe MDL2 Assets", FW_NORMAL);
         else {
-            c.h[1] = make(L"Segoe UI Symbol", n.weight);
-            c.h[2] = make(L"Yu Gothic UI", n.weight);
+            c.h[1] = make(ours ? L"Bahnschrift SemiBold" : L"Segoe UI Symbol", ours ? FW_SEMIBOLD : n.weight);
+            c.h[2] = make(L"Yu Gothic UI", ours ? FW_BOLD : n.weight);
         }
         SelectObject(dc_, c.h[0]);
         TEXTMETRICW tm;

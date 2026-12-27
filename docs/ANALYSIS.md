@@ -237,47 +237,43 @@ Only fullscreen at the screen's own resolution counts; a small window is compose
 - The sky is one pass over everything the map leaves open, so holes never show earlier pictures.
 - Async reprojection is not worth it here: it helps a game that runs slower than the screen, moves neither enemies nor clicks sooner, and each warped picture has to be shown too, at the same fixed cost.
 
-## The interface (0.25)
+## The interface
 
-The first version of this rework was tidy flat panels. It read like a tool, not like a game, so it was thrown away. Now every page
-stands in front of a scene, and the rules below decide what lies on it.
+Drawn again from nothing. The old one stood on a blurred picture and was made of glass, brushed metal and glowing buttons, with a
+row of tiles on the first page. That is what an interface looks like when nobody decided anything.
 
-**The scene** (`src/render/showroom.*`, `src/ui/scene.cpp`)
+**One place.** Outside a match everything happens in one hall. In it stands a gate, the Q of the name as high as a house, and what
+can be seen through it is the arena you are about to enter. Your fighter stands in front of it. Every page is another position of
+the same camera: over to the gate for servers, demos and practice, closer to the fighter for settings and stats. Joining flies
+through the gate, and its picture becomes the loading screen.
 
-- Behind everything is the 1920x1080 picture the game has of nearly every map, out of focus where writing lies on it and sharp
-  where it is the subject. Pictures melt into each other in 0.4 s.
-- Your fighter is the model from the game. It has some 800 triangles, so each is bent along its normals (PN triangles) and split
-  on the card until its sides are about 7 pixels long. Its 256x256 pictures are enlarged four times and used as relief as well.
-  Corners that lie on each other get one normal first, or the bent triangles gape there.
-- Light: one key lamp with a soft shadow, two lamps behind, the lightning gun itself, and the picture of the map from all sides. One
-  lamp behind takes the colour of the map, so the fighter belongs into every arena.
-- Glass shows the finished picture without the interface, halved five times and enlarged again.
-- None of it runs during a match. The only exceptions are the menu and the scoreboard, and only while they are open.
+- The gate is swept along the outline of the letter: 14 points across the frame, blocks with joints, a line of light in a channel.
+  Hall and gate have 3,801 triangles, made in less than a millisecond when the program starts (`src/render/gate.cpp`).
+- Your fighter is the model from the game. It has some 800 triangles, so each is bent along its normals (PN triangles) and split on
+  the card until its sides are about 7 pixels long. Its 256x256 pictures are enlarged four times and used as relief as well.
+- The floor shows everything once more upside down, drawn at half the size, blurred where the stone is dry.
+- Haze is worked out per pixel from the closed form for a lamp in even air, so whoever stands in front of the gate cuts into its light.
+- 1.3 ms a picture at 2560x1440 on an RTX 4070 SUPER. The blurred picture before took 1.4 ms. None of it runs during a match.
 
-**The controls** (`src/render/plates.hlsl`, `Ui::lit`)
+**Our own letters.** `src/render/typeface.cpp` draws capitals and figures as outlines with rounded corners, in two widths, writes a
+TrueType font from them in memory and hands it to Windows. They are for the names of pages, buttons and numbers. What people type is
+written in Bahnschrift, which has every letter.
 
-One material at three temperatures: cold steel for what can be pressed, white hot for what is chosen, forged and glowing for the one
-main action. Each control is a single plate with all its light: brushed grain, a cut edge that is bright where it faces the lamp,
-light and shadow on what is around it. It has a shader of its own that only menus use, so a match does not pay for it.
+**Flat, three colours.** Ink, bone and one red. Red means where you are: one bar, under the mouse or the arrow keys, that glides and
+comes in from the edge of the screen. The one thing to do on a page is a block of bone. Every bar ends in the cut of the stroke of
+the Q, and nothing else is slanted. Options are words next to each other, the chosen one is bright. What a key does stands at the
+bottom left and can be clicked.
 
-- Under the mouse the light follows the mouse and a second line closes in around the plate. A press flashes with the click itself
-  and cools down in 0.1 s. What is not possible now is the same plate, gone out.
-- Looked at for this, none of it copied: the [button layers of Cyberpunk 2077](https://www.behance.net/gallery/133185623/Cyberpunk-2077User-Interface-%28Part-2%29)
-  by their artist (edge 30%, 100% under the mouse, a flash for the click), Black Ops 6 (a hot core and light on the surroundings),
-  DOOM: The Dark Ages (marks for which one of how many), Halo Infinite (keys as solid little plates), Diablo IV and Battlefield 6.
+What went into it:
 
-**The rules**
-
-| Rule | Where from |
+| What we do | Because of |
 |---|---|
-| Writing at least 18 units high at 1080 lines, contrast at least 4.5 to 1 | Xbox Accessibility Guidelines [101](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/101), [102](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/102) |
-| What is selected is a white block, never a faint glow. Back is always one step | [112](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/112), [113](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/113), [114](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/114) |
-| Switches count at once, sliders have a number to type into | NN/g on [toggles](https://www.nngroup.com/articles/toggle-switch-guidelines/) and [sliders](https://www.nngroup.com/articles/gui-slider-controls/) |
-| Two levels, Easy and Advanced, and nothing folded away inside them | [Progressive disclosure](https://www.nngroup.com/articles/progressive-disclosure/) |
-| An answer within 0.1 s, pages in place within 0.3 s, and nothing waits for them | [Response times](https://www.nngroup.com/articles/response-times-3-important-limits/), [animation](https://www.nngroup.com/articles/animation-duration/) |
-| Few places, always the same ones, saved without asking | [Menus](https://kotaku.com/the-ten-commandments-of-video-game-menus-5955855), [options](https://gamedeveloper.com/design/create-better-game-settings-options-handy-checklist-) |
-| One clear main action, simple shapes, decoration only where it does something | [VALORANT's interface](https://playvalorant.com/en-us/news/game-updates/preview-the-future-of-valorant-s-interface/) |
+| No glass, no glow, no frames round everything, no tiles, no small label above a large one | [Signs of generated interfaces](https://supercharge.design/blog/60-signs-of-ai-slop-in-ui-design), [another list](https://world.hey.com/kostac/spot-the-slop-a-ui-designer-s-guide-to-fixing-ai-defaults-4c448c9c) |
+| A staged place with a whole figure in it, and little on top | [DOOM Eternal](https://interfaceingame.com/games/doom-eternal/), [DOOM: The Dark Ages](https://interfaceingame.com/games/doom-the-dark-ages/), [Overwatch](https://interfaceingame.com/games/overwatch/) |
+| A list from top to bottom instead of a row of tiles | [What players said about Modern Warfare 2](https://kotaku.com/call-of-duty-mw2-modern-warfare-multiplayer-ui-menu-1849715947) |
+| One colour, the same everywhere | [Persona 5](https://www.siliconera.com/atlus-reveals-design-secrets-behind-persona-5s-distinctive-ui/), [The Finals](https://interfaceingame.com/games/the-finals/) |
+| Keys at the bottom left, back goes one step, settings also during a match, changes count at once | [A checklist for options](https://gamedeveloper.com/design/create-better-game-settings-options-handy-checklist-), [what to think of in a menu](https://xsolla.com/blog/5-words-to-remember-when-designing-your-game-menu) |
+| Writing at least 16 units high at 1080 lines, most of it 20 to 22, bright on dark | Xbox Accessibility Guidelines [101](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/101), [102](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/102) |
+| Two levels, Easy and Advanced. Sliders have a number to type into | [Progressive disclosure](https://www.nngroup.com/articles/progressive-disclosure/), [sliders](https://www.nngroup.com/articles/gui-slider-controls/) |
 | In the HUD only what can change your next decision within two seconds | [id Software's UI artist](https://vsquad.art/blog/expert-interviews/doom-ui-daniel-gagne/) |
-| Bars and brightness for the corner of the eye, large numbers for reading | [Peripheral vision](https://gamedeveloper.com/design/perceiving-without-looking-designing-huds-for-peripheral-vision), [study](https://www.yorku.ca/mack/ec2018.html) |
-
-Words are only where a name alone does not say it. Orange is the main action or your own numbers, nothing else.
+| A setting shows what it does while you change it | [Gears Tactics](https://pcgamer.com/gears-tactics-has-the-best-graphics-option-menus-ive-ever-seen-and-every-game-should-copy-them) |

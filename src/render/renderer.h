@@ -48,7 +48,7 @@ struct View {
     bool noWorld = false, skyOnly = false;
 };
 
-// Typefaces used by the interface. All ship with Windows.
+// Typefaces used by the interface. The first two and the numbers are our own, see typeface.h, the others ship with Windows.
 enum class Font : u8 { Display, Title, Body, Strong, Number, Icon, Mono, Classic, Count };
 // fill fades to fill2
 struct Box {
@@ -59,19 +59,7 @@ struct Box {
     int corners = 4;
     float soft = 0, fade = 0;   // blurred edges; fades out over this much on the right, below 0 on the left
     float lean = 0;   // how far its top is to the right of its bottom
-    float glass = 0;   // above 0: shows what is behind it, out of focus; fill lies on that
-};
-
-// A control of a menu: one plate with all its light, see plates.hlsl. Sizes in pixels.
-struct Plate {
-    int kind = 0;
-    Color fill{10, 12, 16, 184};   // of dark glass and grooves; alpha: how little of what is behind shows
-    float cut = 0;
-    int corners = 4;   // as in Box
-    float on = 0, warm = 0, press = 0;   // chosen, under the mouse, pressed
-    Vec2 mouse;
-    float unit = 1, shine = 0;   // pixels per unit; how far around it its light and shadow reach
-    float seen = 1;
+    float slash = 0;   // its right end is cut: the top ends this much before the bottom
 };
 
 // Everything that restyles the world without touching the game. All colours are 0-1; the fourth value is how strong it
@@ -137,6 +125,14 @@ struct Scene {
     struct Bolt { Vec3 from, to; float wide = 1, rough = 0.2f; Vec3 colour; u32 seed = 1; };
     std::vector<Bolt> bolts;   // in the space of the gun: forward, left, up
     double ms = 0;
+    // With a hall they stand in front of a gate, and the picture is what is seen through it. See gate.h.
+    struct Hall {
+        bool on = false;
+        Vec3 at{170, -30, 34};
+        float turn = -10, half = 84, floor = -24;
+        float open = 1, glow = 1, mist = 1, thick = 0.0011f, rays = 0.35f, enter = 0;   // enter: 1 is when the picture fills the screen
+        Vec3 line{9, 1.1f, 0.35f}, light{1, 1, 1}, air{0.010f, 0.012f, 0.017f};
+    } hall;
 };
 struct FrameStats {
     double delayMs = 0;   // from the moment input may be read to the finished picture, measured on the card
@@ -195,7 +191,6 @@ public:
     float textWidth(float size, std::string_view s) const;
     // Interface drawing. Text is rasterised at its exact pixel size, so it is as crisp as the desktop's.
     void box(float x, float y, float w, float h, const Box& b);
-    void plate(float x, float y, float w, float h, const Plate& p);
     void image(float x, float y, float w, float h, int material, Color c, float radius = 0, float u0 = 0, float v0 = 0,
         float u1 = 1, float v1 = 1);
     void line(float x0, float y0, float x1, float y1, float width, Color c);

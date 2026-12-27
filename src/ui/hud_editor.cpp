@@ -17,7 +17,7 @@ void Menu::hudEditor() {
     if (!find(held_)) held_ = -1;
 
     // ---- the bar with the buttons: where nothing else is, and gone while something is dragged ----
-    const float bw = choose ? 900 : 700, bh = 72;
+    const float bw = choose ? 1060 : 820, bh = 72;
     auto barAt = [&](float y) { return Rect{(ui.W - bw) / 2, y, bw, bh}; };
     auto free = [&](float y) {
         const Rect b = barAt(y);
@@ -120,35 +120,35 @@ void Menu::hudEditor() {
     if (lineY >= 0) ui.box({0, std::min(lineY, ui.H - 1), ui.W, 1}, accent);
     if (dragging_) return;
 
-    ui.box(bar, bg);
-    ui.text(Font::Strong, kText, bar.x + 24, bar.y + 23, held_ < 0 ? "Drag to move" : kHudParts[held_].name, hi);
-    float r = bar.x + bar.w - 14;
+    ui.slab({bar.x, bar.y, bar.w + bar.h * kSlope, bar.h}, bg);
+    ui.text(Font::Strong, kText, bar.x + 24, bar.y + 22, held_ < 0 ? "Drag to move" : kHudParts[held_].name, hi);
+    float r = bar.x + bar.w - 6;
     auto button = [&](const char* label, float w, Ui::Kind k, bool can) {
         r -= w;
         const bool hit = ui.button({r, bar.y + 14, w, 44}, label, k, can);
-        r -= 8;
+        r -= 14;
         return hit;
     };
-    if (button("Done", 110, Ui::Primary, true)) placing_ = false;
+    if (button("Done", 128, Ui::Primary, true)) placing_ = false;
     static const char* old[] = {"cg_hudRise", "cg_drawInputCmdsX", "cg_drawInputCmdsY"};   // moved things before there was this page
     if (!undoPlaces_.empty()) {
-        if (button("Undo", 124, Ui::Secondary, true)) {
+        if (button("Undo", 128, Ui::Secondary, true)) {
             for (auto& [n, v] : undoPlaces_) sh.con->set(n, v);
             undoPlaces_.clear();
         }
     } else {
         bool any = !var(places).empty();
         for (auto* n : old) any |= !simple && var(n) != sh.con->find(n)->def;
-        if (button("Reset All", 124, Ui::Secondary, any)) {
+        if (button("Reset all", 158, Ui::Secondary, any)) {
             undoPlaces_ = {{places, var(places)}};
             if (!simple) for (auto* n : old) undoPlaces_.push_back({n, var(n)});
             for (auto& [n, v] : undoPlaces_) sh.con->set(n, sh.con->find(n)->def);
         }
     }
     const Vec2 now = held_ < 0 ? Vec2{} : g.hudMove(held_);
-    if (button("Reset", 100, Ui::Secondary, now.x || now.y)) putBack();
+    if (button("Reset", 118, Ui::Secondary, now.x || now.y)) putBack();
     if (choose)
-        if (const int to = ui.segments({r - 204, bar.y + 14, 200, 44}, {"Lightning", "Classic"}, placeClassic_); to >= 0) {
+        if (const int to = ui.words(r - 10, bar.y + bar.h / 2, {"Lightning", "Classic"}, placeClassic_, false, 2); to >= 0) {
             placeClassic_ = to;
             held_ = -1;
         }

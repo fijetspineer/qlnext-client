@@ -294,23 +294,19 @@ void ClientGame::hudNotices(double t) {
     auto& u = u_;
     auto& m = match_;
     const float cx = u.W / 2;
-    const Color back{14, 15, 17, 224};
+    const Color back{13, 12, 14, 228};
     // a vote runs for 30 seconds
     if (const int at = number(gs_.cs[CS_VOTE_TIME]), left = 30 - int(t - at) / 1000; at > 0 && left >= 0 && left <= 30
         && !gs_.cs[CS_VOTE_STRING].empty()) {
         const std::string yes = keyFor("vote yes"), no = keyFor("vote no"), what = "Vote: " + gs_.cs[CS_VOTE_STRING];
-        const float w = std::max(u.width(Font::Title, 26, what) + 130, 400.0f), top = 116;
+        const float w = std::max(u.width(Font::Strong, 26, what) + 130, 400.0f), top = 116;
         part(HUD_VOTE);
-        u.plate({0, top, w, 100}, back, 20, 4);
-        u.text(Font::Title, 26, 24, top + 14, what, hi);
-        u.text(Font::Display, 46, w - 20, top + 2, std::to_string(left), left < 6 ? bad : dim, 2);
+        u.slab({0, top, w + 40, 100}, back);
+        u.text(Font::Strong, 26, 24, top + 12, what, hi);
+        u.text(Font::Title, 44, w - 20, top + 5, std::to_string(left), left < 6 ? bad : dim, 2);
         float x = 24;
         auto side = [&](const std::string& k, const char* l, const std::string& n, Color c) {
-            if (!k.empty()) {
-                const float kw = std::max(u.width(Font::Strong, 16, k) + 16, 28.0f);
-                u.cap(x + kw, top + 71, k, hi, a(hi, 130));
-                x += kw + 10;
-            }
+            if (!k.empty()) x += u.cap(x, top + 71, k) + 10;
             x += u.text(Font::Strong, 22, x, top + 58, std::string(l) + " " + n, c) + 34;
         };
         side(yes, "Yes", std::to_string(number(gs_.cs[CS_VOTE_YES])), good);
@@ -319,9 +315,9 @@ void ClientGame::hudNotices(double t) {
     part(HUD_NOTICE);
     float y = u.H * 0.16f;
     auto line = [&](const std::string& s, float size, Color c) {
-        const float w = u.capsWidth(Font::Title, size, s, 0.04f) + 320, h = size * 1.6f;
+        const float w = u.capsWidth(Font::Title, size, s) + 320, h = size * 1.6f;
         u.band(cx, y, w, h, back);
-        u.caps(Font::Title, size, cx, y + h * 0.15f, s, c, 1, 0.04f);
+        u.wordIn(Font::Title, size, cx, y + h / 2, s, c, 1);
         y += h;
     };
     const bool playing = pred_.pm_type != PM_SPECTATOR && !(pred_.pm_flags & PMF_FOLLOW);
@@ -363,7 +359,7 @@ void ClientGame::hudNotices(double t) {
         const double age = t - q.at;
         const u8 al = u8(255 * std::clamp(std::min(age / 80, (3000 - age) / 300), 0.0, 1.0));
         u.image({x + 6, 150, 64, 64}, q.icon, {255, 255, 255, al});
-        if (q.count > 1) u.text(Font::Display, 30, x + 38, 212, std::to_string(q.count), a(hi, al), 1);
+        if (q.count > 1) u.text(Font::Title, 28, x + 38, 212, std::to_string(q.count), a(hi, al), 1);
         x += 76;
     }
     part(HUD_PARTS);

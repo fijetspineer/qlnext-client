@@ -1,6 +1,9 @@
 #include "game/crosshair.h"
 #include "game/looks.h"
 #include "core/settings.h"
+#include <filesystem>
+#include <fstream>
+namespace stdfs = std::filesystem;
 
 Color crosshairWheel(int i) {
     const u32 k = u32(strtoul(wheelColor(i), nullptr, 16));
@@ -8,7 +11,7 @@ Color crosshairWheel(int i) {
 }
 
 const char* crosshairName(int shape) {
-    static const char* n[] = {"Dot", "Square", "Cross", "T", "X", "Circle", "Box", "Corners", "Diamond"};
+    static const char* n[] = {"Dot", "Square", "Cross", "T", "X", "Circle", "Box", "Corners", "Diamond", "Your own"};
     return shape <= CROSS_NONE ? "Off" : shape >= CROSS_DOT && shape < CROSS_END ? n[shape - CROSS_DOT] : "Quake Live";
 }
 
@@ -27,7 +30,158 @@ Crosshair crosshairFromSettings(Console& c) {
     x.hit = toColor(c.find("cg_crosshairHitRGB")->value, crosshairWheel(c.find("cg_crosshairHitColor")->i));
     x.hitTime = std::clamp(c.find("cg_crosshairHitTime")->f, 0.0f, 2000.0f);
     x.marker = c.find("cg_hitMarker")->i;
+    x.own = ownCrosshair(c.find("cg_crosshairFile")->value);
     return x;
+}
+
+// ---- pictures of yours ---------------------------------------------------------------------------------------------
+std::string crosshairFolder;
+
+namespace {
+    struct Own {
+        std::string file;
+        int w = 0, h = 0;
+        Bytes px[2];   // in its own colours, and without them, to be painted
+        int pic[2] = {-1, -1}, big[2] = {-1, -1};   // big: every pixel four times as large and still sharp
+        bool tried = false;
+    };
+    std::vector<Own> owns;
+
+    bool readPicture(const std::string& path, Image& im) {
+        std::ifstream f(path, std::ios::binary);
+        const Bytes b((std::istreambuf_iterator<char>(f)), {});
+        return b.size() > 16 && b.size() < (32u << 20) && decodeImage(b, path, im) && im.w > 0 && im.h > 0 && im.w <= 8192 && im.h <= 8192;
+    }
+
+    // Leaves what is seen of it. False when that is nothing.
+    bool cutOut(Image& im) {
+        const size_t w = size_t(im.w), h = size_t(im.h);
+        auto at = [&](size_t x, size_t y) { return &im.rgba[(y * w + x) * 4]; };
+        bool solid = true;
+        for (size_t i = 3; solid && i < w * h * 4; i += 4) solid = im.rgba[i] == 255;
+        if (const u8* c = at(0, 0); solid) {   // no transparency at all: the colour of its corners is the background
+            const u8 back[3] = {c[0], c[1], c[2]};
+            bool same = true, plain = true;
+            for (const u8* q : {at(w - 1, 0), at(0, h - 1), at(w - 1, h - 1)}) for (int k = 0; k < 3; k++) same &= std::abs(int(q[k]) - back[k]) < 14;
+            for (size_t i = 0; plain && i < w * h * 4; i++) plain = i % 4 == 3 || std::abs(int(im.rgba[i]) - back[i % 4]) < 14;
+            same &= !plain;   // a square of one colour is meant to be one
+            for (size_t i = 0; same && i < w * h; i++) {   // as much of another colour as is needed to make this one out of the background
+                u8* p = &im.rgba[i * 4];
+                float a = 0;
+                for (int k = 0; k < 3; k++) a = std::max(a, p[k] > back[k] ? float(p[k] - back[k]) / float(255 - back[k]) : p[k] < back[k] ? float(back[k] - p[k]) / float(back[k]) : 0.0f);
+                if (a < 0.06f) { p[3] = 0; continue; }
+                for (int k = 0; k < 3; k++) p[k] = u8(std::clamp((float(p[k]) - float(back[k]) * (1 - a)) / a, 0.0f, 255.0f) + 0.5f);
+                p[3] = u8(a * 255 + 0.5f);
+            }
+        }
+        size_t mx = w, my = h;   // empty on both sides
+        for (size_t y = 0; y < h; y++)
+            for (size_t x = 0; x < w; x++)
+                if (at(x, y)[3] > 8) { mx = std::min({mx, x, w - 1 - x}); my = std::min({my, y, h - 1 - y}); }
+        if (mx >= w) return false;
+        Image o;
+        o.w = int(w - 2 * mx);
+        o.h = int(h - 2 * my);
+        o.hasAlpha = true;
+        o.rgba.resize(size_t(o.w) * size_t(o.h) * 4);
+        for (size_t y = 0; y < size_t(o.h); y++) memcpy(&o.rgba[y * size_t(o.w) * 4], at(mx, y + my), size_t(o.w) * 4);
+        while (o.w > 256 || o.h > 256) {   // half the size, by what is seen of each colour
+            Image q;
+            q.w = o.w / 2;
+            q.h = o.h / 2;
+            q.hasAlpha = true;
+            q.rgba.resize(size_t(q.w) * size_t(q.h) * 4);
+            for (int y = 0; y < q.h; y++)
+                for (int x = 0; x < q.w; x++) {
+                    float sum[4] = {};
+                    for (int j = 0; j < 4; j++) {
+                        const u8* p = &o.rgba[(size_t(y * 2 + j / 2) * size_t(o.w) + size_t(x * 2 + j % 2)) * 4];
+                        for (int k = 0; k < 3; k++) sum[k] += float(p[k]) * float(p[3]);
+                        sum[3] += float(p[3]);
+                    }
+                    u8* t = &q.rgba[(size_t(y) * size_t(q.w) + size_t(x)) * 4];
+                    for (int k = 0; k < 3; k++) t[k] = u8(sum[3] > 0 ? sum[k] / sum[3] + 0.5f : 0.0f);
+                    t[3] = u8(sum[3] / 4 + 0.5f);
+                }
+            o = std::move(q);
+        }
+        // the colour of its edge goes on where it is empty, or it would get a dark rim when it is shown larger
+        for (int pass = 0; pass < 2; pass++) {
+            const Bytes was = o.rgba;
+            for (int y = 0; y < o.h; y++)
+                for (int x = 0; x < o.w; x++) {
+                    u8* t = &o.rgba[(size_t(y) * size_t(o.w) + size_t(x)) * 4];
+                    if (t[3] || (pass && (t[0] || t[1] || t[2]))) continue;
+                    int sum[3] = {}, n = 0;
+                    for (int j = 0; j < 9; j++) {
+                        const int a = x + j % 3 - 1, b = y + j / 3 - 1;
+                        if (a < 0 || b < 0 || a >= o.w || b >= o.h) continue;
+                        const u8* p = &was[(size_t(b) * size_t(o.w) + size_t(a)) * 4];
+                        if (!p[3] && !(pass && (p[0] || p[1] || p[2]))) continue;
+                        for (int k = 0; k < 3; k++) sum[k] += p[k];
+                        n++;
+                    }
+                    for (int k = 0; k < 3; k++) t[k] = u8(n ? sum[k] / n : 0);
+                }
+        }
+        im = std::move(o);
+        return true;
+    }
+
+    Own* ownPicture(Renderer& r, int i) {   // read when it is seen for the first time
+        if (i < 0 || i >= int(owns.size())) return nullptr;
+        Own& o = owns[size_t(i)];
+        if (!o.tried) {
+            o.tried = true;
+            Image im;
+            if (readPicture(crosshairFolder + "/" + o.file, im) && cutOut(im)) {
+                o.w = im.w;
+                o.h = im.h;
+                o.px[0] = im.rgba;
+                int most = 1;
+                for (size_t k = 0; k < im.rgba.size(); k += 4) if (im.rgba[k + 3] > 8) most = std::max({most, int(im.rgba[k]), int(im.rgba[k + 1]), int(im.rgba[k + 2])});
+                for (size_t k = 0; k < im.rgba.size(); k += 4)
+                    im.rgba[k] = im.rgba[k + 1] = im.rgba[k + 2] = u8(std::min(std::max({im.rgba[k], im.rgba[k + 1], im.rgba[k + 2]}) * 255 / most, 255));   // black edges stay black
+                o.px[1] = std::move(im.rgba);
+                for (int k = 0; k < 2; k++) o.pic[k] = r.addPicture(o.w, o.h, o.px[k].data());
+            }
+        }
+        return o.w ? &o : nullptr;
+    }
+
+    int bigPicture(Renderer& r, Own& o, int k) {
+        if (o.big[k] < 0) {
+            Bytes b(o.px[k].size() * 16);
+            const size_t w = size_t(o.w) * 4;
+            for (size_t y = 0; y < size_t(o.h) * 4; y++)
+                for (size_t x = 0; x < w; x++) memcpy(&b[(y * w + x) * 4], &o.px[k][(y / 4 * size_t(o.w) + x / 4) * 4], 4);
+            o.big[k] = r.addPicture(int(w), o.h * 4, b.data());
+        }
+        return o.big[k];
+    }
+}
+
+int ownCrosshair(const std::string& file) {
+    if (file.empty() || file.find_first_of("/\\:") != file.npos) return -1;
+    for (size_t i = 0; i < owns.size(); i++) if (owns[i].file == file) return int(i);
+    owns.emplace_back().file = file;
+    return int(owns.size()) - 1;
+}
+
+std::string importCrosshair(const std::string& path, std::string& file, int& side) {
+    Image im;
+    if (!readPicture(path, im)) return "Could not read the picture.";
+    if (!cutOut(im)) return "The picture is empty.";
+    std::error_code ec;
+    stdfs::create_directories(crosshairFolder, ec);
+    file = stdfs::path(path).stem().string() + ".png";
+    if (!savePng(crosshairFolder + "/" + file, im.w, im.h, im.rgba.data(), true)) return "Could not save the picture.";
+    side = std::max(im.w, im.h);
+    if (const int i = ownCrosshair(file); i >= 0) {   // there may have been one of that name before
+        owns[size_t(i)] = {};
+        owns[size_t(i)].file = file;
+    }
+    return "";
 }
 
 void drawCrosshairAt(Renderer& r, const Crosshair& x, const CrosshairState& s, float cx, float cy, float zoom) {
@@ -37,7 +191,21 @@ void drawCrosshairAt(Renderer& r, const Crosshair& x, const CrosshairState& s, f
     Color color = x.hitColored && lit ? x.hit : x.color;
     color.a = 255;
     const float grow = x.hitPulse && lit ? 1.2f : 1;
-    if (x.shape > CROSS_NONE && x.shape <= CROSS_PICTURES) {
+    if (Own* o = x.shape == CROSS_FILE ? ownPicture(r, x.own) : nullptr) {
+        // At its own size every pixel of it is one of the screen.
+        const float side = float(std::max(o->w, o->h));
+        float q = std::round(x.size * float(r.height()) / 1080);
+        if (std::fabs(q - side) <= 1) q = side;
+        const int k = color.r == 255 && color.g == 255 && color.b == 255 ? 0 : 1, m = zoom >= 4 && q == side ? bigPicture(r, *o, k) : o->pic[k];
+        q *= zoom * grow / side;
+        const float w = std::round(float(o->w) * q), h = std::round(float(o->h) * q);
+        r.quad(std::floor(cx - w / 2 + 0.5f), std::floor(cy - h / 2 + 0.5f), w, h, 0, 0, 1, 1, m, color);
+    } else if (x.shape == CROSS_FILE) {   // the file is gone: better a plain cross than none
+        Crosshair c = x;
+        c.shape = CROSS_PLUS;
+        drawCrosshairAt(r, c, s, cx, cy, zoom);
+        return;
+    } else if (x.shape > CROSS_NONE && x.shape <= CROSS_PICTURES) {
         static int pics[CROSS_PICTURES + 1] = {};
         int& p = pics[x.shape];
         if (!p) p = r.registerMaterial(strf("gfx/2d/crosshair%d", x.shape), Surface::Ui) + 1;

@@ -1037,7 +1037,6 @@ struct UiOut {
     nointerpolation float4 shape : TEXCOORD2;
     nointerpolation float2 misc : TEXCOORD3;
     nointerpolation float4 more : TEXCOORD4;
-    float2 scr : TEXCOORD5;   // where it is on the screen, 0 to 1
 };
 
 UiOut VsUi(UiIn i) {
@@ -1054,7 +1053,6 @@ UiOut VsUi(UiIn i) {
     o.shape = i.shape;
     o.misc = i.misc;
     o.more = i.more;
-    o.scr = p * i.turn.zw * 0.5;
     return o;
 }
 
@@ -1091,20 +1089,16 @@ float4 PsUi(UiOut i) : SV_Target {
         return float4(i.col.rgb * body, i.col.a * max(body, edge * 0.75));
     }
     if (mode < 2.5) return float4(i.col.rgb, i.col.a * tex0.Load(int3(i.uv, 0)).r);   // pixel-exact text
-    [branch] if (mode < 5.5 || mode > 6.5) {   // box: 3 vertical, 4 horizontal gradient; 7: glass
-        if (mode < 5.5 && i.more.w != 0) i.loc.x += i.more.w * i.loc.y / (2 * h.y);   // leans: its top is this far to the right of its bottom
-        float d = sdPlate(i.loc, h, r, i.more.xy), t = mode < 3.5 || mode > 6.5 ? i.loc.y / max(h.y, 1) * 0.5 + 0.5
+    [branch] if (mode < 5.5) {   // box: 3 vertical, 4 horizontal gradient
+        if (i.more.w != 0) i.loc.x += i.more.w * i.loc.y / (2 * h.y);   // leans: its top is this far to the right of its bottom
+        float d = r < 0 ? max(sdBox(i.loc, h, 0), dot(i.loc - float2(h.x + r, -h.y), float2(2 * h.y, r)) / length(float2(2 * h.y, r)))   // right end cut
+            : sdPlate(i.loc, h, r, i.more.xy), t = mode < 3.5 ? i.loc.y / max(h.y, 1) * 0.5 + 0.5
             : i.loc.x / max(h.x, 1) * 0.5 + 0.5;
         float4 c = lerp(i.col, i.col2, saturate(t));
         float a = soft > 0 ? smoothstep(soft, -soft, d) : saturate(0.5 - d);
         if (i.shape.w > 0) a = min(a, saturate(d + i.shape.w + 0.5));
         if (soft > 0) a *= a;
         [branch] if (i.more.z != 0) { float q = saturate((h.x - i.loc.x * sign(i.more.z)) / abs(i.more.z)); a *= q * q * (3 - 2 * q); }
-        [branch] if (mode > 6.5) {   // what is behind it, out of focus, with a colour of its own on top
-            float3 b = tex0.SampleLevel(sLinClamp, i.scr, 0).rgb;
-            b = saturate(lerp(dot(b, kLuma), b, 1.35));
-            return float4(lerp(b, c.rgb, c.a) + ditherAt(i.pos.xy), a * i.more.w);
-        }
         return float4(c.rgb + (any(i.col != i.col2) ? ditherAt(i.pos.xy) : 0), c.a * a);
     }
     // ring: radius, thickness, start, sweep

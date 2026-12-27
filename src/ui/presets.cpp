@@ -271,10 +271,10 @@ void Menu::togglePresetPart(int part) {
 }
 
 // ---- page --------------------------------------------------------------------------------------------------------
-// A look in the size of a stamp.
-struct Stamp { Color wall, floor, line, head, body, rim, cross; int on = 0, under = 0, sky = 0, style = 0; float tint = 0; };
+// What a look is made of, as four strips: walls, floor, the enemy, the crosshair on a hit.
+struct Strips { Color c[4]; };
 
-template <class Get> static Stamp stampOf(Get get) {
+template <class Get> static Strips stripsOf(Get get) {
     auto num = [&](const char* k) { return std::clamp(float(atof(get(k).c_str())), 0.0f, 4.0f); };
     auto rgb = [&](const char* k, Color none = {128, 128, 128, 255}) { return toColor(get(k), none); };
     auto surface = [&](const char* tint, const char* colour, Color art, Color white) {
@@ -285,144 +285,97 @@ template <class Get> static Stamp stampOf(Get get) {
         const float b = std::min(num("r_worldBrightness"), 1.0f);
         return Color{u8(float(c.r) * b), u8(float(c.g) * b), u8(float(c.b) * b), 255};
     };
-    Stamp s;
-    s.wall = surface("r_wallTint", "r_wallColor", {134, 110, 86, 255}, {212, 212, 210, 255});
-    s.floor = surface("r_floorTint", "r_floorColor", {94, 80, 66, 255}, {178, 178, 176, 255});
-    if (const float f = num("r_fade"); f > 0) s.wall = mix(s.wall, rgb("r_fadeColor"), f * 0.45f);
-    s.line = mix(s.wall, rgb("r_edgeColor"), num("r_edges"));
-    s.on = atoi(get("r_wallMaterial").c_str());
-    s.under = atoi(get("r_floorMaterial").c_str());
-    s.sky = atoi(get("r_sky").c_str());
-    s.tint = num("r_wallTint");
-    if (s.on) { s.wall = rgb("r_wallColor"); s.floor = rgb("r_floorColor"); }
-    s.head = rgb("cg_enemyHeadColor");
-    s.body = rgb("cg_enemyUpperColor");
-    if (get("cg_enemyStyle") == "6") s.head = s.body = mix(s.body, {0, 0, 0, 255}, 0.85f);
-    s.rim = num("cg_enemyOutline") > 0 ? rgb("cg_enemyOutlineColor") : clear;
-    s.cross = rgb("cg_crosshairRGB", {255, 255, 255, 255});
+    Strips s;
+    s.c[0] = surface("r_wallTint", "r_wallColor", {134, 110, 86, 255}, {212, 212, 210, 255});
+    s.c[1] = surface("r_floorTint", "r_floorColor", {94, 80, 66, 255}, {178, 178, 176, 255});
+    if (atoi(get("r_wallMaterial").c_str())) { s.c[0] = rgb("r_wallColor"); s.c[1] = rgb("r_floorColor"); }
+    s.c[2] = rgb("cg_enemyUpperColor");
+    if (get("cg_enemyStyle") == "6") s.c[2] = mix(s.c[2], {0, 0, 0, 255}, 0.85f);
+    s.c[3] = rgb("cg_crosshairHitRGB", {255, 60, 40, 255});
     return s;
 }
 
-static void stamp(Ui& ui, Rect q, const Stamp& p) {
-    const float u = q.h / 118, floor = q.y + q.h * 0.64f, x = q.x + q.w * 0.64f, corner = q.x + q.w * 0.84f;
-    const Color dim0{185, 185, 185, 255};
-    if (p.on)
-        ui.image({q.x, q.y, q.w, floor - q.y}, ui.r.surfaceSample(p.on, p.wall, p.tint), dim0);
-    else {
-        ui.box({q.x, q.y, q.w, floor - q.y}, p.wall);
-        ui.box({corner, q.y, q.x + q.w - corner, floor - q.y}, mix(p.wall, {0, 0, 0, 255}, 0.14f));
-    }
-    if (p.under)
-        ui.image({q.x, floor, q.w, q.y + q.h - floor}, ui.r.surfaceSample(p.under, p.floor, p.tint), dim0);
-    else
-        ui.box({q.x, floor, q.w, q.y + q.h - floor}, p.floor);
-    if (p.sky > 1) ui.image({q.x, q.y, q.w, q.h * 0.34f}, ui.r.skySample(p.sky), {255, 255, 255, 255});
-    ui.box({q.x, floor - u, q.w, 2 * u}, p.line);
-    ui.box({corner, q.y, 2 * u, floor - q.y}, p.line);
-    ui.box({x - 26 * u, q.y + 95 * u, 52 * u, 9 * u}, {0, 0, 0, 70}, 4.5f * u);
-    auto figure = [&](float g, Color head, Color body) {   // g: grown by this much
-        auto part = [&](float px, float py, float w, float h, float r, Color c) {
-            ui.box({x + (px - g) * u, q.y + (py - g) * u, (w + g * 2) * u, (h + g * 2) * u}, c, (r + g) * u);
-        };
-        part(-14, 66, 11, 34, 3, body);
-        part(3, 66, 11, 34, 3, body);
-        part(-27, 36, 9, 27, 4, body);
-        part(18, 36, 9, 27, 4, body);
-        part(-18, 33, 36, 37, 7, body);
-        part(-8, 13, 16, 18, 7, head);
-    };
-    if (p.rim.a) figure(2.5f, p.rim, p.rim);
-    figure(0, p.head, p.body);
-    const float cx = std::round(q.x + q.w * 0.27f), cy = std::round(q.y + q.h * 0.42f);
-    for (int k = 0; k < 2; k++) {
-        const float g = k ? 0 : 1.5f;
-        const Color c = k ? p.cross : Color{0, 0, 0, 170};
-        ui.box({cx - 12 - g, cy - 1.5f - g, 24 + g * 2, 3 + g * 2}, c);
-        ui.box({cx - 1.5f - g, cy - 12 - g, 3 + g * 2, 24 + g * 2}, c);
-    }
-}
-
-void Menu::presetsTab(Rect q, Rect help) {
+void Menu::presetsTab(Rect q) {
     const Preset* now = presetNamed(var("ui_preset"));
     const int parts = sh.con->find("ui_presetParts")->i & PRESET_ALL;
     if (advanced()) {   // choosing single parts is for those who asked for everything
         static const std::pair<int, const char*> kParts[] = {{PRESET_MAP, "Map"}, {PRESET_ENEMY, "Players"}, {PRESET_BEAM, "No beams"},
             {PRESET_CROSS, "Crosshair"}};
-        float x = q.x + 16 + ui.text(Font::Strong, 20, q.x + 16, q.y + 7, "Take over", dim) + 18;
+        float x = q.x + ui.text(Font::Body, kText, q.x, q.y, "Take over", dim) + 34;
         for (auto& [bit, label] : kParts) {
-            const Rect b{x, q.y, ui.width(Font::Strong, 19, label) + 26, 38};
+            const float w = ui.width(Font::Strong, kText, label);
+            const Rect b{x - 12, q.y - 10, w + 24, 46};
             const bool on = parts & bit;
-            const auto l = ui.tile(b, on, 9690 + bit, 0.4f);
-            ui.text(Font::Strong, 19, b.x + b.w / 2, b.y + 7, label, l.b, 1);
+            ui.text(Font::Strong, kText, x, q.y, label, on || ui.hot(b) ? hi : mute);
+            if (on) ui.box({x, q.y + 28, w, 3}, red);
             if (ui.clicked(b)) { togglePresetPart(bit); return; }
-            x += b.w + 6;
+            x += w + 28;
         }
-        q.y += 56;
-        q.h -= 56;
+        q.y += 60;
+        q.h -= 60;
     }
     bool edited = false;
     if (now) for (auto& [k, v] : presetValues(*now, parts, *sh.con)) edited |= !iequals(var(k), v);
     // your own look first, then the presets
-    const int n = int(kPresets.size()) + 1, cols = 3;
+    const int n = int(kPresets.size()) + 1;
     const bool gone = !now && !var("ui_preset").empty();   // a preset that no longer exists
     int sel = now ? int(now - kPresets.data()) + 1 : gone ? -1 : 0, to = sel;
     auto use = [&](int i) { usePreset(i ? &kPresets[size_t(i - 1)] : nullptr); };
     if (!ui.editing && !ask_.go) {
         const int from = std::max(sel, 0);
-        if (ui.key == "RIGHTARROW") to = from + 1;
-        if (ui.key == "LEFTARROW") to = from - 1;
-        if (ui.key == "DOWNARROW" && from + cols < n) to = from + cols;
-        if (ui.key == "UPARROW" && from >= cols) to = from - cols;
+        if (ui.key == "RIGHTARROW" || ui.key == "DOWNARROW") to = from + 1;
+        if (ui.key == "LEFTARROW" || ui.key == "UPARROW") to = from - 1;
         if (ui.key == "HOME") to = 0;
         if (ui.key == "END") to = n - 1;
     }
-    if (!edited && !gone) q.h += help.h + 12;   // nothing to say below the list
-    const float gap = 10, cw = (q.w - 12 - gap * (cols - 1)) / cols, ph = std::round(cw * 0.56f), rh = ph + 40 + gap;
+    if (edited || gone) q.h -= 84;
+    const float rh = 56;
     if (to != sel) {
         to = std::clamp(to, 0, n - 1);
         if (to == sel) return;
-        ui.reveal(506, float(to / cols) * rh, float(to / cols + 1) * rh, q.h);
+        ui.reveal(506, float(to) * rh, float(to + 1) * rh, q.h);
         use(to);
         return;
     }
-    static std::vector<Stamp> stamps;
-    if (stamps.empty())
+    static std::vector<Strips> strips;
+    if (strips.empty())
         for (auto& p : kPresets) {
             const auto v = presetValues(p, PRESET_ALL, *sh.con);
-            stamps.push_back(stampOf([&](const std::string& k) {
+            strips.push_back(stripsOf([&](const std::string& k) {
                 auto i = v.find(k);
                 return i == v.end() ? std::string() : i->second;
             }));
         }
-    const float off = ui.scroll(q, std::ceil(float(n) / float(cols)) * rh, 506);
-    ui.clip(q);
+    const float off = ui.scroll(q, float(n) * rh, 506);
+    ui.clip({0, q.y, q.x + q.w + 60, q.h});
+    if (sel >= 0) ui.bar(9450, {0, float(sel) * rh, q.x + q.w + 26, rh}, q.y - off);
     int hit = -1;
     for (int i = 0; i < n; i++) {
-        const Rect b{q.x + float(i % cols) * (cw + gap), q.y + float(i / cols) * rh - off, cw, rh - gap};
+        const Rect b{0, q.y + float(i) * rh - off, q.x + q.w, rh};
         if (b.y > q.y + q.h || b.y + rh < q.y) continue;
-        const bool on = i == sel, warm = ui.hot(b);
-        stamp(ui, {b.x, b.y, cw, ph}, i ? stamps[size_t(i - 1)] : stampOf([&](const std::string& k) {
-            auto o = sh.con->own.find(lower(k));
-            return (now || gone) && o != sh.con->own.end() ? o->second : var(k);
-        }));
-        const float k = ui.anim(9700 + i, warm || on ? 1.0f : 0.0f, 40);
-        if (k < 1) ui.box({b.x, b.y, cw, ph}, {0, 0, 0, u8(70 * (1 - k))});   // the others step back a little
-        if (on) ui.lit({b.x, b.y + ph, cw, 40}, Ui::White, warm ? 1.0f : 0.0f, 0, 0, 0, clear, 0, -1);
-        else ui.lit({b.x, b.y + ph, cw, 40}, Ui::Steel, k * 0.6f, 0, 0, 0, clear, 0, -1);
-        ui.rim({b.x, b.y, cw, ph + 40}, on, 9800 + i);
-        ui.textFit(Font::Strong, 20, b.x + 12, b.y + ph + 8, cw - 24, (i ? std::string(kPresets[size_t(i - 1)].name) : "Your Look") + (on && edited ? ", changed" : ""),
-            on ? ink : hi);
+        const bool on = i == sel;
+        const float k = ui.anim(9700 + i, on ? 1.0f : ui.hot(b) ? 0.7f : 0.0f, 30), cy = b.y + rh / 2;
+        ui.wordIn(Font::Title, 32, q.x + 6 * k, cy, i ? kPresets[size_t(i - 1)].name : "Your look", mix(a(hi, 170), hi, k));
+        if (on && edited) ui.text(Font::Body, kNote, q.x + q.w - 190, cy - 11, "changed", hi, 2);
+        const Strips own = i ? strips[size_t(i - 1)] : stripsOf([&](const std::string& key) {
+            auto o = sh.con->own.find(lower(key));
+            return (now || gone) && o != sh.con->own.end() ? o->second : var(key);
+        });
+        static constexpr float w[4] = {52, 34, 34, 16};
+        float x = q.x + q.w - 22 - 136;
+        for (int c = 0; c < 4; c++) { ui.lean({x, cy - 13, w[c] + 1, 26}, own.c[c], -26 * kSlope); x += w[c]; }
         if (ui.clicked(b) && !on) hit = i;
     }
     ui.unclip();
     if (hit >= 0) { use(hit); return; }
-    if (gone) ui.paragraph(Font::Body, 20, help.x + 16, help.y + 14, help.w - 32, var("ui_preset") + " no longer exists.", dim);
+    const float y = q.y + q.h + 20;
+    if (gone) ui.text(Font::Body, 20, q.x, y + 14, var("ui_preset") + " no longer exists.", dim);
     if (edited) {
-        if (ui.button({help.x, help.y + 18, 320, 50}, "Save as Your Look", Ui::Primary)) {
+        if (ui.button({q.x, y, 360, 56}, "Save as your look", Ui::Primary)) {
             keepOwnLook(parts);
             set("ui_preset", "");
             ui.toast("Saved");
         }
-        if (ui.button({help.x + 332, help.y + 18, 200, 50}, "Reset")) usePreset(now);
+        if (ui.button({q.x + 384, y, 190, 56}, "Reset")) usePreset(now);
     }
 }

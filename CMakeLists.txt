@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(qlnext VERSION 0.26.0 LANGUAGES CXX RC)
+project(qlnext VERSION 0.27.1 LANGUAGES CXX RC)
 find_program(QLNEXT_GCC_AR gcc-ar)
 find_program(QLNEXT_GCC_RANLIB gcc-ranlib)
 if(QLNEXT_GCC_AR AND QLNEXT_GCC_RANLIB)
@@ -46,14 +46,14 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/gen/shaders.gen.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
   COMMAND hlslc ${CMAKE_SOURCE_DIR}/src/render/shaders.hlsl ${CMAKE_BINARY_DIR}/gen/shaders.gen.h
   DEPENDS hlslc src/render/shaders.hlsl)
-foreach(part sky surfaces showroom plates)
+foreach(part sky surfaces showroom)
   add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/gen/${part}.gen.h
     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
     COMMAND hlslc ${CMAKE_SOURCE_DIR}/src/render/${part}.hlsl ${CMAKE_BINARY_DIR}/gen/${part}.gen.h
     DEPENDS hlslc src/render/${part}.hlsl)
 endforeach()
-add_library(render STATIC src/render/renderer.cpp src/render/scenery.cpp src/render/showroom.cpp src/render/texture_work.cpp src/render/edges.cpp
-  ${CMAKE_BINARY_DIR}/gen/shaders.gen.h ${CMAKE_BINARY_DIR}/gen/sky.gen.h ${CMAKE_BINARY_DIR}/gen/surfaces.gen.h ${CMAKE_BINARY_DIR}/gen/showroom.gen.h ${CMAKE_BINARY_DIR}/gen/plates.gen.h)
+add_library(render STATIC src/render/renderer.cpp src/render/scenery.cpp src/render/showroom.cpp src/render/gate.cpp src/render/typeface.cpp src/render/texture_work.cpp src/render/edges.cpp
+  ${CMAKE_BINARY_DIR}/gen/shaders.gen.h ${CMAKE_BINARY_DIR}/gen/sky.gen.h ${CMAKE_BINARY_DIR}/gen/surfaces.gen.h ${CMAKE_BINARY_DIR}/gen/showroom.gen.h)
 target_include_directories(render PRIVATE ${CMAKE_BINARY_DIR}/gen)
 target_link_libraries(render PUBLIC core d3d11 dxgi dxguid gdi32 user32)
 add_executable(test_showroom tests/test_showroom.cpp)
@@ -83,7 +83,7 @@ add_executable(test_live tests/test_live.cpp src/app/practice.cpp)
 target_link_libraries(test_live game live)
 add_executable(test_steam tests/test_steam.cpp src/app/update.cpp)
 target_link_libraries(test_steam live bcrypt)
-add_library(ui STATIC src/ui/menu.cpp src/ui/scene.cpp src/ui/settings.cpp src/ui/stats.cpp src/ui/configs.cpp src/ui/presets.cpp src/ui/profile.cpp src/ui/hud_editor.cpp)
+add_library(ui STATIC src/ui/menu.cpp src/ui/hall.cpp src/ui/play.cpp src/ui/settings.cpp src/ui/stats.cpp src/ui/configs.cpp src/ui/presets.cpp src/ui/profile.cpp src/ui/hud_editor.cpp)
 target_link_libraries(ui PUBLIC game live)
 target_sources(game PRIVATE src/game/names.cpp)
 add_executable(test_ui tests/test_ui.cpp)

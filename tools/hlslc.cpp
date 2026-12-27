@@ -64,8 +64,8 @@ int main(int argc, char** argv) {
     if (file.ends_with("showroom.hlsl"))
         entries = {{"VsWhole", "vs_5_0", {}}, {"VsFig", "vs_5_0", {}}, {"HsFig", "hs_5_0", {}}, {"DsFig", "ds_5_0", {}}, {"VsAir", "vs_5_0", {}},
             {"PsPlate", "ps_5_0", {}}, {"PsFig", "ps_5_0", {}}, {"PsShine", "ps_5_0", {}}, {"PsBolt", "ps_5_0", {}}, {"PsFlare", "ps_5_0", {}},
-            {"PsMerge", "ps_5_0", {}}, {"PsDown", "ps_5_0", {}}, {"PsUp", "ps_5_0", {}}, {"PsFilm", "ps_5_0", {}}};
-    if (file.ends_with("plates.hlsl")) entries = {{"VsLit", "vs_5_0", {}}, {"PsLit", "ps_5_0", {}}};
+            {"PsMerge", "ps_5_0", {}}, {"PsDown", "ps_5_0", {}}, {"PsUp", "ps_5_0", {}}, {"PsFilm", "ps_5_0", {}},
+            {"VsSet", "vs_5_0", {}}, {"PsHall", "ps_5_0", {}}, {"PsSet", "ps_5_0", {}}, {"PsLine", "ps_5_0", {}}, {"PsHole", "ps_5_0", {}}, {"PsFloor", "ps_5_0", {}}, {"PsRays", "ps_5_0", {}}};
     for (auto& e : entries) {
         const size_t versions = size_t(1) << e.switches.size();
         std::string table = std::string("static const ShaderCode k") + e.name + "[] = {";

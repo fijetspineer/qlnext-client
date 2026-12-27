@@ -7,7 +7,6 @@
 #include "render/font.h"
 #include "render/glyphs.h"
 #include "shaders.gen.h"
-#include "plates.gen.h"
 #include <windows.h>
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
@@ -192,11 +191,11 @@ struct Renderer::Impl {
     Ref<ID3D11Texture2D> depthTex;
     bool direct = false, finish = false;   // colours are final while drawing; one more pass sharpens or scales them
     bool sceneDrawn = false;
-    bool staged = false, frosted = false;   // the scene of the menu is up; something of glass is on the screen
+    bool staged = false;   // the scene of the menu is up
     Showroom showroom;
-    Ref<ID3D11VertexShader> vsLaid[2], vsWorld, vsWorldStatic, vsDepth, vsCandyBaked, vsModel, vsPoly, vsUi, vsLit, vsFull, vsRects, vsEdge, vsMegaBake;
+    Ref<ID3D11VertexShader> vsLaid[2], vsWorld, vsWorldStatic, vsDepth, vsCandyBaked, vsModel, vsPoly, vsUi, vsFull, vsRects, vsEdge, vsMegaBake;
     Ref<ID3D11PixelShader> psStage[4], psPlayerStyled[2], psSolid[32], psCandyTrivial, psSky[2], psSkyView[4], psMaterial[8], psLaid[32], psSwatch, psEdge[2], psOutline[4],
-        psMaskResolve, psUi, psLit, psPost, psPostMs, psFinish, psBright, psBrightMs, psBlur,
+        psMaskResolve, psUi, psPost, psPostMs, psFinish, psBright, psBrightMs, psBlur,
         psMegaBake[2], psMegaDilate, psMegaSolid[4], psCmaaBlend;
     struct Waiting {   // a view that is worked out but not sent yet
         bool any = false, world, lined, solidFast, plainPicture, skyOnly;
@@ -898,14 +897,12 @@ struct Renderer::Impl {
         vs(kVsModel[0], vsModel);
         vs(kVsPoly[0], vsPoly);
         vs(kVsUi[0], vsUi);
-        vs(kVsLit[0], vsLit);
         vs(kVsFull[0], vsFull);
         vs(kVsRects[0], vsRects);
         vs(kVsEdge[0], vsEdge);
         vs(kVsMegaBake[0], vsMegaBake);
         ps(kPsMaskResolve[0], psMaskResolve);
         ps(kPsUi[0], psUi);
-        ps(kPsLit[0], psLit);
         ps(kPsPost[0], psPost);
         ps(kPsPostMs[0], psPostMs);
         ps(kPsFinish[0], psFinish);
@@ -2906,7 +2903,7 @@ void Renderer::beginFrame() {
     d->ui.clear();
     d->uiRuns.clear();
     d->clips.clear();
-    d->rimUsed = d->sceneDrawn = d->staged = d->frosted = false;
+    d->rimUsed = d->sceneDrawn = d->staged = false;
     d->rims.clear();
     d->paintSamples();
     d->frameStart = nowNs();
@@ -3718,8 +3715,8 @@ void Renderer::submitView() {
 }
 
 // ---- 2D -------------------------------------------------------------------------------------------------
-enum { T_SDF = -1, T_GLYPH = -2, T_GLASS = -3, T_LIT = -4 };   // T_LIT: with a shader of its own
-enum { M_IMAGE = 0, M_SDF = 1, M_GLYPH = 2, M_BOX = 3, M_BOXH = 4, M_RING = 6, M_GLASS = 7 };
+enum { T_SDF = -1, T_GLYPH = -2 };
+enum { M_IMAGE = 0, M_SDF = 1, M_GLYPH = 2, M_BOX = 3, M_BOXH = 4, M_RING = 6 };
 
 static void pushUi(auto& g, int tex, const UiItem& v) {
     const RECT c = g.clips.empty() ? RECT{0, 0, LONG(g.w), LONG(g.h)} : g.clips.back();
@@ -3728,8 +3725,8 @@ static void pushUi(auto& g, int tex, const UiItem& v) {
     g.ui.push_back(v);
     auto* r = g.uiRuns.empty() ? nullptr : &g.uiRuns.back();
     // Boxes and rings need no texture, so they join whatever batch is open.
-    if (r && !memcmp(&r->clip, &c, sizeof c) && (r->tex == tex || (tex == 0 && r->tex != T_LIT))) { r->count += u32(n); return; }
-    if (r && !memcmp(&r->clip, &c, sizeof c) && r->tex == 0 && tex != T_LIT) {
+    if (r && !memcmp(&r->clip, &c, sizeof c) && (r->tex == tex || tex == 0)) { r->count += u32(n); return; }
+    if (r && !memcmp(&r->clip, &c, sizeof c) && r->tex == 0) {
         r->tex = tex;
         r->count += u32(n);
         return;
@@ -3750,25 +3747,16 @@ static void uiQuad(auto& g, int tex, float x, float y, float w, float h, float s
 
 void Renderer::box(float x, float y, float w, float h, const Box& b) {
     if (w <= 0 || h <= 0) return;
-    const float r = std::min(b.radius, std::min(w, h) / 2);
+    const float r = b.slash > 0 ? -std::min(b.slash, w) : std::min(b.radius, std::min(w, h) / 2);
     UiItem v{x + w / 2, y + h / 2, w / 2 + 1 + b.soft + std::fabs(b.lean) / 2, h / 2 + 1 + b.soft, 1, 0, 2 / float(d->w), 2 / float(d->h), 0, 0, 0, 0, {w / 2, h / 2, r, 0},
-        b.fill, b.fill2, b.soft, b.glass > 0 ? float(M_GLASS) : b.horizontal ? float(M_BOXH) : float(M_BOX), {b.cut, float(b.corners), b.fade, b.glass > 0 ? b.glass : b.lean}};
-    if (b.glass > 0) d->frosted = true;
-    if (b.fill.a || b.fill2.a || b.glass > 0) pushUi(*d, b.glass > 0 ? T_GLASS : 0, v);
+        b.fill, b.fill2, b.soft, b.horizontal ? float(M_BOXH) : float(M_BOX), {b.cut, float(b.corners), b.fade, b.lean}};
+    if (b.fill.a || b.fill2.a) pushUi(*d, 0, v);
     if (b.borderWidth > 0 && b.border.a) {
         v.c = v.c2 = b.border;
         v.sh[3] = b.borderWidth;
         v.mode = M_BOX;
         pushUi(*d, 0, v);
     }
-}
-
-void Renderer::plate(float x, float y, float w, float h, const Plate& p) {
-    if (w <= 0 || h <= 0 || p.seen <= 0) return;
-    const float cx = x + w / 2, cy = y + h / 2;
-    if (p.kind < 2) d->frosted = true;   // only steel and grooves let through what is behind them
-    pushUi(*d, T_LIT, {cx, cy, w / 2 + 1 + p.shine, h / 2 + 1 + p.shine, 1, 0, 2 / float(d->w), 2 / float(d->h), p.mouse.x - cx, p.mouse.y - cy, p.warm, p.press,
-        {w / 2, h / 2, p.unit, p.shine}, p.fill, p.fill, float(std::fmod(nsToMs(nowNs()) * 0.001, 3600.0)), float(p.kind), {p.cut, float(p.corners), p.on, p.seen}});
 }
 
 void Renderer::image(float x, float y, float w, float h, int m, Color c, float r, float u0, float v0, float u1,
@@ -3925,13 +3913,18 @@ float Renderer::text(float x, float y, float size, std::string_view s, Color c, 
     return align ? w : adv;
 }
 
+static bool ourFace(Font f) { return f == Font::Display || f == Font::Title || f == Font::Number; }
+
 float Renderer::labelWidth(Font f, float px, std::string_view s, float tr) const {
     int p = std::max(int(px + 0.5f), 6);
     float w = 0;
+    u32 was = 0;
     for (size_t i = 0; i < s.size();) {
         if (isColorCode(s, i)) { i += 2; continue; }
         u32 cp = utf8Next(s, i);
-        if (cp >= 32) w += d->glyphs.get(f, p, cp).advance + tr * px;
+        if (cp < 32) continue;
+        w += d->glyphs.get(f, p, cp).advance + tr * px + (ourFace(f) ? faceKern(was, cp) * px : 0);
+        was = cp;
     }
     return w > 0 ? w - tr * px : 0;
 }
@@ -3941,6 +3934,7 @@ float Renderer::label(Font f, float px, float x, float y, std::string_view s, Co
     float w = align ? labelWidth(f, px, s, tr) : 0.0f, X = std::round(x - (align == 1 ? w / 2 : align == 2 ? w : 0)),
         Y = std::round(y), adv = 0;
     Color k = c;
+    u32 was = 0;
     for (size_t i = 0; i < s.size();) {
         if (isColorCode(s, i)) {
             k = s[i + 1] == '7' ? c : colorCode(s[i + 1]);
@@ -3951,6 +3945,8 @@ float Renderer::label(Font f, float px, float x, float y, std::string_view s, Co
         u32 cp = utf8Next(s, i);
         if (cp < 32) continue;
         const auto& g = d->glyphs.get(f, p, cp);
+        if (const float kern = ourFace(f) ? faceKern(was, cp) * px : 0.0f; kern != 0) { X += kern; adv += kern; }
+        was = cp;
         if (g.w) {
             float gx = std::round(X + g.x), gy = Y + g.y;
             uiQuad(*d, T_GLYPH, gx, gy, float(g.w), float(g.h), float(g.u), float(g.v), float(g.u + g.w),
@@ -4133,13 +4129,6 @@ void Renderer::endFrame() {
                 GlyphCache::kSize, 0);
             g.glyphs.clean();
         }
-        ID3D11ShaderResourceView* frost = nullptr;
-        if (g.frosted) {   // before anything lies on the picture
-            if (!g.showroom.started()) g.showroom.start(g.dev.p, g.ctx.p, g.fs, g.lib);
-            c->OMSetRenderTargets(0, nullptr, nullptr);
-            frost = g.showroom.frost(g.back.tex.p, g.w, g.h);
-            c->OMSetRenderTargets(1, &g.back.rtv.p, nullptr);
-        }
         const UINT uiOfs = g.uiRing.upload(g.dev.p, g.ctx.p, D3D11_BIND_VERTEX_BUFFER, g.ui.data(),
             g.ui.size() * sizeof(UiItem), 16, 1u << 21);
         UINT st = sizeof(UiItem), of = uiOfs;
@@ -4157,13 +4146,8 @@ void Renderer::endFrame() {
         b.dst = Blend::InvSrcAlpha;
         c->OMSetBlendState(g.blend(b), nullptr, ~0u);
         c->RSSetState(g.rasterUi.p);
-        for (bool was = false; auto& r : g.uiRuns) {
-            if (const bool lit = r.tex == T_LIT; lit != was) {
-                was = lit;
-                c->VSSetShader(lit ? g.vsLit.p : g.vsUi.p, nullptr, 0);
-                c->PSSetShader(lit ? g.psLit.p : g.psUi.p, nullptr, 0);
-            }
-            ID3D11ShaderResourceView* s = r.tex == T_GLASS || r.tex == T_LIT ? frost : r.tex == T_SDF ? g.font.srv.p : r.tex == T_GLYPH ? g.glyphSrv.p
+        for (auto& r : g.uiRuns) {
+            ID3D11ShaderResourceView* s = r.tex == T_SDF ? g.font.srv.p : r.tex == T_GLYPH ? g.glyphSrv.p
                 : g.textures[size_t(r.tex)].srv.p;
             c->PSSetShaderResources(0, 1, &s);
             c->RSSetScissorRects(1, &r.clip);

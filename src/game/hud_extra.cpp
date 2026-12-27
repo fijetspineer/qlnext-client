@@ -91,12 +91,12 @@ void ClientGame::hudMapVote(double) {
         if (map.empty()) continue;
         const bool mine = mapPick == i + 1;
         const Rect q{x0 + float(i) * (w + gap), y, w, h};
-        u.box(q, {30, 32, 36, 255});
+        u.box(q, {13, 12, 14, 255});
         if (const int m = r_.smallPicture(lower(map)); m >= 0) u.image(q, m, {255, 255, 255, 255});
-        u.plate({q.x, y + h, w, 52}, mine ? hi : a(bg, 240), 16, 4);
-        u.cap(q.x + 42, y + h + 26, std::to_string(i + 1), mine ? ink : hi, a(mine ? ink : hi, 130));
-        u.textFit(Font::Strong, 21, q.x + 54, y + h + 13, w - 120, title.empty() ? map : title, mine ? ink : hi);
-        u.text(Font::Display, 40, q.x + w - 14, y + h + 1, std::to_string(n[i]), mine ? ink : n[i] && n[i] == most ? good : dim, 2);
+        u.box({q.x, y + h, w, 52}, mine ? red : a(bg, 240));
+        u.cap(q.x + 16, y + h + 26, std::to_string(i + 1));
+        u.textFit(Font::Strong, 21, q.x + 54, y + h + 13, w - 120, title.empty() ? map : title, hi);
+        u.wordIn(Font::Title, 38, q.x + w - 14, y + h + 26, std::to_string(n[i]), mine || (n[i] && n[i] == most) ? hi : dim, 2);
         if (!gt.empty()) {
             const float gw = u.width(Font::Strong, 18, gt) + 20;
             u.box({q.x, y, gw, 30}, a(bg, 220));

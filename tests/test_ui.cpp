@@ -709,7 +709,9 @@ int main(int argc, char** argv) {
     sh.leave = [&] { did = "leave"; };
     sh.quit = [&] { did = "quit"; };
     sh.resume = [&] { did = "resume"; };
-    sh.pickFile = sh.pickPicture = [] { return std::string(); };
+    sh.pickFile = [] { return std::string(); };
+    sh.pickPicture = [](bool) { return std::string(); };
+    crosshairFolder = dir + "/crosshairs";
     r.set.skyFolder = dir + "/skies";
     sh.openUrl = [&](auto& u) { did = "url " + u; };
     sh.copy = [&](auto& t) { did = "copy " + t; };
@@ -856,7 +858,7 @@ int main(int argc, char** argv) {
         press("DOWNARROW");
         shot("profile0");
         did.clear();
-        click(ui.W - 400, 309);
+        click(ui.W - 400, 340);
         check(ui.editing != nullptr, "an alias can be typed");
         if (ui.editing) *ui.editing = "known one";
         press("ENTER");
@@ -896,22 +898,35 @@ int main(int argc, char** argv) {
         check(shown(1) == "known one|^2player 1^7", "and on again");
         menu.open(Menu::Stats);
         frame(3);
-        click(100, 198);
+        press("E");
         ui.mouse = {-50, -50};
         shot("rivals");
         sh.isLive = sh.inGame = true;
         menu.open(Menu::Match);
         frame(3);
-        click(ui.W * 0.3f, 440);
-        ui.mouse = {-50, -50};
         shot("match");
+        menu.open(Menu::People);
+        frame(3);
+        press("DOWNARROW");
+        press("DOWNARROW");
+        shot("players");
+        menu.open(Menu::Vote);
+        shot("vote");
+        menu.open(Menu::Settings);
+        for (auto [t, n] : {std::pair{int(Menu::Mouse), "match_mouse"}, {int(Menu::Enemies), "match_enemies"}}) { menu.tab = t; shot(n); }
         if (part == "people") {   // on the way to a server
+            sh.isLive = sh.inGame = false;
+            menu.open(Menu::Home);
+            ui.key = "UPARROW";
+            frame(80);
             for (int i = 0; i < 90; i++) {
                 r.beginFrame();
                 ui.begin(8, 1);
                 r.renderScene(menu.travel("campgrounds", 8));
                 r.endFrame();
+                if (out != "-" && (i == 24 || i == 44 || i == 60)) check(r.capture(out + strf("travel%d.png", i)), "through the gate");
             }
+            sh.isLive = sh.inGame = true;
             if (out != "-") check(r.capture(out + "travel.png"), "the way to a server");
         }
         game.showScores = true;
@@ -1022,6 +1037,56 @@ int main(int argc, char** argv) {
             shot(strf("crosshair_%d", k));
         }
         return 0;
+    }
+    if (part == "cross") {   // pictures of yours as crosshairs
+        stdfs::create_directories(dir + "/in");
+        stdfs::remove_all(crosshairFolder);
+        // Each is made of arms with an edge around them, on nothing or on a colour.
+        auto make = [&](const char* name, int side, int len, int wide, u32 in, u32 edge, u32 back, bool alpha) {
+            Bytes px(size_t(side) * size_t(side) * 4);
+            for (int y = 0; y < side; y++)
+                for (int x = 0; x < side; x++) {
+                    const int a = std::abs(x * 2 - side + 1), b = std::abs(y * 2 - side + 1), n = std::min(a, b), m = std::max(a, b);
+                    const u32 c = n < wide && m < len ? in : n < wide + 2 && m < len + 2 ? edge : back;
+                    u8* p = &px[(size_t(y) * size_t(side) + size_t(x)) * 4];
+                    p[0] = u8(c >> 24); p[1] = u8(c >> 16); p[2] = u8(c >> 8); p[3] = u8(c);
+                }
+            const std::string f = dir + "/in/" + name + ".png";
+            savePng(f, side, side, px.data(), alpha);
+            return f;
+        };
+        menu.open(Menu::Settings);
+        menu.tab = Menu::Crosshairs;
+        auto add = [&](const std::string& f, const char* shape, const char* size) {
+            con.set("cg_drawCrosshair", "2");
+            menu.offerConfig(f);
+            const std::string k = con.find("cg_drawCrosshair")->value, z = con.find("cg_crosshairSize")->value;
+            check(k == shape && (!*size || z == size), strf("%s: shape %s, size %s", stdfs::path(f).filename().string().c_str(), k.c_str(), z.c_str()).c_str());
+        };
+        const auto units = [&](int px) { return std::to_string(int(std::round(float(px) * 1080 / float(H)))); };
+        add(make("green on nothing", 64, 24, 4, 0x20ff60ff, 0x000000ff, 0, true), "39", units(26).c_str());
+        shot("own_green");
+        add(make("cyan on black", 100, 40, 2, 0x00e0ffff, 0x00e0ffff, 0x000000ff, false), "39", units(42).c_str());
+        shot("own_cyan");
+        con.set("cg_crosshairRGB", "0xffc020ff");
+        shot("own_painted");
+        add(make("large", 1024, 900, 120, 0xff3050ff, 0xffffffff, 0, true), "39", "40");
+        shot("own_large");
+        add(make("square", 4, 4, 4, 0xffffffff, 0xffffffff, 0xffffffff, false), "39", "4");
+        add(make("nothing", 16, 0, 0, 0, 0, 0, true), "2", "");
+        std::ofstream(dir + "/in/broken.png") << "this is not a picture";
+        add(dir + "/in/broken.png", "2", "");
+        shot("own_broken");
+        con.set("cg_crosshairFile", "gone.png");
+        con.set("cg_drawCrosshair", "39");
+        shot("own_gone");
+        con.set("cg_crosshairFile", "green on nothing.png");
+        con.set("cg_crosshairSize", units(26));
+        con.set("ui_advanced", "1");
+        shot("own_advanced");
+        menu.tab = Menu::Weapons;
+        shot("own_weapons");
+        return fails;
     }
     if (part == "export") {   // every preset as a settings file, for test_demo
         for (auto& p : kPresets) {
@@ -1141,14 +1206,13 @@ int main(int argc, char** argv) {
     if (part == "buttons") {   // every control in every state on one picture; the mouse is somewhere else for each of them
         menu.open(Menu::Home);
         frame(200);
-        bool sw[2] = {false, true};
         float v[2] = {0.35f, 0.7f};
         std::string text[3] = {"", "Lightning", "Lightning"};
         for (int i = 0; i < 60; i++) {
             ui.begin(8, 1);
             game.renderBackdrop(8, menu.preview(), 0.5f, 0.5f);
             if (const Scene* s = menu.stage(8)) r.renderScene(*s);
-            ui.grad({0, 0, ui.W, ui.H}, {4, 5, 8, 190}, {4, 5, 8, 120}, true);
+            ui.box({0, 0, ui.W, ui.H}, {13, 12, 14, 220});
             auto at = [&](float x, float y, int state) { ui.mouse = state == 1 || state == 2 ? Vec2{x * ui.s, y * ui.s} : Vec2{-900, -900}; ui.down = state == 2; };
             auto note = [&](float x, float y, const char* t) { ui.text(Font::Body, 18, x, y, t, theme::mute); };
             const float x0 = 90;
@@ -1157,56 +1221,50 @@ int main(int argc, char** argv) {
                 const float x = x0 + 440 * float(st);
                 note(x, 52, names[st]);
                 at(x + 250, 130, st);
-                ui.button({x, 88, 350, 72}, "Join", Ui::Primary, st < 3, "Enter");
-                at(x + 100, 210, st);
-                ui.button({x, 184, 170, 50}, "Save", Ui::Primary, st < 3);
-                at(x + 300, 210, st);
-                ui.button({x + 190, 184, 160, 50}, "Reset", Ui::Secondary, st < 3);
-                at(x + 230, 290, st);
-                ui.button({x, 258, 350, 62}, "Cancel", Ui::Secondary, st < 3, "Esc");
+                ui.button({x, 88, 350, 84}, "Join", Ui::Primary, st < 3, "Enter");
+                at(x + 100, 220, st);
+                ui.button({x, 194, 170, 54}, "Save", Ui::Primary, st < 3);
+                at(x + 300, 220, st);
+                ui.button({x + 190, 194, 160, 54}, "Reset", Ui::Secondary, st < 3);
+                at(x + 230, 300, st);
+                ui.button({x, 268, 350, 64}, "Cancel", Ui::Secondary, st < 3, "Esc");
             }
             for (int st = 0; st < 2; st++) {
-                const float x = x0 + 440 * float(st), y = 380;
+                const float x = x0 + 440 * float(st), y = 390;
                 float lx = x;
                 at(x + 30, y + 10, st);
                 ui.link(lx, y, "Copy address");
                 at(x + 200, y + 10, st);
                 ui.link(lx, y, "Refresh");
-                at(x + 300, y + 62, st);
-                ui.segments({x, y + 40, 350, 44}, {"Easy", "Advanced"}, 0);
-                for (int k = 0; k < 2; k++) { at(x + 28 + 90 * float(k), y + 122, st); ui.toggle(x + 56 + 90 * float(k), y + 110, sw[k]); }
-                at(x + 120, y + 180, st);
-                ui.choice(x, y + 162, {"Off", "Colour", "Pulse", "Both"}, 2);
-                at(x + 325, y + 236, st);
-                ui.stepper(x + 350, y + 218, 350, "Sharpened", 2, 5);
-                at(x + 170, y + 290, st);
-                ui.slider({x, y + 272, 350, 36}, v[st], 0, 1, 0.01f, 4000 + st, "%.2f");
+                at(x + 60, y + 90, st);
+                ui.words(x, y + 90, {"Off", "Colour", "Pulse", "Both"}, 2);
+                at(x + 325, y + 160, st);
+                ui.stepper(x + 350, y + 160, 350, "Sharpened", 2, 5);
+                at(x + 170, y + 230, st);
+                ui.slider({x, y + 204, 350, 52}, v[st], 0, 1, 0.01f, 4000 + st, "%.2f");
+                ui.slab({x - 30, y + 280, 420, 52}, theme::red);
+                ui.words(x, y + 306, {"Off", "Colour", "Pulse", "Both"}, 2, true);
+                ui.slab({x - 30, y + 350, 420, 52}, theme::red);
+                ui.slider({x, y + 350, 350, 52}, v[st], 0, 1, 0.01f, 4010 + st, "%.2f", true);
             }
             {
-                const float x = x0 + 880, y = 380;
-                const char* w[] = {"At rest", "Under the mouse", "Written in"};
+                const float x = x0 + 880, y = 390;
                 for (int k = 0; k < 3; k++) {
-                    at(x + 100, y + 20 + 60 * float(k), k == 1 ? 1 : 0);
+                    at(x + 100, y + 20 + 66 * float(k), k == 1 ? 1 : 0);
                     if (k == 2) ui.editing = &text[2];
-                    ui.field({x, y + 60 * float(k), 350, 46}, text[k], "Search all settings");
-                    note(x + 370, y + 12 + 60 * float(k), w[k]);
+                    ui.field({x, y + 66 * float(k), 350, 52}, text[k], "Search");
                 }
                 ui.editing = nullptr;
                 at(0, 0, 0);
-                float r0 = x + 60;
-                for (auto k : {"Esc", "Tab", "R", "Enter"}) { ui.cap(r0, y + 204, k, theme::hi, theme::hair); r0 += 74; }
-                note(x + 370, y + 192, "Keys");
-                const Rect a{x, y + 244, 350, 44}, c{x, y + 292, 350, 44}, d{x, y + 340, 350, 44};
-                at(x + 230, y + 312, 1);
-                ui.tone(c, false);
-                at(0, 0, 0);
-                ui.tone(d, false);
-                ui.mark(a, [&](bool) { ui.text(Font::Strong, 21, a.x + 16, a.y + 9, "Crosshair", theme::ink); });
-                ui.text(Font::Strong, 21, c.x + 16, c.y + 9, "HUD", theme::hi);
-                ui.text(Font::Strong, 21, d.x + 16, d.y + 9, "Sound", theme::dim);
-                note(x + 370, y + 254, "Chosen, also by keyboard");
-                note(x + 370, y + 302, "Under the mouse");
-                note(x + 370, y + 350, "At rest");
+                float px = x;
+                for (auto k : {"Esc", "Tab", "R", "Enter"}) ui.prompt(px, y + 240, k, "Back");
+                for (int k = 0; k < 3; k++) {
+                    const Rect b{x, y + 290 + 48 * float(k), 350, 48};
+                    at(b.x + 200, b.y + 20, k == 1);
+                    const auto l = ui.row(b, k == 0);
+                    ui.text(Font::Strong, 22, b.x + 16, b.y + 10, "Vampiric LG arena", l.a);
+                    ui.text(Font::Strong, 22, b.x + 320, b.y + 10, "73", l.b, 2);
+                }
             }
             ui.down = false;
             ui.end();
@@ -1216,12 +1274,11 @@ int main(int argc, char** argv) {
         return fails ? 1 : 0;
     }
     if (part == "home") {   // the first page, with several arenas
-        for (int i : {1, 4}) {
+        for (int i : {0, 2, 3, 6}) {
             menu.open(Menu::Home);
             frame(3);
-            for (int k = 0; k < i; k++) press("RIGHTARROW");
+            for (int k = 0; k < i; k++) press("DOWNARROW");
             frame(120);
-            if (i == 1) ui.mouse = {200 * ui.s, 800 * ui.s};
             shot(strf("home%d", i));
             ui.mouse = {-50, -50};
         }
@@ -1271,7 +1328,7 @@ int main(int argc, char** argv) {
         shot("question");
         menu.escape();
         while (menu.page != Menu::Play) menu.open(Menu::Play);
-        press("B");
+        menu.open(Menu::Practice);
         shot("practice");
         menu.escape();
         menu.open(Menu::Stats);
@@ -1292,10 +1349,9 @@ int main(int argc, char** argv) {
             g.load();
             check(g.log().size() == n - 1, "and brought back");
         }
-        click(100, 200);
-        ui.mouse = {-50, -50};
+        press("E");
         shot("rivals");
-        click(100, 152);
+        press("Q");
         menu.open(Menu::Demos);
         shot("demos");
     }
@@ -1316,8 +1372,7 @@ int main(int argc, char** argv) {
             menu.tab = i;
             shot(std::string("set_") + tn[i]);
         }
-        click(110, 738);
-        ui.mouse = {-50, -50};
+        press("PGDN");
         shot("set_modified");
         {   // presets take over a look and give the old one back
             menu.open(Menu::Settings);
@@ -1395,7 +1450,7 @@ int main(int argc, char** argv) {
     menu.tab = 0;
     reload = false;   // the clicks change texture settings hundreds of times; loading once at the end is enough
     int clicks = 0;
-    for (int pg : {0, 2, 3}) {
+    for (int pg : {int(Menu::Play), int(Menu::Stats), int(Menu::Demos), int(Menu::Practice), int(Menu::Home)}) {
         menu.open(Menu::Page(pg));
         for (float y = 80; y < 1060; y += 61)
             for (float x = 60; x < ui.W - 20; x += 97) {

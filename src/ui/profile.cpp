@@ -38,10 +38,10 @@ void Menu::profilePane(Rect z, const Person& who) {
     const SteamProfile p = real && on ? sh.people->profile(who.id) : SteamProfile{};
     Names* known = real && !me ? sh.names : nullptr;
     const std::string here = stripColors(who.name), name = p.name.empty() ? here : p.name, alias = known ? known->alias(who.id) : "";
-    const float pic = 128, tx = q.x + pic + 20, tw = q.w - pic - 20;
+    const float pic = 116, tx = q.x + pic + 22, tw = q.w - pic - 22;
     face({q.x, q.y, pic, pic}, who.id, who.model, true);
-    ui.textFit(Font::Display, 44, tx, q.y - 8, tw, !alias.empty() ? alias : name.empty() ? "Player" : name, hi);
-    float y = q.y + 46;
+    ui.textFit(Font::Strong, 36, tx, q.y - 6, tw, !alias.empty() ? alias : name.empty() ? "Player" : name, hi);
+    float y = q.y + 42;
     auto under = [&](Font f, const std::string& t, Color c) { ui.textFit(f, 20, tx, y, tw, t, c); y += 28; };
     if (!real) under(Font::Body, "Bot", mute);
     else if (p.state == SteamProfile::Ready && !p.status.empty()) {
@@ -56,14 +56,14 @@ void Menu::profilePane(Rect z, const Person& who) {
         if (aliasOf_ != who.id && ui.editing == &alias_) ui.editing = nullptr;
         if (ui.editing != &alias_) alias_ = alias;   // whatever was not confirmed is gone
         aliasOf_ = who.id;
-        if (ui.field({q.x, y, q.w, 46}, alias_, "Alias")) {
+        if (ui.field({q.x, y, q.w, 50}, alias_, "Alias")) {
             known->setAlias(who.id, alias_);
             ui.editing = nullptr;
             if (const std::string now = known->alias(who.id); now != alias) ui.toast(now.empty() ? "Alias removed" : "Alias saved");
         }
-        y += 46 + 24;
+        y += 50 + 24;
     }
-    const float end = q.y + q.h - 72 - 50 - (real && who.client >= 0 ? 38.0f : 0.0f) - 16;   // above the links
+    const float by = ui.H - 52 - 84, end = by - 50 - (real && who.client >= 0 ? 38.0f : 0.0f) - 16;   // above the links
     auto fact = [&](const char* l, const std::string& v, Color c = hi) {
         if (v.empty()) return;
         ui.text(Font::Body, 20, q.x, y, l, mute);
@@ -72,7 +72,7 @@ void Menu::profilePane(Rect z, const Person& who) {
     };
     auto title = [&](const char* l) {
         y += 18;
-        ui.text(Font::Title, 26, q.x, y, l, hi);
+        ui.word(Font::Title, 23, q.x, y + 20, l, hi);
         y += 42;
     };
     // your fights against them: by their account and every other with the same alias, by name only where that is all there is
@@ -151,7 +151,7 @@ void Menu::profilePane(Rect z, const Person& who) {
     if (n) {
         title("Your Fights");
         fact("Won / lost", strf("%d / %d", won, lost), won > lost ? good : won < lost ? bad : hi);
-        if (shots) fact("You", strf("%.0f%%", 100.0 * hits / shots), accent);
+        if (shots) fact("You", strf("%.0f%%", 100.0 * hits / shots));
         if (theirShots > 20) fact("Them", strf("~%.0f%%", 100.0 * theirHits / std::max(double(theirShots), double(theirHits))));
     }
     if (p.state == SteamProfile::Ready) {
@@ -159,13 +159,12 @@ void Menu::profilePane(Rect z, const Person& who) {
         for (auto& g : p.games) v.push_back({g.name, hours(std::max(g.total, g.recent)), nullptr});
         list("Played Lately", v, 4, 0, false);
     }
-    const float by = q.y + q.h - 72;
     if (me) {
-        if (ui.button({q.x, by, q.w, 72}, "Edit Profile", Ui::Primary)) { open(Settings); tab = Player; return; }
+        if (primary({q.x, by, q.w, 84}, "Edit profile", "")) { open(Settings); tab = Player; return; }
     } else if (who.client >= 0) {
-        if (ui.button({q.x, by, q.w, 72}, "Follow", Ui::Primary)) { sh.live->command(strf("follow %d", who.client)); sh.resume(); return; }
+        if (primary({q.x, by, q.w, 84}, "Follow", "")) { sh.live->command(strf("follow %d", who.client)); sh.resume(); return; }
     } else if (!who.server.empty())
-        if (ui.button({q.x, by, q.w, 72}, "Join", Ui::Primary, true, "Enter")) { sh.connect(who.server); return; }
+        if (primary({q.x, by, q.w, 84}, "Join", "Enter")) { sh.connect(who.server); return; }
     float x = q.x, ly = by - 50;
     if (real) {
         if (ui.link(x, ly, "Open in Steam")) sh.steamPage(who.id, false);
@@ -177,8 +176,8 @@ void Menu::profilePane(Rect z, const Person& who) {
     if (who.client >= 0 && ui.link(x, ly, sh.game->mutes(who.client) ? "Show chat" : "Hide chat")) sh.game->toggleMute(who.client);
 }
 
-// You and your friends; whoever is in Quake Live comes first and can be joined.
-void Menu::profilePage(Rect q) {
+// You and your friends; whoever is in Quake Live comes first and can be joined. Your fighter stands between the two columns.
+void Menu::profilePage() {
     std::vector<SteamFriend> l;
     SteamFriend self;
     self.id = sh.steam->steamId();
@@ -186,45 +185,41 @@ void Menu::profilePage(Rect q) {
     self.online = self.playing = true;
     l.push_back(self);
     if (sh.people) for (auto& f : sh.people->friends()) l.push_back(std::move(f));
-    // friends on the left, whoever was picked on the right; when that is you, your fighter stands between them
-    q.w = std::min(q.w, 600.0f);
-    frost(q.x + q.w + 130, 150);
-    const Rect p = side();
-    ui.glass({p.x - 130, 0, ui.W - p.x + 130, ui.H}, {8, 10, 14, 140}, -120);
-    const Rect room{q.x + q.w + 60, kTop, p.x - q.x - q.w - 110, p.h};
+    head("Friends", {}, -1);
+    const Rect p = aside(), q{edge(), 168, 540, ui.H - 168 - kFoot};
+    wing(p.x - 50);
+    const Rect room{q.x + q.w + 40, kHead, p.x - q.x - q.w - 80, p.h};
     if (ui.hot(room) && ui.down) spin_ += (ui.mouse.x - turnFrom_) / ui.s * 0.35f;
     turnFrom_ = ui.mouse.x;
-    auto in = ui.enter(30, -24, 0);
-    const float y = title(q, "Friends", "") + 10, rh = 58;
-    const Rect lv{q.x, y, q.w, q.y + q.h - y};
+    auto in = ui.enter(40, -30, 0);
+    const float rh = 58;
     int sel = 0;
     for (size_t i = 0; i < l.size(); i++) if (l[i].id == friend_) sel = int(i);
-    if (listKeys(sel, int(l.size()), 507, rh, lv.h)) friend_ = l[size_t(sel)].id;
-    const float off = ui.scroll(lv, float(l.size()) * rh, 507);
-    ui.clip(lv);
+    if (listKeys(sel, int(l.size()), 507, rh, q.h)) friend_ = l[size_t(sel)].id;
+    const float off = ui.scroll({q.x, q.y, q.w + 12, q.h}, float(l.size()) * rh, 507);
+    ui.clip({0, q.y, q.x + q.w + 40, q.h});
+    ui.bar(9430, {0, float(sel) * rh, q.x + q.w + 10, rh}, q.y - off);
     bool joins = false;
-    auto show = [&](bool on) { for (size_t i = size_t(std::max(off / rh, 0.0f)); i < l.size(); i++) {
-        const Rect b{q.x, lv.y + float(i) * rh - off, q.w - 10, rh - 2};
-        if (b.y > lv.y + lv.h) break;
+    for (size_t i = size_t(std::max(off / rh, 0.0f)); i < l.size(); i++) {
+        const Rect b{0, q.y + float(i) * rh - off, q.x + q.w + 10, rh};
+        if (b.y > q.y + q.h) break;
         auto& f = l[i];
-        const auto r = ui.tone(b, on);
-        face({b.x + 7, b.y + 7, 40, 40}, f.id, "", false);
+        const auto r = ui.tone(b, int(i) == sel);
+        face({q.x, b.y + 8, 42, 42}, f.id, "", false);
         std::string what = !i ? "You" : f.playing ? "In Quake Live" : f.elsewhere ? "In another game" : f.online ? "Online" : "Offline";
         if (i && !f.server.empty()) for (auto& s : list_) if (s.address == f.server) what = stripColors(s.name);
         const float w = std::min(ui.width(Font::Body, 20, what), q.w * 0.45f);
-        ui.textFit(Font::Strong, kText, b.x + 62, b.y + 14, b.w - w - 100, sh.names ? sh.names->called(f.id, f.name) : f.name, f.online || r.on ? r.a : r.c);
-        ui.textFit(Font::Body, 20, b.x + b.w - 18 - w, b.y + 15, q.w * 0.45f, what, r.on ? r.b : i && f.playing ? good : r.c);
-        if (!on && ui.clicked(b)) {
+        ui.textFit(Font::Strong, kText, q.x + 58, b.y + 15, q.w - w - 110, sh.names ? sh.names->called(f.id, f.name) : f.name, f.online || r.on ? r.a : r.c);
+        ui.textFit(Font::Body, 20, q.x + q.w - 26 - w, b.y + 17, q.w * 0.45f, what, r.on ? r.b : i && f.playing ? good : r.c);
+        if (ui.clicked(b)) {
             joins = friend_ == f.id && ui.doubleClick;
             friend_ = f.id;
         }
-    } };
-    show(false);
-    Rect m = ui.glide(9430, {q.x, float(sel) * rh, q.w - 10, rh - 2});
-    m.y += lv.y - off;
-    ui.mark(m, show);
+    }
     ui.unclip();
-    const auto& f = l[size_t(sel)];
+    const SteamFriend f = l[size_t(sel)];
     if ((joins || (ui.key == "ENTER" && !ui.editing)) && sel && !f.server.empty()) { sh.connect(f.server); return; }
-    profilePane(side(), {f.id, f.name, "", -1, f.server});
+    keys({{"Esc", "Back"}});
+    if (page != Profile) return;
+    profilePane({p.x, 168, p.w, p.h + kHead - 168}, {f.id, f.name, "", -1, f.server});
 }

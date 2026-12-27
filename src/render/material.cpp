@@ -105,7 +105,9 @@ static bool decodeWic(const Bytes& f, Image& o) {
 
 bool decodeImage(const Bytes& f, std::string_view name, Image& o) {
     // trust content over extension
-    if (f.size() > 4 && ((f[0] == 0xff && f[1] == 0xd8) || (f[0] == 0x89 && f[1] == 'P'))) return decodeWic(f, o);
+    if (f.size() > 4 && ((f[0] == 0xff && f[1] == 0xd8) || (f[0] == 0x89 && f[1] == 'P') || (f[0] == 'B' && f[1] == 'M') || (f[0] == 'G' && f[1] == 'I' && f[2] == 'F')
+        || (f.size() > 12 && f[0] == 'R' && f[8] == 'W' && f[9] == 'E')))
+        return decodeWic(f, o);
     return decodeTga(f, o);
 }
 
