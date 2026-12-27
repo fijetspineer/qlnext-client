@@ -154,6 +154,28 @@ public:
         r.box(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), b);
     }
 
+    // The controls are one material at three temperatures: cold steel for what can be pressed, white hot for what is chosen,
+    // glowing for the one main action. Groove: where something lies or is written. Frame: the edge of a picture.
+    // warm: how much the mouse is on it, press: how much it is pressed, on: see plates.hlsl. shine: how far its light reaches.
+    enum Stuff { Steel, Groove, White, Hot, Frame };
+    static constexpr Color kSteel{19, 22, 28, 214}, kGroove{6, 7, 10, 186};
+    void lit(Rect q, Stuff stuff, float warm = 0, float press = 0, float on = 0, float shine = 0, Color fill = theme::clear, float cut = 0, int corners = 4) {
+        cover(q);
+        Plate p;
+        p.kind = int(stuff);
+        p.fill = fill.a ? fill : stuff == White ? theme::hi : stuff == Groove ? kGroove : kSteel;
+        p.cut = cut * s;
+        p.corners = corners;
+        p.on = on;
+        p.warm = warm;
+        p.press = press;
+        p.mouse = {mouse.x, mouse.y};
+        p.unit = s;
+        p.shine = shine * s;
+        p.seen = fade;
+        r.plate(px(q.x) + ox, px(q.y) + oy, pw(q.x, q.w), pw(q.y, q.h), p);
+    }
+
     void shadow(Rect q, float size, int strength) {
         Box b{seen({0, 0, 0, u8(strength)}), seen({0, 0, 0, u8(strength)}), theme::clear};
         b.soft = size * s;
@@ -188,10 +210,10 @@ public:
         return m;
     }
     // The marker, and once more what lies below it, dark: letters turn exactly where it covers them, also on its way.
-    // show(true) draws in dark whatever show(false) has drawn already.
-    template <class Show> void mark(Rect m, Show show) {
+    // show(true) draws in dark whatever show(false) has drawn already. glow: how much light it throws.
+    template <class Show> void mark(Rect m, Show show, float glow = 1) {
         if (m.w <= 0 || m.h <= 0) return;
-        box(m, theme::hi);
+        lit(m, White, hot(m) ? 1.0f : 0.0f, 0, glow, 26);
         clip(m);
         show(true);
         unclip();
@@ -238,15 +260,42 @@ public:
     Line row(Rect q, bool on) {
         const bool warm = hot(q);
         if (warm) touch(q);
-        if (on || warm) box(q, on ? theme::hi : theme::hover);
+        if (on) lit(q, White, warm ? 1.0f : 0.0f, 0, 0.6f, 22);
+        else if (warm) lit(q, Steel, 1, 0, 0, 0, {40, 45, 54, 120});
         return {on, warm, on ? theme::ink : theme::hi, on ? theme::ink : theme::dim, on ? theme::inkDim : theme::mute};
     }
     // The same for lists with a marker that glides, see mark(): once for what is there, once for what it covers.
     Line tone(Rect q, bool on) {
         const bool warm = hot(q);
         if (warm) touch(q);
-        if (!on && warm) box(q, theme::hover);
+        if (!on && warm) lit(q, Steel, 1, 0, 0, 0, {40, 45, 54, 120});
         return {on, warm, on ? theme::ink : theme::hi, on ? theme::ink : theme::dim, on ? theme::inkDim : theme::mute};
+    }
+
+    // Something to choose among others of its kind: a plate, white hot when it is the one. i: its own number.
+    Line tile(Rect q, bool on, int i, float glow = 0.6f) {
+        const bool warm = hot(q);
+        if (warm) touch(q);
+        const float t = anim(id("tile", scope ^ i * 7919), warm ? 1.0f : 0.0f, warm ? 26.0f : 70.0f);
+        if (on) lit(q, White, t, 0, glow, 20);
+        else lit(q, Steel, t);
+        return {on, warm, on ? theme::ink : theme::hi, on ? theme::ink : warm ? theme::hi : theme::dim, on ? theme::inkDim : theme::mute};
+    }
+    // The edge of a picture; the chosen one gets a second line and light around it.
+    void rim(Rect q, bool on, int i, bool plain = false) {   // plain: what is in it keeps its colour
+        const bool warm = hot(q);
+        const float t = anim(id("rim", scope ^ i * 7919), warm ? 1.0f : 0.0f, warm ? 26.0f : 70.0f), k = anim(id("rimon", scope ^ i * 7919), on ? 1.0f : 0.0f, 50);
+        lit(q, Frame, t, 0, k, 10 + 16 * k, {0, 0, 0, u8(plain ? 1 : 214)}, 0, -1);
+    }
+    // Light that rises from a line, softer to both sides.
+    void beam(Rect q, Color c) {
+        cover(q);
+        for (int k : {-1, 1}) {
+            Box b{seen(theme::a(c, 0)), seen(c), theme::clear};
+            b.fade = float(k) * q.w * 0.5f * s;
+            const float x = k < 0 ? q.x : q.x + q.w / 2;
+            r.box(px(x) + ox, px(q.y) + oy, pw(x, q.w / 2), pw(q.y, q.h), b);
+        }
     }
 
     void line(float x0, float y0, float x1, float y1, float w, Color c) {
@@ -298,6 +347,9 @@ public:
     int scope = 0;
     int spot(Rect q) const { return scope ? scope : int(q.x) * 4096 + int(q.y); }
 
+    // How much a control is pressed: at once with the click, and it fades when let go, like something that was hot.
+    float pressing(int i, bool now) { return anim(i, now ? 1.0f : 0.0f, now ? 0.1f : 110.0f); }
+
     // Eased value per control: exponential approach, so it is smooth at any frame rate and interruptible.
     float anim(int i, float target, float ms = 70) {
         auto [it, fresh] = anim_.try_emplace(i, target);
@@ -316,7 +368,7 @@ public:
     bool toggle(float right, float y, bool on);   // a switch, by its right edge; true when clicked
     int segments(Rect q, const std::vector<std::string>& opt, int sel);   // two or three ways to see a page
     void cap(float right, float y, std::string_view k, Color c, Color edge);   // a key, as it looks on the keyboard
-    int stepper(float right, float y, float w, const std::string& now);   // one of many: -1 and 1 for the arrows
+    int stepper(float right, float y, float w, const std::string& now, int at = -1, int n = 0);   // one of many: -1 and 1 for the arrows
     float choiceWidth(const std::vector<std::string>& opt) const;
     // options side by side as plain words, the chosen one marked; returns the clicked one or -1
     int choice(float x, float y, const std::vector<std::string>& opt, int sel, float maxW = 1e6f, float h = 34);

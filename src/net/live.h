@@ -30,6 +30,7 @@ public:
     std::function<InputSample(i64 now)> sampleInput;   // called on the command thread
     int commandRate = 250, packetRate = 125, packetDup = 1;
     float extraDelay = 0, viewAhead = -1;
+    std::atomic<i64> patience{15000000000LL};   // how long to knock at a server that does not answer
     std::string recordDir;   // every match goes there as a .dm_91.tmp
     bool recordAll = false;   // and stays; otherwise only after keepDemo
     bool keepDemo(const std::string& name = "");   // from joining on, not only from now
@@ -39,6 +40,7 @@ public:
     ~LiveClient();
     bool connect(const std::string& address, const std::string& userinfo, AuthTicket ticket);
     void disconnect(const std::string& why = "");
+    void identity(const std::string& userinfo) { std::lock_guard l(m_); userinfo_ = userinfo; }   // for the next attempt to get in
     void command(const std::string& reliable);   // "say hi", "team s", ...
     // central-directory CRCs per pk3, used to answer sv_pure. The answer goes out with loaded(), so packs that had to be
     // fetched first are in it.
@@ -58,6 +60,7 @@ public:
     }
 
     LinkState state() const { return state_; }
+    bool cutOff() const { return cut_; }   // the server or the way to it went away; nobody threw you out
     std::string message() const;
 
     std::string recording() const {
@@ -84,7 +87,7 @@ private:
     void writePacket(i64 now);
     void transmit(Bytes data);
     void sendRaw(const Bytes& b);
-    void fail(std::string why);
+    void fail(std::string why, bool cut = false);
     std::string refused_;   // what the server said instead of letting us in
     double flood_ = 0;
     i64 floodAt_ = 0;
@@ -95,6 +98,7 @@ private:
     void clockSample(i64 at, int serverTime);
 
     std::atomic<LinkState> state_{LinkState::Off};
+    std::atomic<bool> cut_{false};
     std::atomic<bool> hasEvents_{false};
     std::atomic<int> cmdSeq_{0};
     mutable std::mutex m_, demoM_;
@@ -149,5 +153,7 @@ private:
     friend struct ParserSink;
 };
 
+// "1.2.3.4:27960", "/connect 1.2.3.4:27960; password x" and "steam://connect/1.2.3.4:27960/x". False when there is no address.
+bool serverLink(const std::string& text, std::string& address, std::string& password);
 int pakChecksum(const Bytes& crcs);   // same value the server lists in sv_paks
 int pakPureChecksum(const Bytes& crcs, int feed);

@@ -4,6 +4,7 @@
 #include "net/people.h"
 #include "net/steam.h"
 #include "net/steam_call.h"
+#include <ctime>
 
 // ---- the public profile page -------------------------------------------------------------------------------------
 static std::string plainText(const std::string& s) {   // entities, tags and line breaks out
@@ -95,6 +96,85 @@ bool parseSteamProfile(const std::string& x, SteamProfile& o) {
     return any;
 }
 
+// A list of {"newname":"...","timechanged":"22 Mar, 2023 @ 1:30pm"}. Names are written by strangers, so they are read as what
+// they are, a text with escapes, and only what stands where a key belongs is a key.
+std::vector<SteamProfile::Past> parseSteamNames(const std::string& s, int year) {
+    std::vector<SteamProfile::Past> v;
+    auto utf8 = [](std::string& o, u32 c) {
+        if (c < 0x80) o += char(c);
+        else if (c < 0x800) { o += char(0xc0 | c >> 6); o += char(0x80 | (c & 63)); }
+        else if (c < 0x10000) { o += char(0xe0 | c >> 12); o += char(0x80 | (c >> 6 & 63)); o += char(0x80 | (c & 63)); }
+        else { o += char(0xf0 | c >> 18); o += char(0x80 | (c >> 12 & 63)); o += char(0x80 | (c >> 6 & 63)); o += char(0x80 | (c & 63)); }
+    };
+    std::string key;
+    bool value = false;
+    for (size_t i = 0; i < s.size() && v.size() < 32; i++) {
+        if (s[i] == '{') { v.emplace_back(); value = false; }
+        else if (s[i] == ':') value = true;
+        else if (s[i] == ',' || s[i] == '}') value = false;
+        if (s[i] != '"') continue;
+        std::string t;
+        for (i++; i < s.size() && s[i] != '"'; i++) {
+            if (s[i] != '\\') { t += s[i]; continue; }
+            if (++i >= s.size()) break;
+            if (s[i] == 'u' && i + 4 < s.size()) {
+                u32 c = u32(strtoul(s.substr(i + 1, 4).c_str(), nullptr, 16));
+                i += 4;
+                if (c >= 0xd800 && c < 0xdc00 && i + 6 < s.size() && s[i + 1] == '\\' && s[i + 2] == 'u') {   // one sign in two halves
+                    c = 0x10000 + ((c - 0xd800) << 10) + (u32(strtoul(s.substr(i + 3, 4).c_str(), nullptr, 16)) - 0xdc00);
+                    i += 6;
+                }
+                if (c >= 32 && c < 0x110000) utf8(t, c);
+            } else if (s[i] == '"' || s[i] == '\\' || s[i] == '/')
+                t += s[i];
+            else
+                t += ' ';
+        }
+        if (!value) { key = t; continue; }
+        if (v.empty()) continue;
+        if (key == "newname") v.back().name = t;
+        else if (key == "timechanged") {
+            tm d{};
+            char month[4] = {};
+            int in = year;
+            if (sscanf(t.c_str(), "%d %3s, %d", &d.tm_mday, month, &in) < 2) continue;
+            const std::string all = "JanFebMarAprMayJunJulAugSepOctNovDec";
+            const size_t m = all.find(month);
+            if (m == all.npos || m % 3) continue;
+            d.tm_mon = int(m / 3);
+            d.tm_year = in - 1900;
+            d.tm_hour = 12;
+            d.tm_isdst = -1;
+            v.back().at = std::max(i64(mktime(&d)), i64(0));
+        }
+    }
+    std::erase_if(v, [](auto& p) { return p.name.empty(); });
+    return v;
+}
+
+std::string SteamPeople::fetch(void* host, const std::wstring& path) {
+    std::string body;
+    HINTERNET q = host ? WinHttpOpenRequest(host, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+        WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+    if (!q) return body;
+    DWORD off = WINHTTP_DISABLE_COOKIES;
+    WinHttpSetOption(q, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof off);
+    { std::lock_guard l(m_); request_ = q; }
+    DWORD code = 0, n = sizeof code;
+    if (run_ && WinHttpSendRequest(q, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
+        && WinHttpReceiveResponse(q, nullptr)
+        && WinHttpQueryHeaders(q, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+            &code, &n, WINHTTP_NO_HEADER_INDEX) && code == 200) {
+        char b[8192];
+        DWORD got = 0;
+        while (run_ && body.size() < 512 * 1024 && WinHttpReadData(q, b, sizeof b, &got) && got) body.append(b, got);
+    }
+    std::lock_guard l(m_);
+    if (request_) WinHttpCloseHandle(q);   // otherwise stop() already did
+    request_ = nullptr;
+    return body;
+}
+
 void SteamPeople::webLoop() {
     const HINTERNET net = WinHttpOpen(L"qlnext", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
@@ -102,39 +182,34 @@ void SteamPeople::webLoop() {
     const HINTERNET host = net ? WinHttpConnect(net, L"steamcommunity.com", INTERNET_DEFAULT_HTTPS_PORT, 0) : nullptr;
     while (run_) {
         u64 id = 0;
+        bool names = false;
         {
             std::unique_lock l(m_);
-            webWake_.wait(l, [&] { return !run_ || !toLoad_.empty(); });
+            webWake_.wait(l, [&] { return !run_ || !toLoad_.empty() || !toName_.empty(); });
             if (!run_) break;
-            id = toLoad_.back();   // what was clicked last is what is being looked at
-            toLoad_.pop_back();
+            names = toLoad_.empty();   // the page itself comes first
+            auto& from = names ? toName_ : toLoad_;
+            id = from.back();   // what was clicked last is what is being looked at
+            from.pop_back();
         }
-        std::string body;
         // only the number of the profile is sent, no cookies and nothing about you
-        const std::wstring path = L"/profiles/" + std::to_wstring(id) + L"/?xml=1&l=english";
-        HINTERNET q = host ? WinHttpOpenRequest(host, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-            WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
-        if (q) {
-            DWORD off = WINHTTP_DISABLE_COOKIES;
-            WinHttpSetOption(q, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof off);
-            { std::lock_guard l(m_); request_ = q; }
-            DWORD code = 0, n = sizeof code;
-            if (run_ && WinHttpSendRequest(q, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
-                && WinHttpReceiveResponse(q, nullptr)
-                && WinHttpQueryHeaders(q, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                    &code, &n, WINHTTP_NO_HEADER_INDEX) && code == 200) {
-                char b[8192];
-                DWORD got = 0;
-                while (run_ && body.size() < 512 * 1024 && WinHttpReadData(q, b, sizeof b, &got) && got) body.append(b, got);
-            }
+        const std::wstring page0 = L"/profiles/" + std::to_wstring(id);
+        if (names) {
+            const time_t now = time(nullptr);
+            const tm* d = localtime(&now);
+            const int year = d ? d->tm_year + 1900 : 1970;
+            const std::string list = fetch(host, page0 + L"/ajaxaliases/?l=english");
             std::lock_guard l(m_);
-            if (request_) WinHttpCloseHandle(q);   // otherwise stop() already did
-            request_ = nullptr;
+            if (!list.empty()) pages_[id].p.past = parseSteamNames(list, year);
+            continue;
         }
+        const std::string body = fetch(host, page0 + L"/?xml=1&l=english");
         SteamProfile p;
         p.state = parseSteamProfile(body, p) && p.id == id ? SteamProfile::Ready : SteamProfile::Failed;
         std::lock_guard l(m_);
         auto& page = pages_[id];
+        if (p.state == SteamProfile::Ready) toName_.push_back(id);
+        p.past = page.p.past;
         if (p.state == SteamProfile::Ready || page.p.state != SteamProfile::Ready) page.p = std::move(p);
         page.p.id = id;
         page.at = nowNs();

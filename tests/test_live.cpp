@@ -3,6 +3,7 @@
 //   With pictures it looks at the nearest player and saves up to four, <pictures>0.png and on.
 //   test_live practice:<folder> <seconds> ...          start the client's own practice server and check its rules
 //   test_live practice-all:<folder> <seconds> ...      the same with every weapon, changing between them
+//   test_live practice-watch:<folder> 0 [pictures|-]   watch the bots there: fire goes on to the next one, jump lets go
 // QLNEXT_VIA=<ip:port> in the environment connects through a relay that adds delay, to see how prediction holds up.
 #include "game/cgame.h"
 #include "net/live.h"
@@ -98,7 +99,18 @@ int main(int argc, char** argv) {
         }
         return s;
     };
+    const std::string where = argv[1];
+    const bool watch = where.starts_with("practice-watch:");
+    std::atomic<int> held{0};   // for practice-watch: 1 fire, 2 upwards without the button, 4 jump
     c.sampleInput = sample;
+    if (watch) c.sampleInput = [&](i64) {
+        InputSample s;
+        const int h = held;
+        s.angles = {5, 40, 0};
+        s.up = h & 6 ? 127 : 0;
+        s.buttons = (h & 1 ? BUTTON_ATTACK : 0) | (h & 4 ? BUTTON_JUMP : 0) | (h ? BUTTON_ANY : 0);
+        return s;
+    };
     if (argc > 5) c.viewAhead = float(atof(argv[5]));
     std::atomic<bool> typing{true};
     std::thread keys([&] {
@@ -115,8 +127,7 @@ int main(int argc, char** argv) {
     tk.steamId = 76561197960265729ull;
     tk.ticket.assign(64, 0);
     PracticeServer own;
-    const std::string where = argv[1];
-    const bool all = where.starts_with("practice-all:"), practice = all || where.starts_with("practice:");
+    const bool all = where.starts_with("practice-all:"), practice = all || watch || where.starts_with("practice:");
     if (std::string why; practice && !own.start(ql, where.substr(where.find(':') + 1), all ? "campgrounds" : "aerowalk",
         all ? 2 : 7, all ? 1 : 3, !all, why)) {
         logf("FAIL %s", why.c_str());
@@ -133,17 +144,72 @@ int main(int argc, char** argv) {
     } stopKeys{typing, keys};
     const char* via = getenv("QLNEXT_VIA");
     if (!c.connect(via ? via : practice ? PracticeServer::kAddress : where,
-        "\\name\\qlnext-test\\rate\\25000\\model\\sarge\\headmodel\\sarge\\handicap\\100\\color1\\7\\color2\\25\\snaps\\40", tk)) {
+        "\\name\\qlnext-test\\rate\\25000\\model\\sarge\\headmodel\\sarge\\handicap\\" + std::string(watch ? "80" : "100") + "\\color1\\7\\color2\\25\\snaps\\40", tk)) {
         logf("FAIL %s", c.message().c_str());
         return 1;
     }
     std::deque<std::string> trail;
     int dump = 0, dumps = 0, small = 0;
-    int aimJumps = 0, turned = 0, shakes = 0, lastDelta = 0;
+    int aimJumps = 0, turned = 0, shakes = 0, lastDelta = 0, lastFlags = 0;
     Vec3 lastF, lastO, lastMv, lastBody;
     Feed f;
     f.g = &g;
     f.c = &c;
+    if (watch) {
+        con.set("cg_hudStyle", "1");
+        auto run = [&](double ms) {
+            for (const i64 end = nowNs() + i64(ms * 1e6); nowNs() < end && c.state() != LinkState::Off; sleepUntilNs(nowNs() + 4000000)) {
+                c.drain(f, f.gs);
+                if (!g.ready() || c.state() != LinkState::Active) continue;
+                g.net.live = g.net.ownServer = true;
+                g.input.predict = true;
+                g.input.rawAngles = {5, 40, 0};
+                const double t = c.serverTime(nowNs());
+                g.input.cmds = c.commandsAfter(g.newestTime() > 0 ? int(g.newestTime()) - 1000 : 0, &g.input.subMs);
+                g.render(t, 4);
+                r.endFrame();
+            }
+        };
+        auto press = [&](int what) { held = what; c.wake(); run(120); held = 0; c.wake(); run(700); };
+        auto on = [&] { return bool(f.now.ps.pm_flags & 4096); };
+        for (int i = 0; i < 60 && !(g.ready() && c.state() == LinkState::Active && f.snaps > 20); i++) run(500);
+        auto playing = [&] { int n = 0; for (auto& p : g.roster()) n += p.team != 3; return n; };
+        for (int i = 0; i < 60 && playing() < 3; i++) run(500);   // until some bots are in
+        run(1500);
+        int bad = 0;
+        auto check = [&](bool ok, const std::string& what) { logf("%s %s", ok ? "ok  " : "FAIL", what.c_str()); bad += !ok; };
+        check(!on() && f.now.ps.pm_type == PM_SPECTATOR, "a spectator starts out flying");
+        press(1);
+        const int first = f.now.ps.clientNum;
+        check(on(), strf("fire follows a player (%d)", first));
+        if (!pictures.empty()) r.capture(pictures + "full.png");
+        con.set("cg_hudStyle", "0");
+        run(60);
+        if (!pictures.empty()) r.capture(pictures + "simple.png");
+        press(1);
+        check(on() && f.now.ps.clientNum != first, strf("fire again goes on to the next one (%d)", f.now.ps.clientNum));
+        press(2);
+        check(on(), "going up alone does not let go, which is all this client used to send");
+        const Vec3 seen = g.view().origin;
+        const int own = f.gs.clientNum;
+        held = 4;
+        c.wake();
+        run(120);
+        const Vec3 after = g.view().origin;
+        held = 0;
+        c.wake();
+        run(700);
+        check(!on() && f.now.ps.pm_type == PM_SPECTATOR && f.now.ps.clientNum == own, "jump lets go");
+        check(length(after - seen) < 160, strf("and the view stays where it was (%.0f units away)", double(length(after - seen))));
+        press(1);
+        check(on(), "fire follows somebody again");
+        for (auto& p : g.roster()) if (p.client == own) check(p.handicap == 80, strf("a handicap of 80 is known by this server's numbers (%s)", infoValue(f.gs.cs[size_t(529 + own)], "hc").c_str()));
+        typing = false;
+        keys.join();
+        c.disconnect();
+        logf(bad ? "WATCH: FAILED" : "WATCH: passed");
+        return bad;
+    }
     double secs = atof(argv[2]), fps = argc > 4 ? atof(argv[4]) : 240;
     std::string last;
     bool joined = false;
@@ -157,7 +223,9 @@ int main(int argc, char** argv) {
     std::vector<float> stepv;
     LinkState ls = LinkState::Off;
     while (nsToMs(nowNs() - t0) < secs * 1000) {
-        i64 fs0 = nowNs();
+        static i64 lastFrame = 0, thisFrame = 0;
+        lastFrame = std::exchange(thisFrame, nowNs());
+        const i64 fs0 = thisFrame;
         c.drain(f, f.gs);
         if (c.state() != ls) {
             ls = c.state();
@@ -220,7 +288,7 @@ int main(int argc, char** argv) {
                 if (frames > 2) {
                     float turn = rad2deg(std::acos(std::clamp(dot(f, lastF), -1.0f, 1.0f)));
                     const PlayerState* sp = g.playerState();
-                    if (turn > 3) {
+                    if (turn > 3 + 0.09f * float(nsToMs(fs0 - lastFrame))) {   // the mouse goes on turning while a frame is late
                         if (sp->delta_angles[1] != lastDelta) {
                             turned++;
                             logf("  view turned %.0f degrees by the server at t %.1f (spawn %d, health %d)",
@@ -242,7 +310,10 @@ int main(int argc, char** argv) {
                     }
                     if (length(mv) > 0.4f && length(lastMv) > 0.4f && dot(mv, lastMv) < 0) {
                         const float big = std::max(length(mv), length(lastMv));
-                        if (big > 2.5f && big < 200)
+                        // a teleporter or a jump pad on the way moves the view, too, and is no fault
+                        const PlayerState* p = g.playerState();
+                        const bool sent = (p->eFlags ^ lastFlags) & 4 || std::fabs(p->velocity.z) > 320 || g.lastError > 60;
+                        if (big > 2.5f && big < 200 && !sent)
                             shakes++;
                         else
                             small++;
@@ -255,6 +326,7 @@ int main(int argc, char** argv) {
                     }
                     lastMv = mv;
                 }
+                if (g.playerState()) lastFlags = g.playerState()->eFlags;
                 lastF = f;
                 lastO = o;
                 if (g.playerState()) lastBody = g.playerState()->origin;

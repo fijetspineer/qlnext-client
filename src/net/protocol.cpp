@@ -419,7 +419,7 @@ void Msg::writeBits(i32 value, int bits) {
 
 void Msg::writeString(std::string_view s, int cap) {
     if (int(s.size()) >= cap) s = {};
-    for (char c : s) writeByte(u8(c) > 127 || c == '%' ? '.' : c);
+    for (char c : s) writeByte(c == '%' ? '.' : u8(c));   // the rest goes out as it is, like in the original (0x4d4e60): names and chat are UTF-8
     writeByte(0);
 }
 
@@ -559,12 +559,12 @@ bool ServerMessageParser::parse(Msg& m, int messageNum, MessageSink& sink) {
             if (seq > serverCommandSequence) {
                 serverCommandSequence = seq;
                 raw_[size_t(seq & (kMaxReliable - 1))] = s;
-                if (s.starts_with("bcs")) {   // bcs0 starts, bcs1 continues, bcs2 finishes a long configstring
+                if (s.starts_with("bcs") && s.size() > 5) {   // bcs0 starts, bcs1 continues, bcs2 finishes a long configstring
                     size_t q = s.find('"'), e = s.rfind('"');
                     std::string part = q != s.npos && e > q ? s.substr(q + 1, e - q - 1) : "";
                     if (s[3] == '0')
                         big_ = "cs " + s.substr(5, q == s.npos ? 0 : q - 5) + "\"" + part;
-                    else
+                    else if (big_.size() < 1u << 17)   // one that never ends must not fill the memory
                         big_ += part;
                     if (s[3] == '2') { big_ += '"'; sink.onServerCommand(seq, big_); }
                 } else

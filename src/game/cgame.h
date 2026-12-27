@@ -10,6 +10,7 @@
 #include "game/crosshair.h"
 #include "game/aim.h"
 #include "game/decals.h"
+#include "game/names.h"
 #include "game/predict.h"
 #include "ui/ui.h"
 #include <utility>
@@ -27,7 +28,7 @@ enum Weapon {
 };
 enum Team { TEAM_FREE, TEAM_RED, TEAM_BLUE, TEAM_SPEC };
 enum ConfigIndex { CS_SERVERINFO = 0, CS_SYSTEMINFO = 1, CS_WARMUP = 5, CS_SCORES1 = 6, CS_SCORES2 = 7, CS_VOTE_TIME = 8, CS_VOTE_STRING, CS_VOTE_YES, CS_VOTE_NO,
-    CS_LEVEL_START = 13, CS_MODELS = 17, CS_SOUNDS = 273, CS_PLAYERS = 529, CS_LOCATIONS = 593, CS_ROUND = 661,
+    CS_LEVEL_START = 13, CS_MESSAGE = 3, CS_MODELS = 17, CS_SOUNDS = 273, CS_PLAYERS = 529, CS_LOCATIONS = 593, CS_FIRST = 659, CS_SECOND, CS_ROUND,
     CS_PMOVE = 681 };
 constexpr u32 EF_DEAD = 1, EF_TELEPORT = 4, EF_NODRAW = 0x80, EF_FIRING = 0x100;
 // what a player wears, as bits of EntityState::powerups
@@ -45,8 +46,9 @@ struct RosterLine {
     std::string name;
     int team = 0, score = 0, ping = -1;
     bool self = false;
+    int handicap = 100;
     u64 steam = 0;
-    std::string model;
+    std::string model, real;   // real: the name they go by here, when name is your alias for them
 };
 struct ScoreLine {
     int client = -1, score = 0, ping = 0, time = 0, kills = 0, deaths = 0, accuracy = 0, damage = 0;
@@ -54,6 +56,9 @@ struct ScoreLine {
 };
 
 void registerGameVars(Console& con);   // before the settings are read
+std::string raceTime(int ms);
+// A line cut at its spaces into as many as it needs, each in the colour the one before ended with.
+std::vector<std::string> textRows(const Ui& u, Font f, float size, const std::string& s, float width);
 
 // The parts of the HUD that can be moved. Names and order in hud_layout.cpp.
 enum HudPart {
@@ -88,6 +93,7 @@ public:
     int doneCommand() const { return snaps_.empty() ? 0 : snaps_.back().ps.commandTime; }   // the server has used it
     const PlayerState* playerState() const { return haveState_ ? &pred_ : nullptr; }   // stays valid between frames
     bool showScores = false, showChat = false;
+    int chatBack = 0;   // lines of the chat to go back, while it is open
     int weaponSelect = 0;
     float zoom = 0;
     bool zooming = false;
@@ -127,10 +133,12 @@ public:
     int underBeam() const { return shotTarget(aimEye_, aimDir_, 768); }   // whom a lightning beam would touch in this picture
     int facing() const;   // who the player is fighting or looking at, -1 nobody
     bool hidden = false;   // keep playing, but let the preview draw this frame
+    Names* names = nullptr;   // the aliases you gave people
     std::function<int(u64 steam, bool large)> pictureOf;   // a material with somebody's Steam picture, below 0 while there is none
     bool attention = false;   // a match is starting, it is your turn, or somebody said your name
     int wantWeapon = 0;   // just picked up, and cg_autoswitch asks for it
     std::function<void(const Console::Args&)> appCommand;   // from the server, for the program and not the game
+    int watchable() const;   // whom you fly up to: a shot follows that one instead of the next in the list. -1 nobody
     int lookingAt() const { return crossClient_ >= 0 && now_ >= crossTime_ && now_ - crossTime_ < 1000 ? crossClient_ : -1; }
     int lastAttacker() const;
     std::string nameOf(int client) const { return client >= 0 && client < 64 ? clients_[size_t(client)].name : ""; }
@@ -185,7 +193,7 @@ public:
     // What the player set for the weapon in hand.
     struct WeaponTune { float sens = 1, fov = 0, zoomFov = 0; std::string crosshair; };
     WeaponTune tune() const;
-    int weaponInHand() const { return net.live && weaponSelect ? weaponSelect : pred_.weapon; }
+    int weaponInHand() const { return net.live && weaponSelect && !(pred_.pm_flags & PMF_FOLLOW) ? weaponSelect : pred_.weapon; }   // or theirs, while you watch
 private:
     struct Lerp {
         int anim = -1;
@@ -234,8 +242,10 @@ private:
     };
     struct Client {
         bool valid = false;
-        std::string name, model, head;
+        std::string name, real, clan, model, head;   // name: what is shown, real: what the server says
+        bool called = false, ready = false;   // called: shown by your alias. ready: for the match to begin
         int team = 0, c1 = 7, c2 = 7;
+        int handicap = 100;
         u64 steam = 0;
     };
     struct Fx {
@@ -420,6 +430,9 @@ private:
     std::array<Rect, HUD_PARTS> boxes_[3]{};   // what each covers at its usual place: in the game, on the settings page, in the editor
     std::array<bool, HUD_PARTS> seen_{};
     int canvas_ = 0, part_ = 0;
+    bool watching_ = false;
+    double watchingAt_ = 0;
+    std::string watchHint(double t), handicapLine() const;   // empty when there is nothing to say
     Vec2 origin_, unit_{1, 1};   // unit: pixels for a move by one
     Rect extent_;
     u64 movesRev_ = 0;
@@ -429,6 +442,8 @@ private:
     void hudSimpleName(double t);
     void hudSimpleMessages(double t);
     std::string noticeLine(double t), voteLine(double t);
+    std::string scoreText(int score) const;   // in a race it is a time
+    std::string placed(int configstring, const char* otherwise) const;   // who is first or second, as the server says
     // hud_extra.cpp
     void hudExtra(double t, bool playing);   // low ammunition, race times, the damage flash
     void hudMapVote(double t);
@@ -441,7 +456,7 @@ private:
     double killerAt_ = -1;
     int killer_ = -1;
     double fps_ = 0, hurtByAt_ = -1e9;
-    int hurtBy_ = -1, hurtEvent_ = 0, hudLimit_ = 0;
+    int hurtBy_ = -1, hurtEvent_ = 0, hurtOf_ = -1, hudLimit_ = 0;
     void hudNames(double t);
     void hudTeam(double t);
     void hudItems(double t);
@@ -546,7 +561,9 @@ private:
     std::vector<ScoreLine> scores_;
     int crossClient_ = -1;
     double crossTime_ = -1e9;
-    u32 hitboxEdits_ = 0;
+    u32 hitboxEdits_ = 0, nameEdits_ = 0;
+    void nameClient(Client& c);
+    std::string withAlias(std::string s, int who) const;
     float hudScale_ = 1;
     std::vector<float> speeds_;   // of the last five seconds
     double speedAt_ = 0;

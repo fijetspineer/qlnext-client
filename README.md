@@ -19,8 +19,9 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 - 35 ready-made looks without beams, and one click back to your own
 - audio presets, for example only footsteps, pain and your hit sound
 - Steam pictures in the scoreboard, profiles of the people you play with, and your friends' servers
+- the names somebody has used before, and your own alias for them
 - announcer, votes, countdowns and medals like in Quake Live, with your own settings for them
-- gets the maps a server needs from the Steam Workshop before you join
+- gets the maps a server needs from the Steam Workshop before you join, and gets you back in after a server restart
 - flags, power-ups, wall marks, race times and the vote for the next map like in Quake Live
 - outlines on players and map corners, maps that fade into the distance, every player model
 - takes over your Quake Live config and binds

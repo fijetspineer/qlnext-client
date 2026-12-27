@@ -67,10 +67,10 @@ const std::vector<MapStyle> kSoundStyles = {
     {"Standard", "Everything at its normal volume.",
         "s_weapons 1;s_enemyWeapons 1;s_beamHum 1;s_steps 1;s_voices 1;s_items 1;s_ambient 1;s_other 1;cg_announcer 1;cg_isolate 1;"
         "cg_lowAmmoWarningSound 1;cg_buzzerSound 1"},
-    {"LG Focus", "Only footsteps, pain voices and your hit sound.",
+    {"LG Focus", "Only steps, pain and your hit sound.",
         "s_weapons 0;s_enemyWeapons 0;s_beamHum 0;s_steps 1.3;s_voices 1;s_items 0;s_ambient 0;s_other 0;cg_announcer 0;cg_isolate 1;"
         "cg_lowAmmoWarningSound 0;cg_buzzerSound 0"},
-    {"LG Duel", "Your opponent's steps, voice and a quiet beam. Nobody else.",
+    {"LG Duel", "Only your opponent, with a quiet beam.",
         "s_weapons 0.2;s_enemyWeapons 0.45;s_beamHum 0.1;s_steps 1.5;s_voices 1;s_items 0;s_ambient 0;s_other 0.3;cg_announcer 0;cg_isolate 2;"
         "cg_lowAmmoWarningSound 0;cg_buzzerSound 1"},
     {"Footsteps First", "Steps twice as loud, weapons and items turned down.",

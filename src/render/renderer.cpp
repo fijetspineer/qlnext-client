@@ -7,6 +7,7 @@
 #include "render/font.h"
 #include "render/glyphs.h"
 #include "shaders.gen.h"
+#include "plates.gen.h"
 #include <windows.h>
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
@@ -193,9 +194,9 @@ struct Renderer::Impl {
     bool sceneDrawn = false;
     bool staged = false, frosted = false;   // the scene of the menu is up; something of glass is on the screen
     Showroom showroom;
-    Ref<ID3D11VertexShader> vsLaid[2], vsWorld, vsWorldStatic, vsDepth, vsCandyBaked, vsModel, vsPoly, vsUi, vsFull, vsRects, vsEdge, vsMegaBake;
+    Ref<ID3D11VertexShader> vsLaid[2], vsWorld, vsWorldStatic, vsDepth, vsCandyBaked, vsModel, vsPoly, vsUi, vsLit, vsFull, vsRects, vsEdge, vsMegaBake;
     Ref<ID3D11PixelShader> psStage[4], psPlayerStyled[2], psSolid[32], psCandyTrivial, psSky[2], psSkyView[4], psMaterial[8], psLaid[32], psSwatch, psEdge[2], psOutline[4],
-        psMaskResolve, psUi, psPost, psPostMs, psFinish, psBright, psBrightMs, psBlur,
+        psMaskResolve, psUi, psLit, psPost, psPostMs, psFinish, psBright, psBrightMs, psBlur,
         psMegaBake[2], psMegaDilate, psMegaSolid[4], psCmaaBlend;
     struct Waiting {   // a view that is worked out but not sent yet
         bool any = false, world, lined, solidFast, plainPicture, skyOnly;
@@ -897,12 +898,14 @@ struct Renderer::Impl {
         vs(kVsModel[0], vsModel);
         vs(kVsPoly[0], vsPoly);
         vs(kVsUi[0], vsUi);
+        vs(kVsLit[0], vsLit);
         vs(kVsFull[0], vsFull);
         vs(kVsRects[0], vsRects);
         vs(kVsEdge[0], vsEdge);
         vs(kVsMegaBake[0], vsMegaBake);
         ps(kPsMaskResolve[0], psMaskResolve);
         ps(kPsUi[0], psUi);
+        ps(kPsLit[0], psLit);
         ps(kPsPost[0], psPost);
         ps(kPsPostMs[0], psPostMs);
         ps(kPsFinish[0], psFinish);
@@ -2687,6 +2690,12 @@ bool Renderer::init(void* hwnd, int w, int h, const Vfs* fs, const MaterialLib* 
     return true;
 }
 
+void Renderer::freshText() {
+    if (d->glyphs.used() < 0.5f) return;
+    d->glyphs.restart();
+    d->glyphs.prewarm(d->h);
+}
+
 void Renderer::resize(int w, int h) {
     if (w <= 0 || h <= 0 || (w == d->w && h == d->h)) return;
     const bool hChanged = h != d->h;
@@ -3709,7 +3718,7 @@ void Renderer::submitView() {
 }
 
 // ---- 2D -------------------------------------------------------------------------------------------------
-enum { T_SDF = -1, T_GLYPH = -2, T_GLASS = -3 };
+enum { T_SDF = -1, T_GLYPH = -2, T_GLASS = -3, T_LIT = -4 };   // T_LIT: with a shader of its own
 enum { M_IMAGE = 0, M_SDF = 1, M_GLYPH = 2, M_BOX = 3, M_BOXH = 4, M_RING = 6, M_GLASS = 7 };
 
 static void pushUi(auto& g, int tex, const UiItem& v) {
@@ -3719,8 +3728,8 @@ static void pushUi(auto& g, int tex, const UiItem& v) {
     g.ui.push_back(v);
     auto* r = g.uiRuns.empty() ? nullptr : &g.uiRuns.back();
     // Boxes and rings need no texture, so they join whatever batch is open.
-    if (r && !memcmp(&r->clip, &c, sizeof c) && (r->tex == tex || tex == 0)) { r->count += u32(n); return; }
-    if (r && !memcmp(&r->clip, &c, sizeof c) && r->tex == 0) {
+    if (r && !memcmp(&r->clip, &c, sizeof c) && (r->tex == tex || (tex == 0 && r->tex != T_LIT))) { r->count += u32(n); return; }
+    if (r && !memcmp(&r->clip, &c, sizeof c) && r->tex == 0 && tex != T_LIT) {
         r->tex = tex;
         r->count += u32(n);
         return;
@@ -3752,6 +3761,14 @@ void Renderer::box(float x, float y, float w, float h, const Box& b) {
         v.mode = M_BOX;
         pushUi(*d, 0, v);
     }
+}
+
+void Renderer::plate(float x, float y, float w, float h, const Plate& p) {
+    if (w <= 0 || h <= 0 || p.seen <= 0) return;
+    const float cx = x + w / 2, cy = y + h / 2;
+    if (p.kind < 2) d->frosted = true;   // only steel and grooves let through what is behind them
+    pushUi(*d, T_LIT, {cx, cy, w / 2 + 1 + p.shine, h / 2 + 1 + p.shine, 1, 0, 2 / float(d->w), 2 / float(d->h), p.mouse.x - cx, p.mouse.y - cy, p.warm, p.press,
+        {w / 2, h / 2, p.unit, p.shine}, p.fill, p.fill, float(std::fmod(nsToMs(nowNs()) * 0.001, 3600.0)), float(p.kind), {p.cut, float(p.corners), p.on, p.seen}});
 }
 
 void Renderer::image(float x, float y, float w, float h, int m, Color c, float r, float u0, float v0, float u1,
@@ -4140,8 +4157,13 @@ void Renderer::endFrame() {
         b.dst = Blend::InvSrcAlpha;
         c->OMSetBlendState(g.blend(b), nullptr, ~0u);
         c->RSSetState(g.rasterUi.p);
-        for (auto& r : g.uiRuns) {
-            ID3D11ShaderResourceView* s = r.tex == T_GLASS ? frost : r.tex == T_SDF ? g.font.srv.p : r.tex == T_GLYPH ? g.glyphSrv.p
+        for (bool was = false; auto& r : g.uiRuns) {
+            if (const bool lit = r.tex == T_LIT; lit != was) {
+                was = lit;
+                c->VSSetShader(lit ? g.vsLit.p : g.vsUi.p, nullptr, 0);
+                c->PSSetShader(lit ? g.psLit.p : g.psUi.p, nullptr, 0);
+            }
+            ID3D11ShaderResourceView* s = r.tex == T_GLASS || r.tex == T_LIT ? frost : r.tex == T_SDF ? g.font.srv.p : r.tex == T_GLYPH ? g.glyphSrv.p
                 : g.textures[size_t(r.tex)].srv.p;
             c->PSSetShaderResources(0, 1, &s);
             c->RSSetScissorRects(1, &r.clip);

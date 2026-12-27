@@ -14,7 +14,8 @@ struct LgFight {
     int won = 0;
     bool aimed = false;
     float behind = 0, high = 0;
-    int react = 0;
+    int react = 0;   // from older fights: it counted your own turns as well, so it is kept but never shown
+    int answer = 0;   // ms until your aim follows what they do, 0 unknown
     // the other side: hits are what reached you, shots a guess from how long they fired
     int theirHits = 0;
     float theirShots = 0;

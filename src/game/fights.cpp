@@ -7,14 +7,14 @@
 static constexpr int kQuietMs = 3000, kMinShots = 15;
 
 static const char* kHead =
-    "time,map,opponent,shots,hits,dealt,taken,streak,mirror,anti,seconds,won,aimed,behind,high,react,demo,at,theirhits,theirshots,turns,strafe,evenness,follow,steam\n";
+    "time,map,opponent,shots,hits,dealt,taken,streak,mirror,anti,seconds,won,aimed,behind,high,react,demo,at,theirhits,theirshots,turns,strafe,evenness,follow,steam,answer\n";
 
 static std::string row(const LgFight& x) {
-    return strf("%lld,%s,%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.1f,%d,%d,%.1f,%.1f,%d,%s,%d,%d,%.0f,%d,%d,%.2f,%.2f,%llu\n", static_cast<long long>(x.when),
+    return strf("%lld,%s,%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.1f,%d,%d,%.1f,%.1f,%d,%s,%d,%d,%.0f,%d,%d,%.2f,%.2f,%llu,%d\n", static_cast<long long>(x.when),
         x.map.c_str(), x.opponent.c_str(), x.shots, x.hits, x.dealt, x.taken, x.streak, double(x.mirror),
         double(x.anti), double(x.seconds), x.won, int(x.aimed), double(x.behind), double(x.high), x.react,
         x.demo.c_str(), x.at, x.theirHits, double(x.theirShots), x.turns, x.strafe, double(x.evenness), double(x.follow),
-        static_cast<unsigned long long>(x.steam));
+        static_cast<unsigned long long>(x.steam), x.answer);
 }
 
 void FightTracker::rewrite() {   // written next to the old file first, so a crash cannot lose anything
@@ -83,6 +83,7 @@ void FightTracker::load() {
             x.follow = float(atof(c[23].c_str()));
         }
         if (c.size() >= 25) x.steam = strtoull(c[24].c_str(), nullptr, 10);
+        if (c.size() >= 26) x.answer = atoi(c[25].c_str());
         if (x.shots > 0 && x.hits >= 0 && x.hits <= x.shots) log_.push_back(x);
     }
 }
@@ -157,16 +158,7 @@ void FightTracker::dodging() {
 std::vector<std::string> dodgeAdvice(const LgFight& f) {
     std::vector<std::string> v;
     if (f.turns < 6) return v;
-    if (f.strafe < 230)
-        v.push_back(strf("You turn every %d ms. Strafes that short hardly move you, so the beam can stay where it is.", f.strafe));
-    else if (f.strafe > 800)
-        v.push_back(strf("You go the same way for %d ms at a time. That is long enough to track.", f.strafe));
-    else
-        v.push_back(strf("You turn every %d ms, a good length.", f.strafe));
-    if (f.evenness < 0.35f)
-        v.push_back("Your rhythm is even, so it can be learned. Mix short and long strafes.");
-    else
-        v.push_back("Your rhythm is hard to predict.");
+    v.push_back(strf("You turn every %d ms%s", f.strafe, f.evenness < 0.35f ? ", nearly always the same. Mix short and long strafes." : "."));
     if (f.follow > 0.35f)
         v.push_back(strf("%.0f%% of your turns only answer your opponent's. Start more of them yourself.", 100 * double(f.follow)));
     return v;
@@ -255,7 +247,7 @@ void FightTracker::step(const Step& s, bool record) {
     now.shots += s.shots;
     now.hits += hits;
     now.dealt += s.damage;
-    now.taken += s.taken;
+    if (s.attacker < 0 || s.attacker == opponent_) now.taken += s.taken;   // what a third one does is not part of it
     now.theirHits += s.theirHits;
     now.theirShots += s.theirShots;
     now.streak = std::max(now.streak, best);

@@ -210,6 +210,7 @@ int main(int argc, char** argv) {
                 logf("ok           theirs %d/%.0f %.0f%%, %d turns, every %d ms, evenness %.2f, answering %.2f", x.theirHits, double(x.theirShots),
                     double(x.theirAccuracy()), x.turns, x.strafe, double(x.evenness), double(x.follow));
                 for (auto& s : dodgeAdvice(x)) logf("ok           %s", s.c_str());
+                if (g.lastAim.ok) for (auto& s : aimAdvice(g.lastAim)) logf("ok           %s", s.c_str());
             }
             r.endFrame();
             if (auto i = f.own.find(int(t)); truth && i != f.own.end() && i != f.own.begin()) {

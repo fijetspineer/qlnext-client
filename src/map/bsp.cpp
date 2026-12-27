@@ -126,7 +126,7 @@ bool Map::load(const Vfs& fs, const std::string& path) {
         }
         MapSurface o{
             s.shader,
-            s.fog,
+            s.fog >= 0 && size_t(s.fog) < fogs.size() ? s.fog : -1,
             s.lightmap,
             u32(indexes.size()),
             0,
@@ -160,7 +160,20 @@ bool Map::load(const Vfs& fs, const std::string& path) {
             r.maxs = vmax(r.maxs, verts[k].pos);
         }
     }
+    // Lists that point outside of what the file has count as empty, and whole maps that cannot be walked through are refused.
+    auto within = [](int first, int& n, size_t all) { if (first < 0 || n < 0 || size_t(first) + size_t(n) > all) n = 0; };
+    for (int& s : leafSurfs_) if (size_t(s) >= surfaces.size()) { error = "bad leaf"; return false; }
+    for (int& b : leafBrushes_) if (size_t(b) >= brushes_.size()) { error = "bad leaf"; return false; }
+    for (auto& n : nodes_)
+        for (int c : n.child)
+            if (size_t(n.plane) >= planes_.size() || (c >= 0 ? size_t(c) >= nodes_.size() : size_t(-(c + 1)) >= leafs_.size())) {
+                error = "bad node";
+                return false;
+            }
     for (auto& l : leafs_) {
+        if (l.area > 255) l.area = -1;   // the server's list of closed doors has room for 256
+        within(l.firstSurf, l.numSurfs, leafSurfs_.size());
+        within(l.firstBrush, l.numBrushes, leafBrushes_.size());
         l.firstPatch = int(leafPatches_.size());
         for (int k = 0; k < l.numSurfs; k++) {
             int s = leafSurfs_[size_t(l.firstSurf + k)];
@@ -177,6 +190,10 @@ bool Map::load(const Vfs& fs, const std::string& path) {
             m.firstBrush,
             m.numBrushes
         });
+        within(m.firstSurf, m.numSurfs, surfaces.size());
+        within(m.firstBrush, m.numBrushes, brushes_.size());
+        models.back().numSurfaces = m.numSurfs;
+        models.back().numBrushes = m.numBrushes;
         // each inline model behaves like one leaf
         Leaf l{0, 0, 0, 0, int(leafBrushes_.size()), m.numBrushes, int(leafPatches_.size()), 0};
         if (models.size() > 1) {
@@ -210,7 +227,7 @@ bool Map::load(const Vfs& fs, const std::string& path) {
     if (L[L_VIS].len > 8) {
         i32 h[2];
         memcpy(h, &d[size_t(L[L_VIS].ofs)], 8);
-        if (i64(h[0]) * h[1] + 8 <= L[L_VIS].len) {
+        if (h[0] >= numClusters_ && h[1] >= (h[0] + 7) / 8 && i64(h[0]) * h[1] + 8 <= L[L_VIS].len) {   // or everything is visible
             numClusters_ = h[0];
             clusterBytes_ = h[1];
             vis_.assign(&d[size_t(L[L_VIS].ofs) + 8], &d[size_t(L[L_VIS].ofs) + 8] + size_t(h[0]) * size_t(h[1]));

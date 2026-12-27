@@ -36,6 +36,20 @@ public:
         for (float sz : {25.0f, 26.0f, 36.0f}) warm(Font::Title, sz, 32u, 126u);
     }
 
+    float used() const { return float(y_) / float(kSize); }
+
+    void restart() {   // whatever is shown comes back letter by letter
+        map_.clear();
+        for (auto& p : pages_) p->known.fill(false);
+        for (auto& e : fast_) e.key = ~0ull;
+        x_ = y_ = 1;
+        row_ = 0;
+        std::fill(px.begin(), px.end(), u8(0));
+        y0 = 0;
+        y1 = kSize;
+        dirty = true;
+    }
+
     ~GlyphCache() {
         for (auto& [k, f] : faces_) for (HFONT h : f.h) if (h) DeleteObject(h);
         if (dc_) DeleteDC(dc_);
@@ -122,18 +136,7 @@ private:
                 row_ = 0;
             }
             // full: start over, the visible text refills it at once
-            if (y_ + g.h + 1 > kSize) {
-                map_.clear();
-                for (auto& p : pages_) p->known.fill(false);
-                for (auto& e : fast_) e.key = ~0ull;
-                x_ = y_ = 1;
-                row_ = 0;
-                std::fill(px.begin(), px.end(), u8(0));
-                y0 = 0;
-                y1 = kSize;
-                dirty = true;
-                return find(f, size, cp);
-            }
+            if (y_ + g.h + 1 > kSize) { restart(); return find(f, size, cp); }
             g.u = x_;
             g.v = y_;
             g.x = m.gmptGlyphOrigin.x;

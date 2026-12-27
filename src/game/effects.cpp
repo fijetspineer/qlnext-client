@@ -202,7 +202,7 @@ void ClientGame::recordAim(double t) {
     if (who < 0 || !others_ || pred_.weapon != WP_LIGHTNING || !(pred_.eFlags & i32(EF_FIRING))) return;
     for (auto& e : others_->entities)
         if (e.eType == ET_PLAYER && e.clientNum == who && !(e.eFlags & i32(EF_DEAD))) {
-            aim.sample(t, aimEye_, aimDir_, ents_[size_t(e.number)].origin);
+            aim.sample(t, aimEye_, aimDir_, ents_[size_t(e.number)].origin, pred_.velocity, ents_[size_t(e.number)].vel);
             return;
         }
 }

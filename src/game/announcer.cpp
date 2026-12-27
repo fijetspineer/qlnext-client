@@ -286,7 +286,8 @@ std::string ClientGame::noticeLine(double t) {
     if (m.pause) return m.resume > int(t) ? strf("The match goes on in %d", int((m.resume - t + 1000) / 1000)) : "The match is paused";
     if (m.warm > int(t))
         return strf(rounds(m.gametype) && m.round > 0 ? "Round begins in %d" : "Starts in %d", int((m.warm - t + 1000) / 1000));
-    return m.warm < 0 && con_.find("cg_drawPregameMessages")->i ? "Warmup" : "";
+    if (m.warm >= 0 || !con_.find("cg_drawPregameMessages")->i) return "";
+    return clients_[size_t(gs_.clientNum & 63)].ready ? "Warmup, you are ready" : "Warmup";
 }
 
 void ClientGame::hudNotices(double t) {
@@ -339,12 +340,18 @@ void ClientGame::hudNotices(double t) {
     } else if (m.pause)
         line("Paused", 30, warn);
     else if (m.warm < 0 && con_.find("cg_drawPregameMessages")->i) {
-        int n[4] = {};
-        for (auto& c : clients_) if (c.valid) n[c.team & 3]++;
+        int n[4] = {}, people = 0, ready = 0;
+        for (auto& c : clients_) {
+            if (!c.valid) continue;
+            n[c.team & 3]++;
+            if (c.team != TEAM_SPEC && c.steam) { people++; ready += c.ready; }
+        }
         const bool teams = m.gametype >= GT_TDM && m.gametype != 12;
         const bool enough = teams ? n[TEAM_RED] && n[TEAM_BLUE] : n[TEAM_FREE] > 1;
         const std::string k = keyFor("readyup");
         if (!enough) line("Waiting for players", 24, dim);
+        else if (playing && clients_[size_t(gs_.clientNum & 63)].ready)   // the same key would take it back
+            line(people > 1 ? strf("You are ready, %d of %d", ready, people) : "You are ready", 26, good);
         else if (playing && !k.empty()) line("Press " + k + " when you are ready", 26, hi);
         else line("Waiting until everybody is ready", 24, dim);
     }

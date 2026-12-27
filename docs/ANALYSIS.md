@@ -131,6 +131,12 @@ agree. Without the flat ends it is 745, with a width of 15 it is 746 and with 18
 * Your own beam and firing sound start on the frame the button goes down instead of a round trip later. Only the server
   decides hits; nothing here changes that.
 * Strafe and aim analysis is shown after a fight, never during it, and uses only what was on screen.
+* How late your aim answers the opponent (`AimRecorder::answerTime`): the line between both players turns because of either one's
+  movement, and your own you know beforehand. The speed of the aim is explained as a mix of the two parts, each with its own delay.
+  On a recorded duel that gives 104 to 136 ms for every part of 13 s or more; counting reversals of the line, whoever caused them,
+  gave 72 to 140.
+* Damage taken is the larger of the health that is gone and `damageCount`. Where hits heal, health alone hides a sixth of it at 40
+  updates a second.
 
 ## Recordings: two clocks
 
@@ -170,6 +176,12 @@ Checked with `truth=2`: on the target in 96% of 270 hits. Their health is never 
 * Lightning gun: every tick that hit something drew a bullet impact and played a ricochet. The server sends wall hits
   without a weapon number, which means lightning.
 * Clan Arena scoreboard: rows were read with the wrong length and showed players several times.
+* Chat and names: every letter outside of English went to the server as a dot. The original sends text as it is (0x4d4e60) and only
+  the key for the scrambling treats such letters as dots (0x4bcebe, 0x4bcf53).
+* Letters on the screen: trying a long server name in many sizes filled the letter cache, and starting it over costs 10 ms and one
+  garbled picture. It makes room while a map loads.
+* A server that restarts answers its old players with `disconnect`; the client now knocks until it is let in again. A refusal is
+  final once it comes twice.
 
 ## Verification
 
@@ -199,8 +211,17 @@ Checked with `truth=2`: on the target in 96% of 270 hits. Their health is never 
 * **Marks** (`decals.cpp`): 64 units for explosions, 8 for bullets, 24 for rails, 16 for plasma, gone after 10 s with the last one fading. The lightning gun would leave one, too; it is left out on purpose. A shadow is the same thing below a player, 24 units, darker the closer they are to the floor.
 * **What players wear** (`signs.cpp`): bits of `powerups` 0 spawn protection, 1 to 3 flags, 4 quad, 5 battle suit, 6 haste, 7 invisibility, 8 regeneration, 9 flight, 15 frozen. Signs over heads are bits of `eFlags`.
 * **Dead**: seen from 80 units behind, half the pitch, never through a wall.
+* **Watching**: fire goes on to the next player. Jump lets go, but the server does not look at the movement: it waits for button
+  `0x800` (qagame 0x10033f82), which the original adds while jump is held (exe 0x4b542f). In team rounds that only works with
+  `g_teamSpecFreeCam`.
+* **Handicap**: `hc` in a player's string is the health it leaves them, so 200 without one on a server with 200. Shown for people
+  only, not for bots (cgame 0x100262d9).
 * **Next map**: configstrings 705 to 707, `vote 1` to `vote 3`.
 * **Workshop**: configstring 715 lists what a server uses. Steam fetches it (`ISteamUGC`, version 007) before you go in, so nothing is downloaded during a fight. Packs that come in later only fill gaps.
+* **Players** (0x1003e6da): `cn` is the clan, shown before the name, `rp` says who is ready, `pq` the place in the queue. Configstrings
+  659 and 660 are the first and the second. Many servers write their own text into 3, where the map's title belongs.
+* **Scores**: `scores_race` has four fields a row (player, time in ms or -1, ping, minutes), `scores_rr` the round's points where team
+  modes have the team, and `scores_ad` no players at all.
 * **`cg_autoAction`**: 1 a demo, 2 a screenshot 4 s after the end. The server says when.
 
 `test_extras` plays all of this in a made-up match and checks lifts, pickups, marks and the vote.
@@ -232,6 +253,18 @@ stands in front of a scene, and the rules below decide what lies on it.
   lamp behind takes the colour of the map, so the fighter belongs into every arena.
 - Glass shows the finished picture without the interface, halved five times and enlarged again.
 - None of it runs during a match. The only exceptions are the menu and the scoreboard, and only while they are open.
+
+**The controls** (`src/render/plates.hlsl`, `Ui::lit`)
+
+One material at three temperatures: cold steel for what can be pressed, white hot for what is chosen, forged and glowing for the one
+main action. Each control is a single plate with all its light: brushed grain, a cut edge that is bright where it faces the lamp,
+light and shadow on what is around it. It has a shader of its own that only menus use, so a match does not pay for it.
+
+- Under the mouse the light follows the mouse and a second line closes in around the plate. A press flashes with the click itself
+  and cools down in 0.1 s. What is not possible now is the same plate, gone out.
+- Looked at for this, none of it copied: the [button layers of Cyberpunk 2077](https://www.behance.net/gallery/133185623/Cyberpunk-2077User-Interface-%28Part-2%29)
+  by their artist (edge 30%, 100% under the mouse, a flash for the click), Black Ops 6 (a hot core and light on the surroundings),
+  DOOM: The Dark Ages (marks for which one of how many), Halo Infinite (keys as solid little plates), Diablo IV and Battlefield 6.
 
 **The rules**
 

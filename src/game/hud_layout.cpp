@@ -126,7 +126,7 @@ void ClientGame::hudSample(Rect px, int canvas, bool classic) {
     Borrow keep(pred_, fights.now, fights.last, fights.recent, fights.lastEnd, fights.streak, obits_, hurtAt_, hurtDirAt_, hurtYaw_,
         lgHud_, net, health_, armor_, vitalsOf_, armorSeen_, clients_[0], clients_[1], match_, lag_, lines_, plums_, center_,
         centerTime_, pickup_, pickupIcon_, pickupTime_, acc_, accAt_, showAcc, showChat, crossClient_, crossTime_, speeds_, hurtBy_,
-        hurtByAt_, hurtEvent_, streakAt_, asIf_, gs_.cs[CS_VOTE_TIME], gs_.cs[CS_VOTE_STRING], gs_.cs[CS_VOTE_YES], gs_.cs[CS_VOTE_NO]);
+        hurtByAt_, hurtEvent_, hurtOf_, streakAt_, asIf_, gs_.cs[CS_VOTE_TIME], gs_.cs[CS_VOTE_STRING], gs_.cs[CS_VOTE_YES], gs_.cs[CS_VOTE_NO]);
     const double t = now_;
     pred_ = {};
     pred_.pm_type = PM_NORMAL;
@@ -182,6 +182,7 @@ void ClientGame::hudSample(Rect px, int canvas, bool classic) {
     hurtYaw_ = 60;
     hurtDirAt_ = t - 100;
     hurtBy_ = 1;
+    hurtOf_ = pred_.clientNum;
     hurtByAt_ = t;
     hurtEvent_ = pred_.damageEvent;
     net.live = true;

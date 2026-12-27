@@ -267,6 +267,7 @@ void registerGameVars(Console& con) {
         {"cg_hudTop", "1", "clock and score"},
         {"cg_hudKillFeed", "1", ""},
         {"cg_hudChat", "1", "chat and messages"},
+        {"cg_aliases", "1", "shows what you call people instead of their name"},
         {"cg_drawClock", "0", "local time"},
         {"r_aspect", "0", "0 native, 1 stretched 4:3, 2 stretched 5:4, 3 stretched 16:10"},
         {"cg_hitSound", "", "empty for the original, tone:<name>, or file:<name> from the sounds folder"},
@@ -548,13 +549,25 @@ void ClientGame::parseClient(int n) {
     Client& c = clients_[size_t(n)];
     if (s.empty()) { c = Client{}; return; }
     c.valid = true;
-    c.name = infoValue(s, "n");
+    c.real = infoValue(s, "n");
+    c.clan = infoValue(s, "cn");
+    c.ready = infoValue(s, "rp")[0] > '0';
     c.model = lower(infoValue(s, "model"));
     c.head = lower(infoValue(s, "hmodel"));
     c.team = atoi(infoValue(s, "t").c_str());
     c.c1 = atoi(infoValue(s, "c1").c_str());
     c.c2 = atoi(infoValue(s, "c2").c_str());
+    // "hc" is not the handicap but the health that comes out of it: on a server with 200, everybody without one has 200. So the
+    // server's sum is turned round here (qagame 0x1003a868). Bots get less for their skill; that is not shown, as in the original
+    // (cgame 0x100262d9).
+    c.handicap = 100;
+    const int full = atoi(infoValue(gs_.cs[CS_SERVERINFO], "g_startingHealth").c_str()), own = atoi(infoValue(s, "hc").c_str());
+    if (own > 0 && own < full && infoValue(s, "skill").empty()) {
+        c.handicap = own * 100 / full;
+        for (int h = 1; h < 100; h++) if (int(double(h) / 100 * full) == own) c.handicap = h;
+    }
     c.steam = strtoull(infoValue(s, "st").c_str(), nullptr, 10);
+    nameClient(c);
     if (pictureOf) pictureOf(c.steam, false);   // so it is there when the scoreboard opens
 }
 
@@ -577,7 +590,15 @@ void ClientGame::serverCommand(const std::string& cmd) {
         if (i >= CS_PLAYERS && i < CS_PLAYERS + 64) {
             const int n = i - CS_PLAYERS, team = clients_[size_t(n)].team;
             const bool was = clients_[size_t(n)].valid;
+            const u64 id = clients_[size_t(n)].steam;
+            const std::string called = clients_[size_t(n)].real;
             parseClient(n);
+            if (const Client& c = clients_[size_t(n)]; !c.valid || c.steam != id || (!id && c.real != called)) {   // somebody else has the number now
+                std::erase_if(scores_, [&](auto& s) { return s.client == n; });
+                if (hurtBy_ == n) hurtBy_ = -1;
+                if (crossClient_ == n) crossClient_ = -1;
+                if (killer_ == n) killer_ = -1;
+            }
             if (clients_[size_t(n)].valid) {   // now, not when they come around the corner
                 for (asIf_ = 1; asIf_ >= 0; asIf_--) {
                     modelFor(n, false);
@@ -600,7 +621,7 @@ void ClientGame::serverCommand(const std::string& cmd) {
             r_.registerModel(a[2]);
         }
     } else if (a[0] == "print" && a.size() > 1) {
-        print(a[1]);
+        print(withAlias(a[1], -1));
         const std::string s = lower(a[1]);
         if (s.starts_with("vote passed") || s.starts_with("team vote passed")) say("vote_passed");
         if (s.starts_with("vote failed") || s.starts_with("team vote failed")) say("vote_failed");
@@ -620,12 +641,13 @@ void ClientGame::serverCommand(const std::string& cmd) {
             return c >= '0' && c <= '9';
         })) {
             if (const int from = atoi(s.c_str()); from < 64 && muted_.count(chatKey(from))) return;
-            s = s.substr(sp + 1);
-        }
+            s = withAlias(s.substr(sp + 1), atoi(s.c_str()));
+        } else
+            s = withAlias(s, -1);
         if (a[0] == "chat" && con_.find("cg_teamChatsOnly")->i) return;
         print((a[0] == "tchat" ? "^5" : "") + s, true);
         if (haveState_ && !snaps_.empty()) {
-            const std::string me = lower(stripColors(clients_[size_t(snaps_.back().ps.clientNum & 63)].name)),
+            const std::string me = lower(stripColors(clients_[size_t(snaps_.back().ps.clientNum & 63)].real)),
                 t = lower(stripColors(s));
             const size_t say = t.find(": ");
             attention |= me.size() > 2 && say != t.npos && t.find(me, say) != t.npos;
@@ -657,6 +679,8 @@ void ClientGame::serverCommand(const std::string& cmd) {
         marks_.clear();
         race_ = {};
         for (auto& e : ents_) e.valid = false;
+        psClient_ = arrivedClient_ = -1;   // hits are counted from nought again, and fewer than before is not a teammate
+        guesses_.clear();
         center_.clear();
         resetMatch(false);
         match_.known = false;
@@ -673,7 +697,7 @@ void ClientGame::parseScores(const Console::Args& a) {
     const auto V = [&](size_t i) { return i < a.size() ? atoi(a[i].c_str()) : 0; };
     const size_t np = a[0] == "scores_tdm" || a[0] == "scores_ft" ? 29 : a[0] == "scores_ctf" ? 35 : 1;
     const int n = V(np);
-    if (n < 1 || n > 64) return;
+    if (n < 1 || n > 64 || a[0] == "scores_ad") return;   // that one is about the rounds of attack and defend, not about players
     size_t head = 0, stride = 0;
     for (size_t h : {np + 3, np + 1}) {   // the right header length is the one that makes every row name a real player
         if (a.size() <= h || (a.size() - h) % size_t(n)) continue;
@@ -694,15 +718,15 @@ void ClientGame::parseScores(const Console::Args& a) {
     }
     if (!stride) return;
     const bool sm = a[0] == "smscores", ca = a[0] == "scores_ca", ffa = a[0] == "scores_ffa",
-        duel = a[0] == "scores_duel";
+        duel = a[0] == "scores_duel", race = a[0] == "scores_race", rover = a[0] == "scores_rr";
     std::vector<ScoreLine> out;
     for (int i = 0; i < n; i++) {
         // team modes put the team first
         const size_t o = head + size_t(i) * stride;
         ScoreLine s;
         s.client = V(o);
-        const size_t p = ca || !(sm || ffa || duel) ? 1 : 0;
-        s.score = V(o + 1 + p);
+        const size_t p = ca || !(sm || ffa || duel || race) ? 1 : 0;
+        s.score = V(o + 1 + (rover ? 0 : p));   // red rover has the round's points where others have the team
         s.ping = V(o + 2 + p);
         s.time = V(o + 3 + p);
         if (sm) {
@@ -727,11 +751,14 @@ void ClientGame::parseScores(const Console::Args& a) {
             s.kills = V(o + 5);
             s.deaths = V(o + 6);
             s.accuracy = V(o + 7);
+            if (rover) s.damage = V(o + 10);
         }
         if (sm) for (auto& q : scores_) if (q.client == s.client) { s.accuracy = q.accuracy; s.damage = q.damage; }
         out.push_back(s);
     }
-    std::stable_sort(out.begin(), out.end(), [](auto& x, auto& y) { return x.score > y.score; });
+    std::stable_sort(out.begin(), out.end(), [&](auto& x, auto& y) {   // in a race the shortest time wins, and some have none yet
+        return race ? u32(x.score - 1) < u32(y.score - 1) : x.score > y.score;
+    });
     scores_ = std::move(out);
 }
 
@@ -2622,6 +2649,7 @@ void ClientGame::render(double t, double ms) {
     if (const Cvar* h = con_.find("cg_showHitbox"); h->edits != std::exchange(hitboxEdits_, h->edits)   // switched on where it stays off: say why
         && h->i && net.live && !net.ownServer && pred_.pm_type != PM_SPECTATOR && !(pred_.pm_flags & PMF_FOLLOW))
         print("Hitboxes show in demos, while watching and against bots, never against other players.");
+    if (names && names->changed(nameEdits_)) for (auto& p : clients_) nameClient(p);
     r_.beginFrame();
     if (!ready()) {
         r_.rect(0, 0, float(r_.width()), float(r_.height()), {12, 12, 14, 255});
@@ -2749,7 +2777,9 @@ void ClientGame::trackFight(const Snapshot& s, bool same) {
     k.shots = shotsSeen_;
     k.hits = p.weapon == WP_LIGHTNING ? std::max(p.persistant[PERS_HITS] - lastHits_, 0) : 0;
     k.damage = damageSeen_ ? damageSeen_ : k.hits * 6;
-    k.taken = p.damageEvent != damageTick_ ? std::max(totalHp_ - hp, 0) : 0;
+    // What is gone since the last update. Where hits heal, one of yours in the same update hides part of it; the server's own count
+    // of what the update brought does not have that.
+    k.taken = p.damageEvent != damageTick_ ? std::max(totalHp_ - hp, same && k.alive ? p.damageCount : 0) : 0;
     k.attacker = p.persistant[PERS_ATTACKER];
     const bool hitNow = same && p.damageEvent != damageTick_ && p.damageCount > 0;
     if (k.attacker < 0 || k.attacker > 63 || k.attacker == p.clientNum) k.attacker = -1;
@@ -2816,10 +2846,10 @@ void ClientGame::trackFight(const Snapshot& s, bool same) {
             f.aimed = r.ok;
             f.behind = r.behind;
             f.high = r.high;
-            f.react = r.react;
+            f.answer = r.answer;
         };
     if (!fights.nameOf)
-        fights.nameOf = [this](int c) { return c >= 0 && c < 64 ? clients_[size_t(c)].name : std::string(); };
+        fights.nameOf = [this](int c) { return c >= 0 && c < 64 ? clients_[size_t(c)].real : std::string(); };
     if (!fights.steamOf) fights.steamOf = [this](int c) { return c >= 0 && c < 64 ? clients_[size_t(c)].steam : u64(0); };
     fights.step(k, net.live && !net.ownServer && !(p.pm_flags & PMF_FOLLOW));
     findRival(s, k.attacker, k.taken > 0);

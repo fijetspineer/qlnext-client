@@ -37,8 +37,9 @@ struct App : MessageSink {
     LiveClient live;
     Steam steam;
     SteamPeople people;   // after steam, so it ends first
+    Names names;
     Updater updater;
-    std::string startNext;   // the new version, once this one has ended
+    std::string startNext, startArgs;   // the new version, once this one has ended; or this one again
     std::unordered_map<u64, int> faces[2];   // materials of the pictures that have arrived, small and large
     ServerBrowser browser;
     DemoReader demo;
@@ -84,6 +85,8 @@ struct App : MessageSink {
     std::map<std::string, int> heldWeapon;   // key -> the weapon to go back to when it is let go
     bool zoomOn = false;   // for cg_zoomToggle
     i64 waitAsked = 0;
+    bool goingBack = false, playedThere = false;   // to a server that went away while you were on it, and whether you played
+    i64 wentBack = 0;
     // demo timeline: every frag of the watched player, found by reading the file once in the background
     struct Mark { int time; bool frag; };
     std::vector<Mark> marks;
@@ -95,6 +98,8 @@ struct App : MessageSink {
     i64 mouseMovedAt = 0;
     std::atomic<int> cmdWeapon{0}, cmdFov{100};
     std::atomic<bool> cmdTalk{false};
+    std::atomic<bool> noFire{false};   // while watching: this shot picks whom you look at, the server would take the next in its list
+    std::string pickKey;
     float frameMs[240] = {};
     int frameMsN = 0, frameMsPos = 0;
     int lastCursor = -1;
@@ -337,7 +342,7 @@ struct App : MessageSink {
         if (only) return;
         if (con.binds.empty()) defaults();
         logf("took over %d settings and %d binds from your Quake Live config", n, b);
-        if (n) tell("Took over your Quake Live settings and binds.", false);
+        if (n) tell("Took over your Quake Live settings.", false);
     }
 
     void defaults() {
@@ -407,11 +412,11 @@ struct App : MessageSink {
             if (weaponBefore) selectWeapon(weaponBefore);
         });
         C("savedemo", "keep the recording of this match, from when you joined", [&](auto&) {
-            if (mode == Live && live.keepDemo()) ui.toast("This match will be saved under Demos", theme::good);
-            else tell("Only a running match can be saved.");
+            if (mode == Live && live.keepDemo()) ui.toast("This match will be saved", theme::good);
+            else tell("No match to save.");
         });
         C("record", "record [name]: the same, as in Quake Live", [&](auto& a) {
-            if (mode == Live && live.keepDemo(a.size() > 1 ? a[1] : "")) ui.toast("This match will be saved under Demos", theme::good);
+            if (mode == Live && live.keepDemo(a.size() > 1 ? a[1] : "")) ui.toast("This match will be saved", theme::good);
             else logf("only a running match can be recorded");
         });
         C("stoprecord", "ends the recording here and keeps it", [&](auto&) {
@@ -424,7 +429,8 @@ struct App : MessageSink {
         C("screenshot", "save a PNG", [&](auto&) {
             SYSTEMTIME t;
             GetLocalTime(&t);
-            stdfs::create_directories(home + "/screenshots");
+            std::error_code ec;
+            stdfs::create_directories(home + "/screenshots", ec);
             autoShot = home + strf("/screenshots/%04d%02d%02d-%02d%02d%02d-%03d.png", t.wYear, t.wMonth, t.wDay,
                 t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
         });
@@ -565,7 +571,7 @@ struct App : MessageSink {
             input.rebind();
             infoAt = 0;
         }
-        if (store.failed() && !before) tell("Your settings cannot be saved. Is " + home + " write-protected?");
+        if (store.failed() && !before) tell("Cannot save your settings in " + home + ".");
     }
 
     // The size and place of the window, for the next start.
@@ -672,8 +678,8 @@ struct App : MessageSink {
         const double mb = 1048576;
         const bool map = hasMap(fetch.map);
         fetch.share = total ? double(done) / double(total) : 0;
-        fetch.text = (total ? strf("Downloading from Steam, %.0f of %.0f MB", double(done) / mb, double(total) / mb) : "Downloading from Steam")
-            + (map && mode == Live ? ". Enter joins without it." : "");
+        fetch.text = (total ? strf("Downloading, %.0f of %.0f MB", double(done) / mb, double(total) / mb) : "Downloading")
+            + (map && mode == Live ? ". Enter skips it." : "");
         const i64 still = now - fetch.moved;
         if (map && (fetch.items.empty() || still > 12000000000LL)) { goIn(); return true; }
         return !fetch.items.empty() && still < 45000000000LL;
@@ -688,28 +694,39 @@ struct App : MessageSink {
         if (!fetchItems(liveGs.cs[715], lower(infoValue(liveGs.cs[0], "mapname")), [this] { enter(); })) enter();
     }
 
+    // Who goes by which name today. Only from servers: a recording says nothing about now.
+    void noteName(int client) {
+        if (mode != Live || client < 0 || client > 63) return;
+        const std::string& s = game->gamestate().cs[size_t(CS_PLAYERS + client)];
+        names.seen(strtoull(infoValue(s, "st").c_str(), nullptr, 10), infoValue(s, "n"), i64(::time(nullptr)));
+    }
+
     void enter() {
         game->setGamestate(liveGs);
         if (!game->mapError.empty()) {
             live.disconnect();
             const std::string map = game->mapName;
             game->loadBackdrop(con.find("ui_backdrop")->value);
-            leave("The map \"" + map + "\" is not in Quake Live's folder, and the server does not say where in the Workshop it is.");
+            leave("You do not have the map " + map + ", and the server offers no download.");
             return;
         }
+        r.freshText();
         live.loaded();
         lastSpawn = -1;
         lastCmdSeq = lastDoneCmd = -1;
-        joinOwn = game->net.ownServer;
+        joinOwn = game->net.ownServer || (goingBack && playedThere);
         game->fights.demo = live.recording();
         con.set("ui_backdrop", game->mapName);
         for (auto& s : heldBack) game->serverCommand(s);
         heldBack.clear();
+        for (int i = 0; i < 64; i++) noteName(i);
+        if (goingBack) { goingBack = false; wentBack = nowNs(); callUser(); }
     }
 
     void onServerCommand(int, const std::string& s) override {
         if (mode == Live && fetch.then) { heldBack.push_back(s); return; }
         game->serverCommand(s);
+        if (s.starts_with("cs ")) noteName(atoi(s.c_str() + 3) - CS_PLAYERS);
     }
     void onSnapshot(const Snapshot& s) override { if (mode != Live || !fetch.then) showSnapshot(s); }
 
@@ -723,7 +740,7 @@ struct App : MessageSink {
     void switchEyes() {
         if (mode != Demo) return;
         int who = -1;
-        if (eyes.who() < 0 && (who = game->facing()) < 0) { ui.toast("Nobody to look through right now", theme::dim); return; }
+        if (eyes.who() < 0 && (who = game->facing()) < 0) { ui.toast("No opponent in view", theme::dim); return; }
         int late = 60;
         {
             std::lock_guard l(marksM);
@@ -779,6 +796,10 @@ struct App : MessageSink {
     void connectTo(std::string a, bool ownServer = false) {
         if (!ownServer) leave("");   // leaving also ends the practice server, which has only just started
         std::string why;
+        if (std::string at, pw; serverLink(a, at, pw)) {
+            a = at;
+            if (!pw.empty()) con.set("password", pw);
+        }
         const bool local = a.starts_with("127.") || a.starts_with("localhost");
         if (!steam.init(why) && !local) {
             tell(why);
@@ -792,12 +813,18 @@ struct App : MessageSink {
         if (last.size() > 8) last.pop_back();
         setRecent(std::move(last));
         AuthTicket t = steam.newTicket();
+        if (steam.ready() && t.ticket.empty()) {   // most likely Steam itself was restarted in the meantime
+            people.stop();   // starts again by itself, see takeFaces
+            if (steam.again(why)) t = steam.newTicket();
+            else if (!local) { tell(why); return; }
+        }
         if (!steam.ready()) {
             t.steamId = 76561197960265729ull;
             t.ticket.assign(64, 0);
-        } else if (t.ticket.empty()) { tell("Steam did not issue a login ticket. Does this account own Quake Live?"); return; }
+        } else if (t.ticket.empty()) { tell("Steam refused the login. Does this account own Quake Live?"); return; }
         live.recordDir = home + "/demos";
         live.recordAll = autorec->i;
+        live.patience = 15000000000LL;
         live.setPaks(fs.packCrcs());
         sentInfo = userinfo();
         game->net.ownServer = ownAddress(a);
@@ -809,6 +836,7 @@ struct App : MessageSink {
     }
 
     void leave(const std::string& why) {
+        goingBack = false;
         if (mode == Live) { live.disconnect(); steam.cancelTicket(); }
         fetch.then = nullptr;
         fetch.text.clear();
@@ -843,11 +871,11 @@ struct App : MessageSink {
                 if (stdfs::path(d).filename().string() == f || stdfs::path(d).stem().string() == f) p = d;
         if (!demo.open(p)) { tell("Cannot open that demo."); return; }
         if (!hasMap(demo.map)) {
-            if (fetchItems(demo.items, demo.map, [this, p] { ui.toast("The map is here", theme::good); playDemo(p); })) {
-                ui.toast("Steam is downloading " + demo.map + ". The demo starts when it is here.");
+            if (fetchItems(demo.items, demo.map, [this, p] { playDemo(p); })) {
+                ui.toast("Downloading " + demo.map);
                 return;
             }
-            if (!hasMap(demo.map)) { tell("The map " + demo.map + " of this demo is not installed, and the demo does not say where to get it."); return; }
+            if (!hasMap(demo.map)) { tell("You do not have the map " + demo.map + ", and the demo offers no download."); return; }
         }
         mode = Demo;
         overlay = None;
@@ -916,7 +944,7 @@ struct App : MessageSink {
 
     void seekDemo(double t, bool again = false) {   // again: even if it is right here
         if (mode != Demo) return;
-        t = std::clamp(t, double(demo.first), double(demo.last) - 100);
+        t = std::max(std::min(t, double(demo.last) - 100), double(demo.first));
         if (again || t < demoTime || t > demoTime + 2000) {
             demo.rewind();
             struct Skip : MessageSink {
@@ -1030,8 +1058,10 @@ struct App : MessageSink {
         int m = h(ACT_WALK) ? 64 : 127;
         s.forward = i8(m * (h(ACT_FORWARD) - h(ACT_BACK)));
         s.right = i8(m * (h(ACT_RIGHT) - h(ACT_LEFT)));
-        s.up = i8(127 * (h(ACT_UP) - h(ACT_DOWN)));
-        if (h(ACT_ATTACK)) s.buttons |= BUTTON_ATTACK;
+        const bool jump = h(ACT_UP);
+        s.up = i8(127 * (jump - h(ACT_DOWN)));
+        if (jump) s.buttons |= BUTTON_JUMP;
+        if (h(ACT_ATTACK) && !noFire) s.buttons |= BUTTON_ATTACK;
         if (h(ACT_USE)) s.buttons |= BUTTON_USE_HOLDABLE;
         if (h(ACT_GESTURE)) s.buttons |= BUTTON_GESTURE;
         if (h(ACT_WALK) && (s.forward || s.right)) s.buttons |= BUTTON_WALKING;
@@ -1079,6 +1109,7 @@ struct App : MessageSink {
         for (auto& e : input.events()) {
             if (noGrab) continue;
             if (!e.down) {   // "+weapon n" goes back when its key is let go
+                if (e.key == pickKey) pickKey.clear();
                 if (auto h = heldWeapon.find(e.key); h != heldWeapon.end()) {
                     const int to = h->second;
                     heldWeapon.erase(h);
@@ -1144,6 +1175,8 @@ struct App : MessageSink {
                 pickWeapon(Console::split(b));
                 heldWeapon[e.key] = weapon != was ? was : 0;
             }
+            if (cmd == "+attack")
+                if (const int who = game->watchable(); who >= 0) { live.command(strf("follow %d", who)); pickKey = e.key; }
             if (cmd == "+zoom") zoomOn = !zoomOn;
             if (!b.empty() && b[0] != '+')
                 con.exec(b);
@@ -1170,6 +1203,7 @@ struct App : MessageSink {
 
     void write(wchar_t ch) {
         std::string* t = field();
+        const size_t most = overlay == ChatOv ? 149 : 250;   // the server cuts chat there (qagame 0x100414d4)
         if (ch == 8) {
             while (!t->empty() && (u8(t->back()) & 0xc0) == 0x80) t->pop_back();
             if (!t->empty()) t->pop_back();
@@ -1181,7 +1215,7 @@ struct App : MessageSink {
                     if (auto* s = static_cast<const wchar_t*>(GlobalLock(h))) {
                         char all[1024] = {};
                         WideCharToMultiByte(CP_UTF8, 0, s, int(std::min(wcslen(s), size_t(250))), all, sizeof all - 1, nullptr, nullptr);
-                        for (const char* c = all; *c && t->size() < 250; c++) if (u8(*c) >= 32) *t += *c;
+                        for (const char* c = all; *c && t->size() < most; c++) if (u8(*c) >= 32) *t += *c;
                         GlobalUnlock(h);
                     }
                 }
@@ -1229,10 +1263,10 @@ struct App : MessageSink {
             }
             return;
         }
-        if (ch >= 32 && t->size() < 250) {
+        if (ch >= 32) {
             char b[8];
             int n = WideCharToMultiByte(CP_UTF8, 0, &ch, 1, b, 8, nullptr, nullptr);
-            t->append(b, size_t(n));
+            if (t->size() + size_t(n) <= most) t->append(b, size_t(n));
         }
     }
 
@@ -1255,13 +1289,16 @@ struct App : MessageSink {
         audio.headphones = I("s_headphones");
         handleKeys();
         updateCapture();
-        if (const PlayerState* p = game->playerState(); !p || p->stats[STAT_HEALTH] <= 0) zoomOn = false;
+        const PlayerState* seen = game->playerState();
+        if (!seen || seen->stats[STAT_HEALTH] <= 0) zoomOn = false;
+        noFire = seen && (seen->pm_type == PM_SPECTATOR || (seen->pm_flags & PMF_FOLLOW)) && (!pickKey.empty() || game->watchable() >= 0);
         const bool zoomed = I("cg_zoomToggle") ? zoomOn : input.held(ACT_ZOOM);
         game->zooming = zoomed && mode == Live;
         game->showScores = input.held(ACT_SCORES);
         game->showAcc = input.held(ACT_ACC);
         if (static i64 asked = 0; game->showAcc && mode == Live && nowNs() - asked > 1000000000LL) { asked = nowNs(); live.command("acc"); }
         game->showChat = overlay == ChatOv || input.held(ACT_CHAT) || chatHistory;
+        if (!game->showChat) game->chatBack = 0;
         game->net.live = mode == Live;
         priority.playing((active && mode == Live) || measuring);
         waitForSlot();
@@ -1275,13 +1312,32 @@ struct App : MessageSink {
             if (live.state() == LinkState::Off) {
                 std::string m = live.message();
                 std::erase(m, '"');
-                leave(m.empty() ? "Connection closed." : m);
+                // The server restarted, or the way to it was gone for too long: knock until it opens, on the usual way in, where
+                // Escape ends it. Not twice in a row, or a server that breaks down again and again would never let you go.
+                const bool cut = live.cutOff() && !game->net.ownServer && nowNs() - wentBack > 20000000000LL,
+                    full = goingBack && lower(m).find("full") != m.npos;
+                const std::string at = live.address;
+                playedThere = false;
+                for (auto& l : game->roster()) playedThere |= l.self && l.team == 0;   // teams are the server's to choose
+                leave(cut ? "" : m.empty() ? "Connection closed." : m);
+                if (cut) {
+                    connectTo(at);
+                    live.patience = 180000000000LL;
+                    goingBack = mode == Live;
+                    wentBack = nowNs();
+                } else if (full) {   // the others were faster
+                    sh.waiting = at;
+                    waitAsked = 0;
+                }
                 drawIdle(ms);
                 return;
             }
+            // "connect <address>; password <x>": the second half comes after the first has started
+            if (live.state() < LinkState::AwaitingGamestate)
+                if (std::string u = userinfo(); u != sentInfo) { sentInfo = std::move(u); live.identity(sentInfo); }
             if (live.state() != LinkState::Active || !game->ready()) {
                 if (fetch.then && !fetchStep()) {
-                    leave("Steam could not download the map \"" + fetch.map + "\".");
+                    leave("Could not download the map " + fetch.map + ".");
                     drawIdle(ms);
                     return;
                 }
@@ -1393,7 +1449,7 @@ struct App : MessageSink {
         } else {
             if (fetch.then && !fetchStep()) {
                 fetch.then = nullptr;
-                tell("Steam could not download the map \"" + fetch.map + "\".");
+                tell("Could not download the map " + fetch.map + ".");
             }
             drawIdle(ms);
             return;
@@ -1485,6 +1541,7 @@ struct App : MessageSink {
     }
 
     void takeFaces() {   // one a frame, so a full server never costs a frame
+        names.self = steam.steamId();
         if (!people.running()) { if (steam.ready()) people.start(steam); return; }
         SteamPeople::Picture p;
         if (people.take(p)) faces[p.large][p.id] = r.addPicture(p.w, p.h, p.rgba.data());
@@ -1508,6 +1565,8 @@ struct App : MessageSink {
         sh.browser = &browser;
         sh.steam = &steam;
         sh.people = &people;
+        sh.names = game->names = &names;
+        names.show = con.find("cg_aliases");
         sh.picture = [&](u64 id, bool large) { return faceOf(id, large); };
         game->pictureOf = sh.picture;
         sh.update = [&](std::string& label, bool pressed) {   // the button on top: get it, then start it
@@ -1519,7 +1578,7 @@ struct App : MessageSink {
                 if (pressed) { startNext = updater.program(); quit = true; }
                 return true;
             case Updater::Failed:
-                label = "Update Failed, Try Again";
+                label = "Update Failed, Retry";
                 if (pressed) updater.load();
                 return true;
             default: label.clear(); return false;
@@ -1537,7 +1596,7 @@ struct App : MessageSink {
         sh.waitFor = [&](auto& s) {
             sh.waiting = s;
             waitAsked = 0;
-            if (!s.empty()) ui.toast("You will join as soon as a slot is free. You can keep playing elsewhere.");
+            if (!s.empty()) ui.toast("You join as soon as a slot is free.");
         };
         sh.playDemo = [&](auto& s) { pending = [this, s] { playDemo(s); }; };
         sh.exec = [&](auto& s) { con.exec(s); };
@@ -1674,6 +1733,7 @@ struct App : MessageSink {
             ui.drawTooltip();
         }
         if (overlay == ChatOv) {
+            game->chatBack = std::clamp(game->chatBack + wheel, 0, 190);
             const Vec2 to = game->hudShift(HUD_CHAT);   // stays with the messages
             const float w = 860, h = 50, y = std::clamp(ui.H - 136 + to.y / ui.s, 0.0f, ui.H - h);
             ui.ox = std::clamp(to.x, 0.0f, (ui.W - w) * ui.s);
@@ -1814,7 +1874,7 @@ struct App : MessageSink {
         ui.caps(Font::Title, 23, x + 2, y - 26 + (116 - size), "Joining", theme::dim, 0, 0.06f);
         ui.caps(Font::Display, size, x - 3, y + (116 - size), r.ellipsize(Font::Display, size * ui.s, Ui::upper(name), w * ui.s), theme::hi, 0, 0.01f);
         const std::string what = !fetch.text.empty() ? fetch.text : live.message().empty() || live.message().find(live.address) != std::string::npos
-            ? "Contacting the server" : live.message();
+            ? "Connecting" : live.message();
         float fx = x + 2;
         if (!s.map.empty()) fx += ui.text(Font::Strong, 25, fx, y + 134, s.map, theme::hi) + 30;
         ui.textFit(Font::Strong, 25, fx, y + 134, ui.W - fx - 340, what, theme::dim);
@@ -1852,7 +1912,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         a->focus(LOWORD(w) != WA_INACTIVE);
         return 0;
     case WM_ENDSESSION:
-        if (w) a->save();
+        if (w) { a->save(); a->names.stop(); }
         return 0;
     case WM_MOUSEMOVE: a->mouse = {float(GET_X_LPARAM(l)), float(GET_Y_LPARAM(l))}; a->mouseMovedAt = nowNs(); return 0;
     case WM_LBUTTONDOWN:
@@ -1957,7 +2017,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     if (a.ql.empty())
         return
             die(
-            L"Quake Live was not found.\n\nInstall it through Steam first. This client uses your own copy's maps, models and sounds.");
+            L"Quake Live was not found.\n\nInstall it through Steam first.");
     a.registerCvars();
     a.registerCommands();
     huffmanInit();
@@ -1973,8 +2033,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     RegisterClassW(&wc);
     {
         std::error_code ec;
-        for (auto& e : stdfs::directory_iterator(a.home + "/demos", ec))   // left behind by a crash
-            if (std::error_code no; e.path().string().ends_with(".dm_91.tmp")) stdfs::remove(e.path(), no);
         a.store.path = a.home + "/qlnext.cfg";
         const bool moved = !stdfs::exists(a.store.path, ec) && takeOver(a.exeDir, a.home);
         ConfigFile was;
@@ -1998,7 +2056,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             };
             for (auto& [since, names] : fresh) if (version < since) a.importQuakeLive(&names);
             if (ConfigFile own; version < 7 && readConfig(a.exeDir + "/own-look.cfg", own)) a.con.own = own.data.vars;
-            if (moved) a.tell("Your settings, stats and demos now have one place, wherever you start qlnext from: " + a.home, false);
+            if (moved) a.tell("Settings, stats and demos are now in " + a.home, false);
         } else
             a.importQuakeLive();
         a.con.set("cfg_version", std::to_string(kConfigVersion));
@@ -2012,6 +2070,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             return n;
         };
         if (std::string au = a.home + "/configs/autoexec.cfg"; stdfs::exists(au, ec)) a.con.exec("exec \"" + au + "\"");
+        // Left behind by a crash or a power cut. What is in there plays up to that moment, so it stays if every match should.
+        std::vector<stdfs::path> parts;
+        for (auto& e : stdfs::directory_iterator(a.home + "/demos", ec)) if (e.path().string().ends_with(".dm_91.tmp")) parts.push_back(e.path());
+        for (auto& p : parts) {
+            std::error_code no;
+            stdfs::path whole = p;
+            whole.replace_extension();
+            if (a.autorec->i && stdfs::file_size(p, no) > 100000 && !stdfs::exists(whole, no)) stdfs::rename(p, whole, no);
+            else stdfs::remove(p, no);
+        }
     }
     double benchSecs = 0;   // measures in fullscreen like in a match; --window: in a small one that leaves you alone
     bool benchWindow = false;
@@ -2073,11 +2141,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     GetClientRect(a.wnd, &c);
     a.applyRender(true);
     if (!a.r.init(a.wnd, c.right, c.bottom, &a.fs, &a.lib))
-        return die(L"Could not start Direct3D 11. Please update your graphics driver.");
+        return die(L"Could not start Direct3D 11. Update your graphics driver.");
     if (!a.audio.init(&a.fs)) { logf("no sound device; continuing without sound"); a.audio.init(&a.fs, true); }
     a.game = std::make_unique<ClientGame>(a.r, a.audio, a.con, a.fs, a.lib);
     a.game->fights.path = benchSecs > 0 ? "" : a.home + "/lg_history.csv";
     a.game->fights.load();
+    if (benchSecs <= 0 && !a.names.open(a.home + "/names.txt"))   // the first time: whoever you fought already
+        for (auto& f : a.game->fights.log()) a.names.seen(f.steam, f.opponent, f.when);
     a.game->soundDir = a.home + "/sounds";
     a.linkShell();
     DragAcceptFiles(a.wnd, TRUE);
@@ -2139,10 +2209,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         if (a.frameMsN < 240) a.frameMsN++;
         a.frame(ms);
         a.autosave();
-        if (a.r.lost) {
+        if (a.r.lost && !a.quit) {   // the graphics driver was restarted: start again, and back to where you were
             a.save();
             ClipCursor(nullptr);
-            MessageBoxW(nullptr, L"The graphics driver was restarted. Please start qlnext again; your settings are saved.", L"qlnext", MB_ICONWARNING);
+            if (now - start > 60000000000LL && !a.noGrab) {
+                a.startNext = stdfs::path(p).string();
+                for (size_t i = 0; i + 1 < args.size(); i++) if (args[i] == "--home") a.startArgs = "--home \"" + args[i + 1] + "\" ";
+                if (a.mode == App::Live && !a.game->net.ownServer) a.startArgs += "+connect " + a.live.address;
+            } else   // again so soon: it would only go round in circles
+                MessageBoxW(nullptr, L"The graphics driver restarted. Start qlnext again.", L"qlnext", MB_ICONWARNING);
             a.quit = true;
         }
         if (now - loopAt > 30000000 && a.I("cl_showHitches"))
@@ -2218,13 +2293,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     a.input.stop();
     a.audio.shutdown();
     a.save();
+    a.names.stop();   // nothing is cleaned up after this, so what is still on its way to the disk has to arrive now
+    a.game->fights.saved();
     g_app = nullptr;
     g_logSink = nullptr;
     if (!a.startNext.empty()) {   // settings are written, so the new version finds them
         STARTUPINFOA si{};
         si.cb = sizeof si;
         PROCESS_INFORMATION pi{};
-        if (CreateProcessA(a.startNext.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr, a.exeDir.c_str(), &si, &pi)) {
+        std::string line = "\"" + a.startNext + "\" " + a.startArgs;
+        if (CreateProcessA(a.startNext.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, a.exeDir.c_str(), &si, &pi)) {
             // This window stays until the new one is up, or Windows brings some other program to the front in between.
             AllowSetForegroundWindow(pi.dwProcessId);
             const i64 till = nowNs() + 8000000000LL;

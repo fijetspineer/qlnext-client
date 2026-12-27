@@ -21,8 +21,11 @@ struct SteamProfile {
     bool open = false, vacBan = false, tradeBan = false, limited = false;
     struct Game { std::string name; float recent = 0, total = 0; };
     std::vector<Game> games;   // what they played last
+    struct Past { std::string name; i64 at = 0; };   // at: the day they took it, in seconds since 1970
+    std::vector<Past> past;   // names they had before, as Steam shows them to everybody
 };
 bool parseSteamProfile(const std::string& xml, SteamProfile& out);   // false when it is not a profile
+std::vector<SteamProfile::Past> parseSteamNames(const std::string& json, int year);   // year: the current one, Steam leaves it out
 
 struct SteamFriend {
     u64 id = 0;
@@ -52,6 +55,7 @@ public:
 private:
     void steamLoop();
     void webLoop();
+    std::string fetch(void* host, const std::wstring& path);   // empty when it did not work
     const Steam* steam_ = nullptr;
     std::thread steamThread_, webThread_;
     std::atomic<bool> run_{false}, arrived_{false};
@@ -70,7 +74,7 @@ private:
     i64 friendsAskedAt_ = 0;
     struct Page { SteamProfile p; i64 at = 0; bool queued = false; };
     std::map<u64, Page> pages_;
-    std::vector<u64> toLoad_;
+    std::vector<u64> toLoad_, toName_;   // whose page, and whose earlier names are fetched next
     std::map<u64, int> levels_;
     std::set<u64> levelsWanted_;
     void* request_ = nullptr;   // the running download, so that quitting does not have to wait for it

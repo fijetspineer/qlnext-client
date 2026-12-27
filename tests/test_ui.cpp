@@ -84,11 +84,14 @@ static void testCrosshairUpgrade() {
 // A match without a server: people with and without a Steam profile, and somebody standing in two jump pads at once.
 static Gamestate sampleMatch(const std::string& map, int players) {
     Gamestate g;
-    g.cs[0] = "\\mapname\\" + map + "\\g_gametype\\0\\sv_hostname\\^3Vampiric LG^7 arena";
+    g.cs[0] = "\\mapname\\" + map + "\\g_gametype\\0\\g_startingHealth\\200\\sv_hostname\\^3Vampiric LG^7 arena";
     static const char* models[] = {"keel", "sarge", "visor", "doom", "major", "slash", "xaero", "tankjr"};
-    for (int i = 0; i < players; i++)
-        g.cs[size_t(529 + i)] = strf("n\\^%dplayer %d^7\\t\\%d\\model\\%s\\hmodel\\%s\\c1\\4\\c2\\5\\st\\%s", 1 + i % 7, i,
-            i > players - 4 ? 3 : 0, models[i % 8], models[i % 8], i % 5 == 4 ? "0" : std::to_string(76561197960265729ull + u64(i)).c_str());
+    for (int i = 0; i < players; i++) {   // the first has a handicap of 80, the third one of 57, the fifth is a bot with less health
+        const bool bot = i % 5 == 4;
+        g.cs[size_t(529 + i)] = strf("n\\^%dplayer %d^7\\t\\%d\\model\\%s\\hmodel\\%s\\c1\\4\\c2\\5\\hc\\%d%s\\st\\%s", 1 + i % 7, i,
+            i > players - 4 ? 3 : 0, models[i % 8], models[i % 8], i == 0 ? 160 : i == 2 ? int(57 / 100.0 * 200) : bot ? 180 : 200, bot ? "\\skill\\3" : "",
+            bot ? "0" : std::to_string(76561197960265729ull + u64(i)).c_str());
+    }
     return g;
 }
 
@@ -329,10 +332,63 @@ static void testFights(const std::string& dir) {
     check(h.accounts() == std::vector<u64>{71, 71, 71, 72, 73, 0, 0}, "opponents are known by their account, old fights by a name only one had");
 }
 
+// Names by account: written down, found again, aliases that make one person of several accounts.
+static void testNames(const std::string& dir) {
+    const auto past = parseSteamNames(R"([{"newname":"an \"old\" one\/","timechanged":"22 Mar, 2023 @ 1:30pm"},)"
+        R"({"newname":"\u00e4\ud83d\ude00","timechanged":"3 Feb @ 9:01am"},{"newname":"newname\":\"x","timechanged":"?"}])", 2026);
+    auto year = [](i64 t) { const time_t v = time_t(t); return localtime(&v)->tm_year + 1900; };
+    check(past.size() == 3 && past[0].name == "an \"old\" one/" && year(past[0].at) == 2023 && past[1].name == "\xc3\xa4\xf0\x9f\x98\x80"
+        && year(past[1].at) == 2026 && past[2].name == "newname\":\"x" && !past[2].at, "Steam's list of earlier names");
+    check(parseSteamNames("[]", 2026).empty() && parseSteamNames("<html>\"newname\":\"no\"", 2026).empty(), "no names where there are none");
+    const u64 a = 76561197960265729ull, b = a + 1, c = a + 2, me = a + 3;
+    const i64 t = 1766000000, day = 86400;
+    const std::string file = dir + "/names.txt";
+    std::error_code ec;
+    stdfs::remove(file, ec);
+    {
+        Names n;
+        n.self = me;
+        check(!n.open(file), "there is no file of names yet");
+        n.seen(a, "^1first", t);
+        n.seen(a, "second  one ", t + 5 * day);
+        n.seen(a, "^3first", t + 9 * day);
+        n.seen(b, "somebody\telse", t);
+        n.seen(b, "second  one", t);
+        n.seen(0, "a bot", t);
+        n.seen(me, "myself", t);
+        n.setAlias(b, "  The ^2Twin ");
+        n.setAlias(me, "never");
+        for (int i = 0; i < 40; i++) n.seen(c, strf("name %d", i), t + i * 60);
+    }   // the end of the program writes what is left
+    check(!stdfs::exists(file + ".new", ec), "nothing half written is left");
+    Names n;
+    n.self = me;
+    check(n.open(file), "the file of names is there");
+    const auto* p = n.find(a);
+    check(p && p->names.size() == 2 && p->names[0].text == "^3first" && p->names[1].text == "second  one" && p->names[0].last > p->names[1].last
+        && p->names[0].first < p->names[1].first, "names come back, the latest first, other colours are no other name");
+    check(!n.find(0) && !n.find(me) && n.find(b) && n.find(b)->names.size() == 2 && n.find(b)->names[0].text == "somebody else", "no bots, not yourself, one line each");
+    check(n.find(c) && n.find(c)->names.size() == 24 && n.find(c)->names[0].text == "name 39", "a long list keeps the latest");
+    check(n.called(b, "x") == "The ^2Twin" && n.called(a, "x") == "x" && n.called(me, "x") == "x", "an alias is shown, yours never");
+    u32 seen = 0;
+    check(n.changed(seen) && !n.changed(seen), "nothing changed twice");
+    n.setAlias(a, "the twin");
+    check(n.changed(seen) && n.alike(a) == std::vector<u64>{b} && n.key(a, "") == n.key(b, "") && n.key(c, "") != n.key(a, ""), "one alias, one person");
+    n.setAlias(b, "");
+    check(n.alike(a).empty() && n.alias(b).empty(),
+        "without the alias they are two again");
+    n.stop();
+    std::ifstream f(file);
+    std::string all((std::istreambuf_iterator<char>(f)), {});
+    check(all.find("alias\tthe twin") != all.npos && all.find("Twin") == all.npos, "and the file says so");
+}
+
 // Somebody strafes with random reversals and the beam follows a fixed time late. The report has to say exactly that.
-static AimReport followLate(int late) {
+// moves: you strafe as well, every 200 ms, and your hand knows about that at once.
+static AimReport followLate(int late, bool moves = false, float high = 0) {
     AimRecorder rec;
-    const Vec3 eye{0, 0, 26};
+    Vec3 eye{0, 0, 26};
+    float own = 0;
     std::vector<float> path;
     float y = 0, speed = 0;
     int dir = 1, turnAt = 0;
@@ -346,10 +402,14 @@ static AimReport followLate(int late) {
         speed += std::clamp(float(dir) * 320 - speed, -13.0f, 13.0f);
         y += speed * 0.004f;
         path.push_back(y);
+        if (moves) {
+            own += std::clamp((t / 200 % 2 ? 320.0f : -320.0f) - own, -13.0f, 13.0f);
+            eye.y += own * 0.004f;
+        }
         const Vec3 real{300, y, 0}, aim = Vec3{300, path[path.size() - 1 - std::min(path.size() - 1, size_t(late / 4))],
-            4};
+            4 + high};
         const Vec3 beam = normalize(aim - eye);
-        rec.sample(t, eye, beam, real);
+        rec.sample(t, eye, beam, real, {0, own, 0}, {0, speed, 0});
         if (t % 48 == 0) rec.shot(ClientGame::rayPlayer(eye, beam, 768, real, 32) >= 0);
     }
     return rec.report();
@@ -362,12 +422,14 @@ static int hitsIn(const AimReport& r) {
 }
 
 static void testAim() {
-    const AimReport a = followLate(0), b = followLate(128);
-    logf("     on time: %d of %d hit, %.1f units behind; 128 ms late: %d hit, %.1f behind, reaction %d ms", hitsIn(a),
-        int(a.shots.size()), double(a.behind), hitsIn(b), double(b.behind), b.react);
+    const AimReport a = followLate(0), b = followLate(128), c = followLate(128, true), d = followLate(0, false, 12), e = followLate(0, false, 44);
+    logf("     on time: %d of %d hit, %.1f units behind; 128 ms late: %d hit, %.1f behind, answers after %d ms, while strafing after %d ms", hitsIn(a),
+        int(a.shots.size()), double(a.behind), hitsIn(b), double(b.behind), b.answer, c.answer);
     check(a.ok && hitsIn(a) == int(a.shots.size()) && std::fabs(a.behind) < 0.5f, "aim report: a perfect hand");
-    check(b.ok && hitsIn(b) < hitsIn(a) * 3 / 4 && b.behind > 4 && b.react > 90 && b.react < 180,
+    check(b.ok && hitsIn(b) < hitsIn(a) * 3 / 4 && b.behind > 4 && std::abs(b.answer - 128) <= 16,
         "aim report: a late hand is measured as late");
+    check(std::abs(c.answer - 128) <= 16, "your own strafes do not make it look quicker");
+    check(!d.lift && e.lift < 0 && e.better > e.now + 20, "aiming higher or lower is only mentioned when it would have hit more");
 }
 
 // The original's animation code as it was written, in whole milliseconds and 16-bit angles. Ours has to give the same
@@ -583,6 +645,7 @@ int main(int argc, char** argv) {
     testCrosshairUpgrade();
     testPads(game, fs);
     testFights(dir);
+    testNames(dir);
 
     // Sample data that looks like the real thing.
     std::vector<ServerInfo> sv;
@@ -738,6 +801,7 @@ int main(int argc, char** argv) {
                 p.level = 12 + i;
                 p.recentHours = 21.5f;
                 p.games = {{"Quake Live", 18.2f, 2140}, {"Counter-Strike 2", 3.1f, 860}, {"Diabotical", 0, 74}};
+                p.past = {{"Earlier Player", 1711000000}, {"Even Earlier", 1511000000}};
             }
             known.push_back(p);
             friends.push_back({p.id, p.name, i % 3 != 2, i < 4, i == 4 || i == 5, i < 3 ? sv[size_t(i * 3)].address : ""});
@@ -766,10 +830,38 @@ int main(int argc, char** argv) {
         };
         game.pictureOf = sh.picture;
         sh.steamPage = [&](u64, bool) { did = "steam"; };
+        Names names;
+        names.show = con.find("cg_aliases");
+        sh.names = game.names = &names;
+        const i64 today = i64(time(nullptr));
+        names.seen(first + 1, "^4Before", today - 86400 * 12);
+        names.seen(first + 1, "^2player 1^7", today - 86400);
+        names.seen(first + 3, "Some Alt", today - 86400 * 40);
+        names.seen(first + 3, "^4player 3^7", today - 86400 * 3);
+        names.setAlias(first + 3, "Known One");
+        auto fights = game.fights.log();
+        for (int i = 0; i < 6; i++) {
+            LgFight x = fights[size_t(i)];
+            x.steam = first + (i & 1 ? 1 : 3);
+            x.opponent = i & 1 ? "^2player 1" : "^4player 3";
+            x.when += 100000;
+            x.theirHits = 40;
+            x.theirShots = 100;
+            fights.push_back(x);
+        }
+        game.fights.restore(fights);
         menu.open(Menu::Profile);
         frame(3);
         press("DOWNARROW");
         press("DOWNARROW");
+        shot("profile0");
+        did.clear();
+        click(ui.W - 400, 309);
+        check(ui.editing != nullptr, "an alias can be typed");
+        if (ui.editing) *ui.editing = "known one";
+        press("ENTER");
+        check(names.alias(first + 1) == "known one" && !ui.editing && did.empty(), "Enter gives the alias and joins nothing");
+        ui.mouse = {-50, -50};
         shot("profile");
         press("ENTER");
         check(did.starts_with("connect 10.0.0."), "Enter joins the server a friend is on");
@@ -785,6 +877,28 @@ int main(int argc, char** argv) {
         std::string score = "scores_ffa 12 0 0";
         for (int i = 0; i < 12; i++) score += strf(" %d %d %d %d 0 4 0 2 %d 0 0 0 0 0 0 1 0 0", i, 30 - i * 2, 20 + i * 9, 6 + i, 38 + i % 9);
         game.serverCommand(score);
+        static std::string said;
+        g_logSink = [](const char* l) { said += l; said += '\n'; };
+        for (const char* c : {"chat \"1 ^2player 1^7: hello player 3\"", "tchat \"3 (^4player 3^7): over here\"", "chat \"2 ^3player 2^7: hi\"",
+            "print \"^2player 1^7 disconnected\n\"", "print \"^2player 10^7 connected\n\""}) game.serverCommand(c);
+        g_logSink = nullptr;
+        check(said.find("known one: hello player 3") != said.npos && said.find("(Known One): over here") != said.npos && said.find("player 2: hi") != said.npos
+            && said.find("known one disconnected") != said.npos && said.find("player 10 connected") != said.npos, "aliases in front of what people say");
+        auto shown = [&](int c) { for (auto& l : game.roster()) if (l.client == c) return l.name + "|" + l.real; return std::string(); };
+        check(shown(1) == "known one|^2player 1^7" && shown(2) == "^3player 2^7|^3player 2^7", "the scoreboard has the alias and knows the name");
+        con.set("cg_aliases", "0");
+        game.render(5000, 8);
+        r.endFrame();
+        check(shown(1) == "^2player 1^7|^2player 1^7", "aliases can be switched off during a match");
+        con.set("cg_aliases", "1");
+        game.render(5000, 8);
+        r.endFrame();
+        check(shown(1) == "known one|^2player 1^7", "and on again");
+        menu.open(Menu::Stats);
+        frame(3);
+        click(100, 198);
+        ui.mouse = {-50, -50};
+        shot("rivals");
         sh.isLive = sh.inGame = true;
         menu.open(Menu::Match);
         frame(3);
@@ -803,6 +917,49 @@ int main(int argc, char** argv) {
         game.showScores = true;
         for (int i = 0; i < 60; i++) { game.render(5000, 8); r.endFrame(); }
         if (out != "-") check(r.capture(out + "board.png"), "scoreboard");
+        {
+            std::map<int, int> hc;
+            for (auto& p : game.roster()) hc[p.client] = p.handicap;
+            check(hc[0] == 80 && hc[1] == 100 && hc[2] == 57 && hc[4] == 100, "handicaps come out of the health servers send, bots have none");
+        }
+        game.showScores = false;
+        game.net.live = true;
+        game.net.ping = 24;
+        for (const char* style : {"1", "0"}) {   // your own one in the corner
+            con.set("cg_hudStyle", style);
+            for (int i = 0; i < 40; i++) { game.render(5000, 8); r.endFrame(); }
+            if (out != "-") check(r.capture(out + (style[0] == '1' ? "handicap_full.png" : "handicap_simple.png")), "handicap in the corner");
+        }
+        // What changes while a match is on. The server is in a warmup that never ends and has its own text where the map's title goes.
+        auto cs = [&](int i, const std::string& v) { game.serverCommand(strf("cs %d \"%s\"", i, v.c_str())); };
+        auto show = [&](const std::string& name) {
+            for (int i = 0; i < 30; i++) { game.render(5000, 8); r.endFrame(); }
+            if (out != "-") check(r.capture(out + name + ".png"), name.c_str());
+        };
+        auto line = [&](int c) { for (auto& l : game.roster()) if (l.client == c) return l; return RosterLine{}; };
+        cs(531, game.gamestate().cs[531] + "\\cn\\^6[ab]");
+        check(line(2).name == "^6[ab]^7 ^3player 2^7" && line(2).real == "^3player 2^7", "the clan stands in front of the name");
+        check(line(5).score == 20, "a score belongs to whoever has the number");
+        cs(534, "n\\newcomer\\t\\0\\model\\sarge\\hc\\200\\rp\\0\\st\\76561197960265999");
+        check(line(5).name == "newcomer" && !line(5).score && line(5).ping < 0, "somebody new does not get it");
+        cs(3, "^5Some ^7Server ^3#1");
+        cs(5, "\\time\\-1");
+        cs(659, "^3player 2^7");
+        cs(529, game.gamestate().cs[529] + "\\rp\\1");
+        game.serverCommand("chat \"2 ^3player 2^7: ^2this is as long as a line in the chat can get, with a colour that has to go on in the next row, and only "
+            "at the very end stands what matters\"");
+        con.set("cg_hudStyle", "1");
+        show("match_full");
+        con.set("cg_hudStyle", "0");
+        show("match_simple");
+        game.showScores = true;
+        show("board_warmup");
+        cs(5, "0");
+        cs(0, "\\mapname\\thunderstruck\\g_gametype\\2\\g_startingHealth\\200\\sv_hostname\\Race");
+        game.serverCommand("scores_race 3 0 45230 20 5 1 -1 30 5 2 44100 25 6");
+        check(line(2).score == 44100 && line(2).ping == 25 && game.roster()[0].client == 2 && game.roster()[1].client == 0, "in a race the shortest time is first");
+        show("board_race");
+        game.showScores = false;
         logf("%s", fails ? "UI: FAILED" : "UI: all passed");
         return fails ? 1 : 0;
     }
@@ -979,6 +1136,83 @@ int main(int argc, char** argv) {
             menu.tab = Menu::Player;
             shot(who.substr(0, who.find('/')));
         }
+        return fails ? 1 : 0;
+    }
+    if (part == "buttons") {   // every control in every state on one picture; the mouse is somewhere else for each of them
+        menu.open(Menu::Home);
+        frame(200);
+        bool sw[2] = {false, true};
+        float v[2] = {0.35f, 0.7f};
+        std::string text[3] = {"", "Lightning", "Lightning"};
+        for (int i = 0; i < 60; i++) {
+            ui.begin(8, 1);
+            game.renderBackdrop(8, menu.preview(), 0.5f, 0.5f);
+            if (const Scene* s = menu.stage(8)) r.renderScene(*s);
+            ui.grad({0, 0, ui.W, ui.H}, {4, 5, 8, 190}, {4, 5, 8, 120}, true);
+            auto at = [&](float x, float y, int state) { ui.mouse = state == 1 || state == 2 ? Vec2{x * ui.s, y * ui.s} : Vec2{-900, -900}; ui.down = state == 2; };
+            auto note = [&](float x, float y, const char* t) { ui.text(Font::Body, 18, x, y, t, theme::mute); };
+            const float x0 = 90;
+            const char* names[] = {"At rest", "Under the mouse", "Pressed", "Not possible now"};
+            for (int st = 0; st < 4; st++) {
+                const float x = x0 + 440 * float(st);
+                note(x, 52, names[st]);
+                at(x + 250, 130, st);
+                ui.button({x, 88, 350, 72}, "Join", Ui::Primary, st < 3, "Enter");
+                at(x + 100, 210, st);
+                ui.button({x, 184, 170, 50}, "Save", Ui::Primary, st < 3);
+                at(x + 300, 210, st);
+                ui.button({x + 190, 184, 160, 50}, "Reset", Ui::Secondary, st < 3);
+                at(x + 230, 290, st);
+                ui.button({x, 258, 350, 62}, "Cancel", Ui::Secondary, st < 3, "Esc");
+            }
+            for (int st = 0; st < 2; st++) {
+                const float x = x0 + 440 * float(st), y = 380;
+                float lx = x;
+                at(x + 30, y + 10, st);
+                ui.link(lx, y, "Copy address");
+                at(x + 200, y + 10, st);
+                ui.link(lx, y, "Refresh");
+                at(x + 300, y + 62, st);
+                ui.segments({x, y + 40, 350, 44}, {"Easy", "Advanced"}, 0);
+                for (int k = 0; k < 2; k++) { at(x + 28 + 90 * float(k), y + 122, st); ui.toggle(x + 56 + 90 * float(k), y + 110, sw[k]); }
+                at(x + 120, y + 180, st);
+                ui.choice(x, y + 162, {"Off", "Colour", "Pulse", "Both"}, 2);
+                at(x + 325, y + 236, st);
+                ui.stepper(x + 350, y + 218, 350, "Sharpened", 2, 5);
+                at(x + 170, y + 290, st);
+                ui.slider({x, y + 272, 350, 36}, v[st], 0, 1, 0.01f, 4000 + st, "%.2f");
+            }
+            {
+                const float x = x0 + 880, y = 380;
+                const char* w[] = {"At rest", "Under the mouse", "Written in"};
+                for (int k = 0; k < 3; k++) {
+                    at(x + 100, y + 20 + 60 * float(k), k == 1 ? 1 : 0);
+                    if (k == 2) ui.editing = &text[2];
+                    ui.field({x, y + 60 * float(k), 350, 46}, text[k], "Search all settings");
+                    note(x + 370, y + 12 + 60 * float(k), w[k]);
+                }
+                ui.editing = nullptr;
+                at(0, 0, 0);
+                float r0 = x + 60;
+                for (auto k : {"Esc", "Tab", "R", "Enter"}) { ui.cap(r0, y + 204, k, theme::hi, theme::hair); r0 += 74; }
+                note(x + 370, y + 192, "Keys");
+                const Rect a{x, y + 244, 350, 44}, c{x, y + 292, 350, 44}, d{x, y + 340, 350, 44};
+                at(x + 230, y + 312, 1);
+                ui.tone(c, false);
+                at(0, 0, 0);
+                ui.tone(d, false);
+                ui.mark(a, [&](bool) { ui.text(Font::Strong, 21, a.x + 16, a.y + 9, "Crosshair", theme::ink); });
+                ui.text(Font::Strong, 21, c.x + 16, c.y + 9, "HUD", theme::hi);
+                ui.text(Font::Strong, 21, d.x + 16, d.y + 9, "Sound", theme::dim);
+                note(x + 370, y + 254, "Chosen, also by keyboard");
+                note(x + 370, y + 302, "Under the mouse");
+                note(x + 370, y + 350, "At rest");
+            }
+            ui.down = false;
+            ui.end();
+            r.endFrame();
+        }
+        check(r.capture(out + "states.png"), "picture");
         return fails ? 1 : 0;
     }
     if (part == "home") {   // the first page, with several arenas

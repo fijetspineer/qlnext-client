@@ -661,7 +661,7 @@ void Pmove::weapon() {
         torso(ps->weapon == 1 ? TORSO_STAND2 : TORSO_STAND);
         return;
     }
-    if (ps->weapon == 15) return;
+    if (ps->weapon >= 15) return;   // no server of the game sends more than that, but the field has room for it
     const bool pressed = (cmd.buttons & BUTTON_ATTACK) && !(ps->pm_flags & PMF_NO_ATTACK);
     if (!pressed) spin = std::clamp(spin - msec, 0, 1000);
     if (pressed && (ps->pm_flags & 0x8000)) {

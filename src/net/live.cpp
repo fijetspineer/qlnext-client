@@ -57,6 +57,48 @@ int pakPureChecksum(const Bytes& c, int feed) {
     return blockChecksum(b);
 }
 
+// ---- what people paste to each other ---------------------------------------------------------------------
+bool serverLink(const std::string& text, std::string& address, std::string& password) {
+    auto trim = [](std::string s) {
+        const char* no = " \t\r\n\"'`<>";
+        const size_t a = s.find_first_not_of(no), b = s.find_last_not_of(no);
+        return a == s.npos ? std::string() : s.substr(a, b - a + 1);
+    };
+    auto good = [&](const std::string& s) {   // a number or a name, and maybe a port
+        const size_t c = s.find(':');
+        const std::string host = s.substr(0, c), port = c == s.npos ? "" : s.substr(c + 1);
+        auto only = [](const std::string& x, const char* more) {
+            return !x.empty() && std::all_of(x.begin(), x.end(), [&](char k) { return isdigit(u8(k)) || (more && (isalpha(u8(k)) || strchr(more, k))); });
+        };
+        return (host.find('.') != host.npos || host == "localhost") && only(host, "-.") && (c == s.npos || only(port, nullptr));
+    };
+    std::string at, pw;
+    const std::string all = trim(text);
+    if (const size_t i = lower(all).find("steam://connect/"); i != all.npos) {
+        at = all.substr(i + 16);
+        at = at.substr(0, at.find_first_of(" \t\r\n"));
+        if (const size_t s = at.find('/'); s != at.npos) { pw = at.substr(s + 1); at.resize(s); }
+    } else if (all.find_first_of(" ;") == all.npos)
+        at = all;
+    else {
+        std::string word, before;
+        for (size_t i = 0; i <= all.size(); i++) {
+            if (i < all.size() && !strchr(" \t\r\n;", all[i])) { word += all[i]; continue; }
+            word = trim(word);
+            if (word.empty()) continue;
+            if (before == "connect") at = word;
+            else if (before == "password") pw = word;
+            before = lower(word);
+            if (before[0] == '/' || before[0] == '\\') before.erase(0, 1);
+            word.clear();
+        }
+    }
+    if (!good(at)) return false;
+    address = at;
+    password = pw;
+    return true;
+}
+
 // ---- lifetime --------------------------------------------------------------------------------------------
 LiveClient::LiveClient() {
     wakeEv_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -147,6 +189,8 @@ bool LiveClient::connect(const std::string& a, const std::string& ui, AuthTicket
         st_ = {};
         bytesIn_ = bytesOut_ = 0;
         rateAt_ = nowNs();
+        refused_.clear();
+        cut_ = false;
         state_ = LinkState::Challenging;
     }
     run_ = true;
@@ -174,7 +218,7 @@ void LiveClient::disconnect(const std::string& why) {
     demoClose();
 }
 
-void LiveClient::fail(std::string why) { msg_ = std::move(why); state_ = LinkState::Off; }
+void LiveClient::fail(std::string why, bool cut) { msg_ = std::move(why); cut_ = cut; state_ = LinkState::Off; }
 
 void LiveClient::sendRaw(const Bytes& b) {
     sendto(SOCKET(sock_), reinterpret_cast<const char*>(b.data()), int(b.size()), 0, reinterpret_cast<sockaddr*>(addr_),
@@ -212,7 +256,6 @@ void LiveClient::onConnectionless(const u8* d, int n) {
     std::string line = s.substr(0, nl), rest = nl == s.npos ? "" : s.substr(nl + 1);
     if (line.starts_with("challengeResponse") && state_ == LinkState::Challenging) {
         challenge_ = atoi(line.c_str() + 17);
-        refused_.clear();
         state_ = LinkState::Connecting;
         lastSend_ = 0;
         msg_ = "Connecting";
@@ -221,11 +264,18 @@ void LiveClient::onConnectionless(const u8* d, int n) {
         msg_ = "Waiting for game state";
         lastSend_ = 0;
     } else if (line == "print") {
-        msg_ = refused_ = rest;
-        if (state_ < LinkState::AwaitingGamestate && lower(rest).find("server is full") != rest.npos) { fail(rest); return; }
+        while (!rest.empty() && u8(rest.back()) <= 32) rest.pop_back();
         logf("server: %s", stripColors(rest).c_str());
+        if (state_ >= LinkState::AwaitingGamestate || state_ == LinkState::Off) return;
+        // It says the same to every attempt: a wrong password or a ban does not get better by asking for 15 seconds. Only
+        // a challenge it no longer knows is worth another try, with a new one.
+        const std::string low = lower(rest);
+        const bool again = low.find("challenge") != low.npos;
+        if (low.find("server is full") != low.npos || (!again && rest == refused_ && state_ == LinkState::Connecting)) { fail(rest); return; }
+        msg_ = refused_ = rest;
+        if (again) { state_ = LinkState::Challenging; lastSend_ = 0; }
     } else if (line.starts_with("disconnect") && state_ >= LinkState::AwaitingGamestate && nowNs() - lastRecv_ > 3000000000LL)
-        fail("Server disconnected");
+        fail("Server disconnected", true);
 }
 
 // ---- receive ---------------------------------------------------------------------------------------------------
@@ -322,7 +372,12 @@ struct ParserSink : MessageSink {
             std::string v = infoValue(s.substr(5 + (s.size() > 5 && s[5] == '"')), "sv_serverid");
             if (!v.empty()) c->serverId_ = atoi(v.c_str());
         }
-        if (s.starts_with("disconnect")) c->fail(s.size() > 11 ? s.substr(11) : "Server disconnected");
+        if (s.starts_with("disconnect")) {
+            std::string why = s.size() > 11 ? s.substr(11) : "";
+            std::erase(why, '"');
+            const std::string low = lower(why);   // "Server quit", "Server crashed: ...", "timed out"; anything else means you
+            c->fail(why.empty() ? "Server disconnected" : why, why.empty() || low.starts_with("server ") || low.find("timed out") != low.npos);
+        }
     }
 
     void onSnapshot(const Snapshot& s) override { sawSnap = true; snap = s; }
@@ -554,6 +609,7 @@ void LiveClient::viewSample(const Snapshot& s) {
 double LiveClient::serverTime(i64 now) {
     std::lock_guard l(m_);
     if (!clockOk_) return 0;
+    now = std::max(now, lastTimeAt_);   // two threads ask, and whoever is let in second may have read the clock first
     // a late update is bridged by prediction; only what is beyond that costs delay
     const double room = std::clamp(lead_ + 5, 12.0, 50.0);
     double delay = snapMs_ - lead_ + std::clamp(jitter_ + lead_ - room, 0.0, 60.0) + double(extraDelay),
@@ -714,7 +770,7 @@ void LiveClient::writePacket(i64 now) {
     // acknowledged command number. We are not the original client, so we say 0 rather than claim that.
     constexpr u8 kSelfCheckStatus = 0;
     m.writeByte(kSelfCheckStatus ^ u8(parser_.serverCommandSequence));
-    for (int i = reliableAck_ + 1; i <= reliableSeq_; i++) {
+    for (int i = reliableAck_ + 1; i <= reliableSeq_ && m.curSize < 12000; i++) {   // the rest once these have arrived
         m.writeByte(clc_clientCommand);
         m.writeLong(i);
         m.writeString(reliable_[size_t(i & (kMaxReliable - 1))]);
@@ -787,7 +843,7 @@ void LiveClient::txLoop() {
         if (s == LinkState::Challenging || s == LinkState::Connecting) {
             std::lock_guard l(m_);
             sendConnect(now);
-            if (now - lastRecv_ > 15000000000LL) fail(refused_.empty() ? "No reply from " + address : refused_);
+            if (now - lastRecv_ > patience) fail(refused_.empty() ? "No reply from " + address : refused_);
             continue;
         }
         if (s < LinkState::AwaitingGamestate) continue;
@@ -834,7 +890,7 @@ void LiveClient::txLoop() {
         }
         std::lock_guard l(m_);
         if (!later_.empty() && roomFor(now)) { addReliable(later_.front()); later_.pop_front(); }
-        if (now - lastRecv_ > 40000000000LL) fail("Connection timed out");
+        if (now - lastRecv_ > 40000000000LL) fail("Connection timed out", true);
     }
     if (timer) CloseHandle(timer);
     if (h) AvRevertMmThreadCharacteristics(h);

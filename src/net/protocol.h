@@ -60,6 +60,7 @@ struct Usercmd {
     i8 forwardmove = 0, rightmove = 0, upmove = 0;
 };
 enum Buttons { BUTTON_ATTACK = 1, BUTTON_TALK = 2, BUTTON_USE_HOLDABLE = 4, BUTTON_GESTURE = 8, BUTTON_WALKING = 16,
+    BUTTON_JUMP = 2048,   // set for as long as jump is held (0x4b542f); the server lets go of whom you watch with it
     BUTTON_ANY = 4096 };
 
 enum StatIndex { STAT_HEALTH, STAT_HOLDABLE_ITEM, STAT_RUNE, STAT_WEAPONS, STAT_ARMOR, STAT_BSKILL, STAT_CLIENTS_READY,

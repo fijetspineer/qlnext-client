@@ -5,7 +5,7 @@ using namespace theme;
 
 enum { CS_VOTE_MAPS = 705, CS_VOTE_COUNT, CS_VOTE_OVER, CS_FLAGS = 658 };
 
-static std::string raceTime(int ms) {
+std::string raceTime(int ms) {
     const int a = std::abs(ms);
     return a >= 60000 ? strf("%d:%02d.%03d", a / 60000, a / 1000 % 60, a % 1000) : strf("%d.%03d", a / 1000, a % 1000);
 }
@@ -41,6 +41,23 @@ void ClientGame::hudExtra(double t, bool playing) {
         if (const double age = t - race_.splitAt; age >= 0 && age < 3000)
             say(Font::Number, 24, y + 68, (race_.split < 0 ? "-" : "+") + raceTime(race_.split), race_.split < 0 ? good : bad);
     }
+}
+
+std::string ClientGame::scoreText(int v) const {
+    if (hudGametype_ == 2) return v > 0 && v < 0x7fffffff ? raceTime(v) : "-";
+    return v <= -999 ? "-" : std::to_string(v);
+}
+
+std::string ClientGame::placed(int cs, const char* otherwise) const {
+    const std::string& s = gs_.cs[size_t(cs)];
+    if (s.empty()) return otherwise;
+    for (auto& c : clients_) if (c.valid && c.called && stripColors(c.real) == stripColors(s)) return c.name;
+    return s;
+}
+
+int ClientGame::watchable() const {
+    return net.live && haveState_ && pred_.pm_type == PM_SPECTATOR && !(pred_.pm_flags & PMF_FOLLOW) && crossClient_ >= 0
+        && now_ - crossTime_ >= 0 && now_ - crossTime_ < 200 && clients_[size_t(crossClient_)].valid ? crossClient_ : -1;
 }
 
 std::string ClientGame::flagState(int team) const {
@@ -86,6 +103,22 @@ void ClientGame::hudMapVote(double) {
             u.text(Font::Strong, 18, q.x + 10, y + 4, gt, hi);
         }
     }
+}
+
+// What the keys do while you watch somebody, for the first seconds. Only spectators can let go: whoever died in a team
+// round stays with the team unless the server allows it (qagame 0x10033f82, g_teamSpecFreeCam).
+std::string ClientGame::watchHint(double t) {
+    const bool on = net.live && !canvas_ && (pred_.pm_flags & PMF_FOLLOW) && clients_[size_t(gs_.clientNum & 63)].team == TEAM_SPEC;
+    if (on && !watching_) watchingAt_ = t;
+    watching_ = on;
+    return on && t - watchingAt_ < 6000 ? "Fire: next player, Jump: fly free" : "";
+}
+
+std::string ClientGame::handicapLine() const {
+    const auto& p = pred_;
+    if (p.clientNum < 0 || p.clientNum > 63 || p.pm_type == PM_SPECTATOR || (p.pm_flags & PMF_FOLLOW)) return "";
+    const int own = clients_[size_t(p.clientNum)].handicap;
+    return own < 100 ? strf("Handicap %d", own) : "";
 }
 
 // While you watch somebody who dies, the view goes on to whoever did it.

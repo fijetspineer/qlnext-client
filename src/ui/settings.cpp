@@ -46,14 +46,14 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
         {},
         {
             H("Mouse"),
-            N("Sensitivity", "Same scale as in Quake Live.", "sensitivity", 0.05f, 15, 0.05f,
+            N("Sensitivity", "", "sensitivity", 0.05f, 15, 0.05f,
                 "%.2f"),
-            N("Mouse DPI", "Only for the distance shown here.", "ui_dpi", 200,
+            N("Mouse DPI", "Only for the distance shown.", "ui_dpi", 200,
                 6400, 50, "%.0f"),
             N("Mouse Acceleration", "", "cl_mouseAccel", 0, 1, 0.01f, "0=Off|%.2f"),
-            N("Acceleration Power", "2 grows evenly. Higher comes late and steeply.", "cl_mouseAccelPower",
+            N("Acceleration Power", "Higher comes later and steeper.", "cl_mouseAccelPower",
                 1, 5, 0.05f, "%.2f", "cl_mouseAccel"),
-            N("Acceleration Offset", "Slower than this nothing happens, in counts per ms.", "cl_mouseAccelOffset", 0, 50, 0.5f, "%.1f",
+            N("Acceleration Offset", "Starts above this many counts per ms.", "cl_mouseAccelOffset", 0, 50, 0.5f, "%.1f",
                 "cl_mouseAccel"),
             N("Sensitivity Cap", "", "cl_mouseSensCap", 0, 50, 0.5f, "0=None|%.1f", "cl_mouseAccel"),
             C("Vertical Look", "", "m_pitch", {{"Normal", "0.022"}, {"Inverted", "-0.022"}}),
@@ -62,18 +62,18 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             C("Zoom Mode", "", "cg_zoomToggle",
                 {{"Hold", "0"}, {"Toggle", "1"}}),
             N("Zoom FOV", "Smaller is closer.", "cg_zoomfov", 10, 90, 1, "%.0f"),
-            C("Zoom Sensitivity", "Scaled follows the zoom. Classic is Quake Live at 0.", "cg_zoomSensitivity",
+            C("Zoom Sensitivity", "Classic is as in Quake Live.", "cg_zoomSensitivity",
                 {{"Classic", "0"}, {"Scaled", "1"}, {"Unchanged", "-1"}}),
             T("Zoom Animation", "", "cg_zoomScaling"),
             H("Camera"),
             N("Field of View", "", "cg_fov", 60,
                 130, 1, "%.0f"),
-            C("Aspect Ratio", "Stretches a narrower picture, so players look wider.", "r_aspect",
+            C("Aspect Ratio", "Stretched, players look wider.", "r_aspect",
                 {{"Normal", "0"}, {"4:3", "1"}, {"5:4", "2"}, {"16:10", "3"}}),
-            N("View Bobbing", "Quake Live has 0.25.", "cg_bob", 0, 1, 0.05f, "%.2f"),
-            N("Damage Kick", "How far a hit throws your view.", "cg_kickScale", 0, 1, 0.05f, "%.2f")
+            N("View Bobbing", "", "cg_bob", 0, 1, 0.05f, "%.2f"),
+            N("Damage Kick", "Hits throw your view.", "cg_kickScale", 0, 1, 0.05f, "%.2f")
         },
-        { H("Display"), C("Display Mode", "Alt+Enter switches, too.", "r_fullscreen",
+        { H("Display"), C("Display Mode", "", "r_fullscreen",
             {{"Windowed", "0"}, {"Fullscreen", "1"}}),
             C("FPS Limit", "", "com_maxfps", {
             {"2x refresh", "0"},
@@ -81,36 +81,36 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             {"1000", "1000"},
             {"Unlimited", "-1"}
         }), T("VSync", "No tearing, but more delay.", "r_vsync"),
-            C("Frame Pacing", "Automatic picks what suits your graphics card.", "r_lowLatency", {{"Auto (Fast)", "2"}, {"Max FPS", "0"}, {"Low Latency", "1"}}),
-            C("Anti-Aliasing", "CMAA2 costs almost nothing. MSAA is smoother.", "r_msaa",
+            C("Frame Pacing", "", "r_lowLatency", {{"Auto (Fast)", "2"}, {"Max FPS", "0"}, {"Low Latency", "1"}}),
+            C("Anti-Aliasing", "MSAA is smoother but slower.", "r_msaa",
             {{"Off", "1"}, {"CMAA2 (Fast)", "0"}, {"2x MSAA", "2"}, {"4x MSAA", "4"}, {"8x MSAA", "8"}}),
-            N("Render Scale", "Below 1 is faster, above 1 sharper.", "r_renderScale", 0.5f, 2, 0.1f, "%.1f"),
+            N("Render Scale", "Lower is faster, higher sharper.", "r_renderScale", 0.5f, 2, 0.1f, "%.1f"),
             H("Image"), N("Brightness", "", "r_brightness", 0.5f, 2, 0.05f, "%.2f"),
-            N("Shadow Boost", "Brightens only the dark corners.", "r_shadowLift", 0, 1, 0.05f,
+            N("Shadow Boost", "", "r_shadowLift", 0, 1, 0.05f,
             "%.2f"),
             N("Contrast", "", "r_contrast", 0.5f, 2, 0.05f, "%.2f"),
             N("Saturation", "", "r_saturation", 0, 2.5f, 0.05f, "%.2f"),
             N("Sharpening", "", "r_sharpen", 0, 1.5f, 0.05f, "%.2f"),
-            T("Bloom", "Glow around bright things.", "r_bloom"),
+            T("Bloom", "", "r_bloom"),
             N("Bloom Intensity", "", "r_bloomStrength", 0, 1.5f, 0.05f, "%.2f", "r_bloom") },
         {
             {S::Style, "Map Style",
                 "", "ui_look"},
             H("Surfaces"),
-            C("Texture Quality", "Flat turns every texture into its average colour.", "r_picmip",
+            C("Texture Quality", "", "r_picmip",
                 {{"Full", "0"}, {"Low", "4"}, {"Flat", "10"}}),
-            C("Texture Filtering", "Sharpened adds detail and relief.", "r_textureQuality",
+            C("Texture Filtering", "", "r_textureQuality",
                 {{"Original", "0"}, {"Filtered", "1"}, {"Sharpened", "2"}}),
             T("Fullbright Walls", "", "r_fullbright"),
-            N("Wall Tint", "1 replaces the texture by the colour.", "r_wallTint",
+            N("Wall Tint", "", "r_wallTint",
                 0, 1, 0.05f, "%.2f"),
             K("Wall Colour", "", "r_wallColor", "r_wallTint"),
             N("Floor Tint", "", "r_floorTint", 0, 1, 0.05f, "%.2f"),
             K("Floor Colour", "", "r_floorColor", "r_floorTint"),
             N("Ceiling Tint", "", "r_ceilingTint", 0, 1, 0.05f, "%.2f"),
             K("Ceiling Colour", "", "r_ceilingColor", "r_ceilingTint"),
-            N("World Brightness", "Players stay as bright as they are.", "r_worldBrightness", 0.1f, 2.5f, 0.05f, "%.2f"),
-            N("World Saturation", "Players keep their colours.", "r_worldSaturation", 0, 2, 0.05f, "%.2f"),
+            N("World Brightness", "", "r_worldBrightness", 0.1f, 2.5f, 0.05f, "%.2f"),
+            N("World Saturation", "", "r_worldSaturation", 0, 2, 0.05f, "%.2f"),
             H("Materials"),
             P("Wall Material", "", "r_wallMaterial", 1),
             P("Floor Material", "", "r_floorMaterial", 1),
@@ -120,24 +120,24 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             H("Sky"),
             P("Skybox", "", "r_sky", 0),
             K("Sky Colour", "", "r_skyColor", "r_sky=1/14"),
-            N("Sky Variation", "Every number is another version of this sky.", "r_skySeed", 1, 99, 1, "%.0f", "r_sky>1&!r_sky>13"),
+            N("Sky Variation", "", "r_skySeed", 1, 99, 1, "%.0f", "r_sky>1&!r_sky>13"),
             N("Sky Direction", "", "r_skyTurn", 0, 355, 5, "%.0f", "r_sky>1"),
             N("Sky Brightness", "", "r_skyBrightness", 0.1f, 2, 0.05f, "%.2f", "!r_sky=1"),
             N("Sun Height", "", "r_skySun", 2, 80, 1, "2=Automatic|%.0f", "r_sky>1&!r_sky>5"),
             N("Cloud Cover", "", "r_skyClouds", 0.05f, 1, 0.05f, "0.05=Automatic|%.2f", "r_sky>1&!r_sky>6"),
-            C("Sky Resolution", "4096 needs half a gigabyte on the graphics card.", "r_skyDetail",
+            C("Sky Resolution", "4096 needs 512 MB of video memory.", "r_skyDetail",
                 {{"1024", "1024"}, {"2048", "2048"}, {"4096", "4096"}}, "r_sky>1"),
             H("Lighting"),
             C("Lighting Mode", "", "r_vertexLight", {{"Shadows", "0"}, {"Smooth", "1"}}),
             N("Lightmap Intensity", "", "r_mapOverBrightBits", 0, 4, 1, "%.0f"),
-            N("Lightmap Cap", "Lower tames glaring walls.", "r_mapOverBrightCap", 60, 255, 5, "%.0f"),
-            N("Directional Shading", "Every wall direction gets its own brightness.", "r_corners", 0, 1, 0.05f, "%.2f"),
+            N("Lightmap Cap", "", "r_mapOverBrightCap", 60, 255, 5, "%.0f"),
+            N("Directional Shading", "", "r_corners", 0, 1, 0.05f, "%.2f"),
             H("Edge Lines"),
             N("Edge Opacity", "", "r_edges", 0, 1, 0.05f, "%.2f"),
             K("Edge Colour", "", "r_edgeColor", "r_edges"),
             N("Edge Width", "", "r_edgeWidth", 0.5f, 5, 0.25f, "%.2f", "r_edges"),
             H("Distance Fog"),
-            N("Fog Density", "Only the map fades, not the players.", "r_fade", 0, 1, 0.05f,
+            N("Fog Density", "Players do not fade.", "r_fade", 0, 1, 0.05f,
                 "%.2f"),
             K("Fog Colour", "", "r_fadeColor", "r_fade"),
             N("Fog Distance", "Lightning reaches 768.", "r_fadeDistance", 300, 6000, 100, "%.0f", "r_fade"),
@@ -153,7 +153,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             K("Grid Colour", "", "r_gridColor", "r_grid"),
             N("Grid Opacity", "", "r_gridStrength", 0, 1, 0.05f, "%.2f", "r_grid"),
             N("Grid Line Width", "", "r_gridWidth", 0.5f, 6, 0.25f, "%.2f", "r_grid&!r_gridStyle=3"),
-            N("Grid Size", "A player is 30 wide.", "r_gridSize", 16, 256, 8, "%.0f", "r_grid"),
+            N("Grid Size", "", "r_gridSize", 16, 256, 8, "%.0f", "r_grid"),
             H("Shots and Shadows"),
             T("Impact Marks", "Lightning leaves none.", "cg_marks"),
             N("Mark Duration", "", "cg_impactMarkTime", 1000, 30000, 1000, "%.0f ms", "cg_marks"),
@@ -166,14 +166,14 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
         {
             H("Enemies"),
             P("Player Material", "", "cg_enemyStyle", 2),
-            N("Skin Detail", "How much of the model's own texture shows.", "cg_enemyDetail", 0, 1, 0.05f,
+            N("Skin Detail", "", "cg_enemyDetail", 0, 1, 0.05f,
                 "%.2f", "cg_enemyStyle"),
             {S::Model, "Force Model",
-                "The hitbox is the same for all of them.",
+                "All have the same hitbox.",
                 "cg_forceEnemyModel"},
             C("Force Skin", "", "cg_forceEnemySkin",
                 {{"Default", ""}, {"Bright", "bright"}}),
-            T("Scale Models to Hitbox", "As in Quake Live.", "cg_scalePlayerModelsToBB"),
+            T("Scale Models to Hitbox", "", "cg_scalePlayerModelsToBB"),
             K("Head Colour", "", "cg_enemyHeadColor"),
             K("Body Colour", "", "cg_enemyUpperColor"),
             K("Legs Colour", "", "cg_enemyLowerColor"),
@@ -181,17 +181,17 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
                 0.5f, "%.1f"),
             K("Outline Colour", "", "cg_enemyOutlineColor", "cg_enemyOutline"),
             C("Weapon Visibility", "", "cg_enemyGun", inHand),
-            N("Hit Flash", "Enemies light up when you hit them.", "cg_enemyHitFlash", 0, 1,
+            N("Hit Flash", "", "cg_enemyHitFlash", 0, 1,
                 0.05f, "%.2f"),
-            T("Muzzle Light", "Firing guns light up the walls around them.", "cg_weaponLight"),
+            T("Muzzle Light", "Shots light up the walls.", "cg_weaponLight"),
             T("Crosshair Names", "", "cg_enemyCrosshairNames"),
-            T("Signs Over Players", "Writing, connection trouble and medals.", "cg_drawSprites"),
-            T("Hitbox Overlay", "In demos, while watching and against bots. Never against other players.", "cg_showHitbox"),
+            T("Signs Over Players", "Typing, lag and medals.", "cg_drawSprites"),
+            T("Hitbox Overlay", "Only in demos, spectating and against bots.", "cg_showHitbox"),
             K("Hitbox Colour", "", "cg_hitboxColor", "cg_showHitbox"),
             H("Teammates"),
             T("Team Overlay", "", "cg_drawTeamOverlay"),
             T("Teammate Names", "", "cg_teammateNames"),
-            T("Teammate Markers", "Frozen teammates and the flag carrier.", "cg_teammatePOIs"),
+            T("Teammate Markers", "Frozen players and the flag carrier.", "cg_teammatePOIs"),
             P("Player Material", "", "cg_teamStyle", 2),
             {S::Model, "Force Model", "",
                 "cg_forceTeamModel"},
@@ -205,7 +205,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             C("Weapon Visibility", "", "cg_teamGun", inHand),
             H("Corpses"),
             T("Corpse Visibility", "", "cg_deadBodies"),
-            T("Corpse Darkening", "So they do not look like targets.", "cg_deadBodyDarken", "cg_deadBodies"),
+            T("Corpse Darkening", "", "cg_deadBodyDarken", "cg_deadBodies"),
             T("Gibs", "", "cg_gibs"),
             T("Blood Effects", "", "cg_impactSparks")
         },
@@ -230,7 +230,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
                 {{"Off", "0"}, {"Colour", "1"}, {"Pulse", "2"}, {"Both", "3"}}, "cg_drawCrosshair"),
             K("Hit Colour", "", "cg_crosshairHitRGB",
                 "cg_drawCrosshair&cg_crosshairHitStyle&!cg_crosshairHitStyle=2"),
-            N("Hit Feedback Hold", "At 0 it ends with the first miss.", "cg_crosshairHitTime",
+            N("Hit Feedback Hold", "0 ends with the first miss.", "cg_crosshairHitTime",
                 0, 500, 10, "%.0f ms", "cg_drawCrosshair&cg_crosshairHitStyle"),
             C("Hit Marker", "", "cg_hitMarker",
                 {{"Off", "0"}, {"Hits and Kills", "1"}, {"Kills", "2"}})
@@ -241,7 +241,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
                 {{"Simple", "0"}, {"Full", "1"}}),
             S{S::Button, "Element Positions", "", "cg_hudPlaces", {}, 0, 1, 1, "Move", "cg_hudStyle"},
             S{S::Button, "Element Positions", "", "cg_hudPlacesSimple", {}, 0, 1, 1, "Move", "!cg_hudStyle"},
-            C("HUD Layout", "Automatic picks Lightning on LG servers.", "ui_hud",
+            C("HUD Layout", "Automatic is Lightning on LG servers.", "ui_hud",
                 {{"Automatic", "0"}, {"Lightning", "1"}, {"Classic", "2"}}, "cg_hudStyle"),
             C("Health Display", "", "cg_hudVitals", {
                 {"Bars", "0"},
@@ -249,7 +249,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
                 {"Rings", "2"},
                 {"Hidden", "3"}
             }, "cg_hudStyle"),
-            K("Health Colour", "Still turns yellow and red when it gets low.", "cg_hudHealthColor", "cg_hudStyle", true),
+            K("Health Colour", "Low health stays yellow and red.", "cg_hudHealthColor", "cg_hudStyle", true),
             K("Armour Colour", "", "cg_hudArmorColor", "cg_hudStyle", true),
             N("HUD Scale", "", "cg_hudScale", 0.6f, 1.6f, 0.05f, "%.2f"),
             N("Panel Opacity", "", "cg_hudOpacity", 0, 1, 0.05f, "%.2f", "cg_hudStyle"),
@@ -276,6 +276,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             T("Frag Messages", "", "cg_drawFragMessages", "cg_hudStyle"),
             T("Chat Messages", "", "cg_hudChat"),
             T("Team Chat Only", "", "cg_teamChatsOnly"),
+            T("Aliases", "Shows your aliases instead of names.", "cg_aliases"),
             C("Low Ammo Text", "", "cg_drawAmmoWarning", {{"Off", "0"}, {"Small", "2"}, {"Large", "1"}}),
             C("Weapon Bar", "", "cg_weaponBar", {{"Off", "0"}, {"Bottom", "1"}, {"Left", "2"}, {"Right", "3"}}, "!ui_hud=1&cg_hudStyle"),
             C("Speedometer", "", "cg_speedometer", {{"Off", "0"}, {"Number", "1"}, {"Graph", "2"}}),
@@ -289,14 +290,14 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             H("Spectating"),
             T("Player Names", "", "cg_specNames"),
             T("Follow the Killer", "", "cg_followKiller"),
-            C("After a Match", "What is kept by itself.", "cg_autoAction",
+            C("After a Match", "Saved automatically.", "cg_autoAction",
                 {{"Nothing", "0"}, {"Demo", "1"}, {"Screenshot", "2"}, {"Both", "3"}})
         },
         {
             H("Output"),
             S{S::Style, "Audio Preset", "", "ui_sound"},
             N("Master Volume", "", "s_volume", 0, 1, 0.02f, "%.2f"),
-            C("Audio Output", "Headphones tells front from back and above from below.", "s_headphones", {{"Speakers", "0"}, {"Headphones", "1"}}),
+            C("Audio Output", "Headphones tells front from back.", "s_headphones", {{"Speakers", "0"}, {"Headphones", "1"}}),
             T("Menu Sounds", "", "ui_sounds"),
             H("Hit Sounds"),
             C("Hit Sound", "", "cg_hitBeep", {
@@ -305,8 +306,8 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
                 {"By Damage", "2"},
                 {"Reversed", "3"}
             }),
-            C("Lightning Hits", "A steady tone lasts as long as you hit. A miss is a gap.", "cg_hitTone", {{"Beeps", "0"}, {"Steady, Soft", "1"}, {"Steady, Bright", "2"}}, "cg_hitBeep"),
-            C("Hit Sound Timing", "Confirmed waits for the server, about one ping.", "cg_hitTiming", {{"Instant", "1"}, {"Confirmed", "0"}}, "cg_hitBeep"),
+            C("Lightning Hits", "Steady plays for as long as you hit.", "cg_hitTone", {{"Beeps", "0"}, {"Steady, Soft", "1"}, {"Steady, Bright", "2"}}, "cg_hitBeep"),
+            C("Hit Sound Timing", "Confirmed waits for the server.", "cg_hitTiming", {{"Instant", "1"}, {"Confirmed", "0"}}, "cg_hitBeep"),
             N("Hit Sound Volume", "", "cg_hitVolume", 0, 3, 0.05f, "%.2f", "cg_hitBeep"),
             N("Hit Sound Pitch", "", "cg_hitTune", 0.4f, 2.5f, 0.05f, "%.2f", "cg_hitBeep"),
             C("Dynamic Pitch", "", "cg_hitPitch", {{"Nothing", "0"}, {"Damage", "1"}, {"Streak", "2"}}, "cg_hitBeep"),
@@ -326,7 +327,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             T("Last Standing Call", "", "cg_announcerLastStandingVO", "cg_announcer"),
             T("End Buzzer", "", "cg_buzzerSound"),
             H("Volume Mixer"),
-            C("Audio Isolation", "In a fight you hear only your opponent, and whoever hurts you.", "cg_isolate", {{"Off", "0"}, {"LG Servers", "1"}, {"All FFA", "2"}}),
+            C("Audio Isolation", "In a fight you hear only your opponent.", "cg_isolate", {{"Off", "0"}, {"LG Servers", "1"}, {"All FFA", "2"}}),
             T("Low Ammo Warning", "", "cg_lowAmmoWarningSound"),
             T("Chat Beep", "", "cg_chatbeep"),
             T("Team Chat Beep", "", "cg_teamChatBeep"),
@@ -339,23 +340,23 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             N("Ambient Volume", "", "s_ambient", 0, 1, 0.05f, "%.2f"),
             N("Effects Volume", "Teleporters, jump pads and messages.", "s_other", 0, 2, 0.05f, "%.2f")
         },
-        { H("Prediction"), C("Enemy Prediction", "The server looks back 75 ms at most. This covers the rest.", "cl_viewAhead", {
+        { H("Prediction"), C("Enemy Prediction", "Only matters at high ping.", "cl_viewAhead", {
             {"Automatic", "-1"},
             {"Off", "0"},
             {"10 ms", "10"},
             {"20 ms", "20"}
-        }), C("Replay Timing", "As Seen shows enemies where they were on your screen.", "cg_replayTiming",
-            {{"As Seen", "1"}, {"Server Time", "0"}}), C("Projectile Prediction", "Shows enemy shots where they are when your dodge arrives.", "cg_projectileNudge", {
+        }), C("Replay Timing", "As Seen is what your screen showed.", "cg_replayTiming",
+            {{"As Seen", "1"}, {"Server Time", "0"}}), C("Projectile Prediction", "Draws enemy shots ahead by your ping.", "cg_projectileNudge", {
             {"Automatic", "-1"},
             {"Off", "0"},
             {"40 ms", "40"},
             {"80 ms", "80"}
         }),
-            T("Weapon Prediction", "Your own shots appear when you fire.", "cg_predictWeapons"), T("Item Prediction", "Ammo, small health and weapons.", "cg_predictItems"), C("Command Rate", "", "cl_cmdrate", {{"125", "125"}, {"250", "250"}}), H("Updates"),
+            T("Weapon Prediction", "Your shots appear at once.", "cg_predictWeapons"), T("Item Prediction", "Pickups disappear at once.", "cg_predictItems"), C("Command Rate", "", "cl_cmdrate", {{"125", "125"}, {"250", "250"}}), H("Updates"),
             T("Check for Updates", "", "cl_checkUpdates"),
             H("Connection Quality"),
-            N("Packet Duplication", "Raise it if packets get lost.", "cl_packetdup", 0, 5, 1,
-            "%.0f"), N("Extra Interpolation", "Hides an unsteady connection. Best at 0.", "cl_extraDelay", 0, 60, 1, "%.0f ms") },
+            N("Packet Duplication", "Raise it against packet loss.", "cl_packetdup", 0, 5, 1,
+            "%.0f"), N("Extra Interpolation", "Hides an unsteady connection.", "cl_extraDelay", 0, 60, 1, "%.0f ms") },
         {},
         {}
     };
@@ -392,7 +393,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             N("Beam Width", "", "cg_enemyBeamWidth", 1, 30, 0.5f, "%.1f", "!cg_enemyBeam=-1")
         });
     if (weapon_ == WP_RAILGUN)
-        add({ H("Rail Trail"), C("Trail Style", "Its colour is under Player Profile.", "cg_railStyle",
+        add({ H("Rail Trail"), C("Trail Style", "Colour: Player Profile.", "cg_railStyle",
             {{"Classic", "0"}, {"Line", "1"}}), N("Trail Width", "", "cg_railWidth", 1, 30, 1, "%.0f"),
             N("Trail Duration", "", "cg_railTrailTime", 50, 3000, 50, "%.0f ms") });
     if (weapon_ == WP_ROCKET) add({H("Rocket Launcher"), N("Smoke Trail Size", "", "cg_smokeRadius_RL", 0, 64, 4, "%.0f")});
@@ -409,7 +410,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
         T("Select Empty Weapons", "", "cg_switchToEmpty"),
         H("Projectiles"),
         K("Projectile Colour", "", "cg_projectileColor", "", true),
-        N("Explosion Scale", "Damage and range stay the same.", "cg_explosionSize", 0.2f, 1.5f,
+        N("Explosion Scale", "Only the look.", "cg_explosionSize", 0.2f, 1.5f,
         0.1f, "%.1f") });
     return g;
 }
@@ -608,7 +609,12 @@ float Menu::settingRow(Rect q, const Setting& s) {
     if (ui.moved && ui.hot(b)) focus_ = &s;
     const bool on = focus_ == &s;
     const float lit = ui.anim(ui.id(s.var, 5), on ? 1.0f : 0.0f, 36);
-    if (lit > 0.01f) ui.box(b, a(hi, int(20 * lit)));
+    if (lit > 0.01f) {   // a bar of light says where you are
+        const float f = ui.fade;
+        ui.fade *= lit;
+        ui.lit(b, Ui::Steel, 0, 0, 1, 14, {24, 28, 35, 212});
+        ui.fade = f;
+    }
     Cvar* c = sh.con->find(s.var);
     if (!c) return h;
     auto from = foundIn_.find(&s);
@@ -648,9 +654,9 @@ float Menu::settingRow(Rect q, const Setting& s) {
                     && atof(s.opt[k].second.c_str()) == double(c->f))
                     sel = int(k);
         const float w = ui.choiceWidth(n);
-        if (w <= cw + 50) {   // few and short: side by side
+        if (w <= cw + 56) {   // few and short: side by side
             if (const int r = ui.choice(right - w, y, n, sel, w); r >= 0) put(s, s.opt[size_t(r)].second);
-        } else if (const int d = ui.stepper(right, y, 300, sel < 0 ? c->value : n[size_t(sel)]))
+        } else if (const int d = ui.stepper(right, y, 300, sel < 0 ? c->value : n[size_t(sel)], sel, int(n.size())))
             put(s, s.opt[size_t(std::clamp(sel + d, 0, int(s.opt.size()) - 1))].second);
         if (s.var == "cg_hitTone" && atoi(c->value.c_str()) != (sel < 0 ? 0 : atoi(s.opt[size_t(sel)].second.c_str()))) sh.game->previewSound(false);   // hear it at once
     } else if (s.type == Setting::Style) {
@@ -661,9 +667,8 @@ float Menu::settingRow(Rect q, const Setting& s) {
             const float w = (q.w - 26) / 3;
             const Rect t{q.x + 16 + float(k % 3) * w, q.y + kRow + float(k / 3) * kStyleRow, w - 6, kStyleRow - 6};
             const bool sel = now == m.name;
-            const float k2 = ui.anim(ui.id(m.name, 6), ui.hot(t) ? 1.0f : 0.0f, 34);
-            ui.plate(t, sel ? hi : mix(panel, hover, k2), 10);
-            ui.textFit(Font::Strong, 20, t.x + t.w / 2, t.y + 10, t.w - 16, m.name, sel ? ink : hi, 1);
+            const auto l = ui.tile(t, sel, int(k));
+            ui.textFit(Font::Strong, 20, t.x + t.w / 2, t.y + 10, t.w - 16, m.name, l.a, 1);
             if (ui.clicked(t)) pickStyle(s, int(k));
         }
     } else if (s.type == Setting::Picture) {
@@ -672,8 +677,7 @@ float Menu::settingRow(Rect q, const Setting& s) {
         const std::string name = k < 0 ? "Your own" : l[size_t(k)].name;
         const float pw = s.art ? 34.0f : 60.0f, nw = ui.width(Font::Strong, 20, name);
         const Rect cur{right - nw - pw - 58, y, nw + pw + 58, 34};
-        const bool warm = ui.hot(cur);
-        ui.box(cur, open || warm ? hover : panel);
+        const bool warm = ui.tile(cur, false, 900).warm;
         if (k >= 0) artImage({cur.x, y, pw, 34}, s, l[size_t(k)]);
         ui.text(Font::Strong, 20, right - 38, y + 5, name, hi, 2);
         ui.icon(open ? "\uE70E" : "\uE70D", 13, right - 18, y + 17, open || warm ? hi : dim);
@@ -687,8 +691,7 @@ float Menu::settingRow(Rect q, const Setting& s) {
         };
         const float nw = ui.width(Font::Strong, 20, modelName(now)), pw = now.empty() ? 14.0f : 44.0f;
         const Rect cur{right - nw - pw - 44, y, nw + pw + 44, 34};
-        const bool warm = ui.hot(cur);
-        ui.box(cur, open || warm ? hover : panel);
+        const bool warm = ui.tile(cur, false, 900).warm;
         if (!now.empty() && ui.r.imageReady(icon(now))) ui.image({cur.x, y, 34, 34}, icon(now), {255, 255, 255, 255});
         ui.text(Font::Strong, 20, right - 38, y + 5, modelName(now), hi, 2);
         ui.icon(open ? "\uE70E" : "\uE70D", 13, right - 18, y + 17, open || warm ? hi : dim);
@@ -698,8 +701,8 @@ float Menu::settingRow(Rect q, const Setting& s) {
             const std::string m = k ? all[k - 1] : "";
             const Rect t{q.x + 16 + float(k % kModelCols) * w, q.y + kRow + 6 + float(k / kModelCols) * kModelRow, w - 5, kModelRow - 5};
             const bool sel = m == now;
-            ui.box(t, sel ? hi : ui.hot(t) ? hover : panel);
-            const Rect pic{t.x, t.y, t.w, t.w};
+            ui.tile(t, sel, 100 + int(k));
+            const Rect pic{t.x + 3, t.y + 3, t.w - 6, t.w - 6};
             if (!k)
                 ui.text(Font::Display, 44, t.x + t.w / 2, t.y + 12, "?", sel ? ink : mute, 1);
             else if (ui.r.imageReady(icon(m)))
@@ -718,7 +721,8 @@ float Menu::settingRow(Rect q, const Setting& s) {
         }
         const bool seen = v != 0 || !none;
         const Rect sw{right - 88, y + 2, 88, 30};
-        ui.box(sw, !seen ? panel : Color{u8(v >> 24), u8(v >> 16), u8(v >> 8), 255}, 0, ui.hot(sw) || open ? hi : hair, open || ui.hot(sw) ? 2.0f : 1.0f);
+        ui.box(sw, !seen ? panel : Color{u8(v >> 24), u8(v >> 16), u8(v >> 8), 255});
+        ui.rim(sw, open, 901, true);
         if (!seen) ui.text(Font::Body, kNote, sw.x + 44, y + 7, "Automatic", dim, 1);
         if (ui.clicked(sw)) colorVar_ = open ? "" : s.var;
         if (open) {
@@ -726,7 +730,7 @@ float Menu::settingRow(Rect q, const Setting& s) {
             if (ui.colorPicker({q.x + 16, q.y + kRow + 6, q.w - 32, 190}, n, i + 4)) put(s, strf("0x%08x", n));
             const Rect hx{q.x + 16, q.y + kRow + 206, 140, 40};   // the number, for a colour from somewhere else
             if (hexVar_ != s.var || ui.editing != &hex_) {
-                ui.box(hx, ui.hot(hx) ? hover : panel);
+                ui.lit(hx, Ui::Groove, ui.hot(hx) ? 1.0f : 0.0f);
                 ui.text(Font::Mono, kNote, hx.x + 14, hx.y + 10, !seen ? "" : strf("%06X", v >> 8), hi);
                 if (ui.clicked(hx)) {
                     hexVar_ = s.var;
@@ -834,11 +838,12 @@ std::string Menu::usual(const Setting& s) const {
 void Menu::helpText(Rect q) {   // what the one you are at does, where its name does not say it already
     if (!focus_) return;
     std::string h = focus_->help;
-    if (focus_->var == "ui_sound") for (auto& m : kSoundStyles) if (styleNow(*focus_) == m.name) h = m.about;
-    if (focus_->var.ends_with("_sens") && focus_->var.starts_with("w_"))
+    const bool own = changed(*focus_), all = advanced();
+    if (focus_->var == "ui_sound")   // the other names say it themselves
+        for (auto& m : kSoundStyles) if (styleNow(*focus_) == m.name && std::string(m.name).starts_with("LG")) h = m.about;
+    if (own && focus_->var.ends_with("_sens") && focus_->var.starts_with("w_"))
         h = strf("Now %.2f.", double(sh.con->find("sensitivity")->f * sh.con->find(focus_->var)->f / 100));
     const float r = q.x + q.w - 16;
-    const bool own = changed(*focus_), all = advanced();
     if (h.empty() && !own && !all) return;
     ui.box({q.x + 16, q.y, q.w - 32, 1}, theme::hair);
     ui.paragraph(Font::Body, 20, q.x + 16, q.y + 14, q.w - (all || own ? 270 : 32), h, dim);
@@ -940,7 +945,7 @@ void Menu::settingsPage(Rect) {
         return;
     }
     title(q, name, "", 246);
-    ui.field({q.x, q.y + 72, q.w, 48}, find_, "Search all settings");
+    ui.field({q.x, q.y + 72, q.w, 48}, find_, "Search");
     if (find_.empty() && ui.editing != &find_) ui.cap(q.x + q.w - 12, q.y + 96, "/", dim, hair);
     if (!find_.empty()) onlyChanged_ = false;
     if (!ui.editing && !ask_.go && capture_.empty()) {
@@ -1011,7 +1016,7 @@ void Menu::settingsPage(Rect) {
                     weapon_ = keep;
                 }
         if (l.empty()) {
-            ui.text(Font::Body, kText, list.x + 16, list.y + 6, onlyChanged_ ? "Everything is at its default." : "No setting is called that.", mute);
+            ui.text(Font::Body, kText, list.x + 16, list.y + 6, onlyChanged_ ? "Nothing changed." : "Nothing found.", mute);
             focus_ = nullptr;
         } else
             rows(list, l, 690);
@@ -1026,8 +1031,8 @@ float Menu::weaponTop(Rect q) {
     for (int k : kTuned) {
         const Rect b{x, q.y, w, 74};
         const bool on = weapon_ == k, warm = ui.hot(b);
-        ui.box({b.x, b.y, b.w - 4, 46}, on || warm ? hover : panel);
-        if (on) ui.box({b.x, b.y + 46, b.w - 4, 28}, hi);
+        ui.tile({b.x, b.y, b.w - 4, 74}, on, 9700 + k);
+        if (on) ui.lit({b.x + 3, b.y + 3, b.w - 10, 43}, Ui::Groove, 0, 0, 0, 0, {17, 20, 26, 255});   // the picture needs it dark
         ui.image({x + w / 2 - 19, q.y + 6, 34, 34}, sh.game->weaponIcon(k), {255, 255, 255, 255});
         bool own = false;   // a mark on the ones that differ from the normal settings
         for (auto n : {"sens", "fov", "zoom", "crosshair"}) {
@@ -1064,7 +1069,7 @@ void Menu::crosshairGrid(Rect q) {
     for (size_t i = 0; i < l.size(); i++) {
         const Rect b{q.x + float(i % kShapeCols) * w, q.y + float(i / kShapeCols) * h, w - 4, h - 4};
         const bool on = l[i] == mine.shape;
-        ui.box(b, on ? hi : ui.hot(b) ? hover : panel);
+        ui.tile(b, on, 200 + int(i), 0.5f);
         Crosshair c = mine;
         c.shape = l[i];
         const int light = int(c.color.r) + c.color.g + c.color.b;
@@ -1101,7 +1106,7 @@ void Menu::addSky(const std::string& f) {
     stdfs::create_directories(sh.home + "/skies", ec);
     const stdfs::path to = stdfs::path(sh.home) / "skies" / stdfs::path(f).filename();
     if (!stdfs::equivalent(f, to, ec)) stdfs::copy_file(f, to, stdfs::copy_options::overwrite_existing, ec);
-    if (!stdfs::exists(to, ec)) { ui.toast("Could not copy that picture", bad); return; }
+    if (!stdfs::exists(to, ec)) { ui.toast("Could not copy the picture.", bad); return; }
     skiesAt_ = 0;
     set("r_skyFile", to.filename().string());
     set("r_sky", std::to_string(int(SKY_PICTURE)));
@@ -1167,8 +1172,10 @@ void Menu::artGrid(Rect q, const Setting& s) {
     for (size_t i = 0; i < l.size(); i++) {
         const Rect t{q.x + float(int(i) % cols) * w, q.y + float(int(i) / cols) * h, w - 6, h - 6};
         const bool on = int(i) == now, warm = ui.hot(t);
-        ui.box(t, on ? hi : warm ? hover : panel);
-        artImage({t.x, t.y + (s.art == 2 ? 4.0f : 0.0f), t.w, t.h - 30}, s, l[i]);
+        ui.tile(t, on, 300 + int(i));
+        const Rect pic{t.x + 3, t.y + 3, t.w - 6, t.h - 33};
+        artImage(pic, s, l[i]);
+        if (s.art != 2) ui.lit(pic, Ui::Frame, 0, 0, 0, 0, clear, 0, -1);
         ui.textFit(Font::Strong, 17, t.x + t.w / 2, t.y + t.h - 25, t.w - 8, l[i].name, on ? ink : warm ? hi : dim, 1);
         if (ui.clicked(t)) pickArt(s, l[i]);
     }
@@ -1176,8 +1183,8 @@ void Menu::artGrid(Rect q, const Setting& s) {
     float x = q.x + q.w - 4;
     const float y = q.y + q.h - 32;
     if (ui.link(x, y, "Open folder", true)) sh.openFolder(sh.home + "/skies");
-    if (ui.link(x, y, "Add your own", true)) if (std::string f = sh.pickPicture(); !f.empty()) addSky(f);
-    ui.textFit(Font::Body, kNote, q.x + 2, y + 1, x - q.x - 20, "Panoramas: jpg, png, hdr", mute);
+    if (ui.link(x, y, "Add file", true)) if (std::string f = sh.pickPicture(); !f.empty()) addSky(f);
+    ui.textFit(Font::Body, kNote, q.x + 2, y + 1, x - q.x - 20, "Needs a panorama", mute);
 }
 
 void Menu::crosshairPane(Rect o) {
@@ -1210,16 +1217,17 @@ void Menu::mousePane(Rect q) {
         yaw = std::max(std::fabs(sh.con->find("m_yaw")->f), 0.0001f), dpi = std::max(sh.con->find("ui_dpi")->f, 50.0f);
     auto in = ui.enter(110, 30, 0);
     ui.text(Font::Display, 118, q.x, q.y - 34, strf("%.1f cm", double(360 / (yaw * sn * dpi) * 2.54f)), accent);
-    ui.text(Font::Body, 24, q.x + 2, q.y + 104, "for a full turn", dim);
+    ui.text(Font::Body, 24, q.x + 2, q.y + 104, "per 360\u00B0", dim);
     float y = q.y + 206;
     ui.text(Font::Title, 26, q.x, y, "From Another Game", hi);
     y += 48;
     if (const int c = ui.choice(q.x, y, {"CS2, Apex", "Valorant", "Overwatch"}, senseGame_, q.w, 38); c >= 0) senseGame_ = c;
     static const float per[3] = {0.022f, 0.07f, 0.0066f};
     y += 54;
-    const bool enter = ui.field({q.x, y, 250, 46}, senseText_, "Your sensitivity there");
+    const float fw = std::min(250.0f, q.w - 132);
+    const bool enter = ui.field({q.x, y, fw, 46}, senseText_, "Sensitivity there");
     const float there = float(atof(senseText_.c_str())), here = there * per[senseGame_] / yaw;
-    if (ui.button({q.x + 262, y, 180, 46}, there > 0 ? strf("Use %.3f", double(here)) : "Use", Ui::Primary, there > 0)
+    if (ui.button({q.x + fw + 12, y, std::min(180.0f, q.w - fw - 12), 46}, there > 0 ? strf("Use %.3f", double(here)) : "Use", Ui::Primary, there > 0)
         || (enter && there > 0)) {
         set("sensitivity", trimmed(here));
         ui.editing = nullptr;
@@ -1231,9 +1239,10 @@ void Menu::soundPane(Rect q) {
     auto in = ui.enter(110, 30, 0);
     if (const int c = ui.segments({q.x, q.y + 4, 300, 44}, {"Hit Sound", "Kill Sound"}, killSound_); c >= 0) killSound_ = c;
     const std::string v = killSound_ ? "cg_killSound" : "cg_hitSound", sw = killSound_ ? "cg_killBeep" : "cg_hitBeep";
+    const float down = q.w < 540 ? 44.0f : 0.0f;   // no room beside the tabs
     float lx = q.x + q.w;
-    if (ui.link(lx, q.y + 14, "Open folder", true)) sh.openFolder(sh.home + "/sounds");
-    if (ui.link(lx, q.y + 14, "Add a file", true))
+    if (ui.link(lx, q.y + 14 + down, "Open folder", true)) sh.openFolder(sh.home + "/sounds");
+    if (ui.link(lx, q.y + 14 + down, "Add file", true))
         if (std::string f = sh.pickSound(); !f.empty()) {
             std::error_code ec;
             stdfs::create_directories(sh.home + "/sounds", ec);
@@ -1258,10 +1267,10 @@ void Menu::soundPane(Rect q) {
         }
         if (f != sounds_) { sounds_ = f; sh.game->forgetSounds(); }
     }
-    std::vector<std::pair<std::string, std::string>> it{{"The game's own", ""}};
+    std::vector<std::pair<std::string, std::string>> it{{"Default", ""}};
     for (auto& [k, l] : toneNames()) it.push_back({l, std::string("tone:") + k});
     for (auto& f : sounds_) it.push_back({f, "file:" + f});
-    const Rect lv{q.x, q.y + 72, q.w, q.h - 72};
+    const Rect lv{q.x, q.y + 72 + down, q.w, q.h - 72 - down};
     const float rh = 48, off = ui.scroll(lv, float(it.size()) * rh, 9520);
     ui.clip(lv);
     const std::string cur = var(v);
@@ -1292,14 +1301,15 @@ void Menu::networkPane(Rect q) {
         draw = d.draw + d.frame / 2, scan = 500 / hz + (d.path == 0 ? 1000 / hz : 0) + (d.vsync ? 500 / hz : 0), all = mouse + draw + scan;
     auto in = ui.enter(110, 30, 0);
     ui.text(Font::Display, 118, q.x, q.y - 34, strf("%.1f ms", double(all)), accent);
-    ui.text(Font::Body, 24, q.x + 2, q.y + 104, "from your hand to the screen", dim);
+    ui.text(Font::Body, 24, q.x + 2, q.y + 104, "hand to screen", dim);
+    const bool under = d.match && q.w < 600;   // no room for both side by side
     if (d.match) {
-        const float x = q.x + std::max(q.w * 0.5f, 330.0f);
-        ui.text(Font::Display, 118, x, q.y - 34, strf("%.0f ms", double(d.key + d.ping / 2)), hi);
-        ui.text(Font::Body, 24, x + 2, q.y + 104, "from your key to the server", dim);
+        const float x = under ? q.x : q.x + std::max(q.w * 0.5f, 330.0f), y = q.y + (under ? 160.0f : 0.0f);
+        ui.text(Font::Display, 118, x, y - 34, strf("%.0f ms", double(d.key + d.ping / 2)), hi);
+        ui.text(Font::Body, 24, x + 2, y + 104, "key to server", dim);
     }
     // the three shares of it, as long as they take
-    float x = q.x, y = q.y + 164;
+    float x = q.x, y = q.y + (under ? 324.0f : 164.0f);
     const std::pair<float, Color> share[3] = {{mouse, hi}, {draw, dim}, {scan, mute}};
     for (auto& [ms, c] : share) {
         const float w = q.w * ms / std::max(all, 0.01f);
@@ -1315,17 +1325,16 @@ void Menu::networkPane(Rect q) {
         if (!text.empty()) y = ui.paragraph(Font::Body, 19, q.x + (mark ? 24 : 0), y - 2, q.w - 110, text, trouble ? warn : mute);
         y += 12;
     };
-    part("Mouse Polling", d.mouseRate ? strf("%.2f ms", double(mouse)) : "-", !d.mouseRate ? "Move the mouse to measure it."
-        : d.mouseRate < 700 ? strf("%d reports a second. Its own software may allow 1000.", d.mouseRate) : "", d.mouseRate && d.mouseRate < 700, &share[0].second);
+    part("Mouse Polling", d.mouseRate ? strf("%.2f ms", double(mouse)) : "-", !d.mouseRate ? "Move the mouse."
+        : d.mouseRate < 700 ? strf("%d Hz. Its software may allow 1000.", d.mouseRate) : "", d.mouseRate && d.mouseRate < 700, &share[0].second);
     part("Render Latency", strf("%.1f ms", double(draw)), "", d.gpu > 3, &share[1].second);
-    part("Display Latency", strf("%.1f ms", double(scan)), d.vsync ? "VSync makes frames wait." : d.path == 0
-        ? "The picture goes through the Windows desktop. Use fullscreen and close overlays." : "", d.vsync || d.path == 0, &share[2].second);
-    y += 14;
-    part("Audio Latency", d.sound > 0 ? strf("%.1f ms", double(d.sound)) : "-", "", false);
+    part("Display Latency", strf("%.1f ms", double(scan)), d.vsync ? "VSync is on." : d.path == 0
+        ? "Use fullscreen and close overlays." : "", d.vsync || d.path == 0, &share[2].second);
     if (!d.match) return;
+    y += 14;
     part("Ping", strf("%.0f ms", double(d.ping)), "", d.ping > 90);
-    part("Interpolation Delay", strf("%.0f ms", double(std::max(d.ping / 2 + d.view, 0.0f))),
-        d.rewind > 78 ? strf("The server looks back 75 ms and you need %.0f: aim slightly ahead.", double(d.rewind)) : "", d.rewind > 78);
+    if (d.rewind > 78)   // the server looks back 75 ms at most
+        part("Interpolation Delay", strf("%.0f ms", double(std::max(d.ping / 2 + d.view, 0.0f))), "Aim slightly ahead.", true);
 }
 
 // ---- keys --------------------------------------------------------------------------------------------------------
@@ -1410,7 +1419,8 @@ void Menu::keysTab(Rect q) {
             const Rect b{x, y, cw, rh - 2};
             const bool cap = capture_ == cmd, warm = ui.hot(b);
             const float cy = y + rh / 2 - 1;
-            if (cap || warm) ui.box(b, cap ? accent : theme::panel);
+            if (cap) ui.lit(b, Ui::Hot, 0, 0, 0, 34);
+            else if (warm) ui.lit(b, Ui::Steel, 1, 0, 0, 0, {40, 45, 54, 120});
             ui.textFit(Font::Strong, 20, x + 14, cy - 12, cw - 150, l, cap ? ink : warm ? hi : dim);
             if (cap)
                 ui.text(Font::Strong, kNote, x + cw - 14, cy - 11, cw > 400 ? "Press a key, Del clears" : "Press a key", ink, 2);
@@ -1423,7 +1433,7 @@ void Menu::keysTab(Rect q) {
                         ui.cap(r, cy, k, hi, theme::hair);
                         r -= std::max(ui.width(Font::Strong, 16, k) + 16, 28.0f) + 6;
                     }
-                if (!n) ui.text(Font::Body, kNote, r, cy - 11, "Not set", mute, 2);
+                if (!n) ui.text(Font::Body, kNote, r, cy - 11, "\u2013", mute, 2);
             }
             if (ui.clicked(b)) { capture_ = cmd; captureAt_ = nowNs(); }
             y += rh;
@@ -1444,13 +1454,14 @@ void Menu::playerTab(Rect q, Rect p) {
         set("name", name_);
         ui.editing = nullptr;
         sh.identity();
-        ui.toast("You are now " + name_);
+        ui.toast("Name saved");
     }
     y += 64;
     float x = q.x;
     for (int k : {7, 1, 3, 2, 5, 4, 6, 0}) {   // colours what is typed next
         const Rect b{x, y, 40, 36};
-        ui.box(b, colorCode(char('0' + k)), 0, ui.hot(b) ? hi : clear, 3);
+        ui.box(b, colorCode(char('0' + k)));
+        ui.rim(b, false, 9640 + k, true);
         if (ui.clicked(b)) {
             if (name_.size() < 33) name_ += strf("^%d", k);
             ui.editing = &name_;
@@ -1458,7 +1469,7 @@ void Menu::playerTab(Rect q, Rect p) {
         x += 44;
     }
     x += 20;
-    if (sh.steam->ready() && ui.link(x, y + 7, "Use my Steam name")) {
+    if (sh.steam->ready() && ui.link(x, y + 7, "Use Steam name")) {
         set("name", "");
         name_ = sh.steam->personaName();
         sh.identity();
@@ -1472,8 +1483,13 @@ void Menu::playerTab(Rect q, Rect p) {
         for (int i = 1; i <= 26; i++) {
             const Rect b{q.x + float(i - 1) * w, y, w, 44};
             ui.box(b, crosshairWheel(i));
-            if (i == at) { ui.box({b.x, b.y - 8, w, 8}, hi); ui.box({b.x, b.y + b.h, w, 8}, hi); }
             if (ui.clicked(b)) { set(v, std::to_string(i)); sh.identity(); }
+        }
+        ui.lit({q.x, y, q.w, 44}, Ui::Frame, 0, 0, 0, 0, {0, 0, 0, 1}, 0, -1);
+        if (at >= 1 && at <= 26) {
+            const Rect b{q.x + float(at - 1) * w - 2, y - 5, w + 4, 54};
+            ui.box(b, crosshairWheel(at));
+            ui.lit(b, Ui::Frame, 0, 0, 1, 18, clear, 0, -1);
         }
         y += 78;
     };
@@ -1509,9 +1525,9 @@ void Menu::playerTab(Rect q, Rect p) {
         const Rect b{lv.x + float(i % size_t(cols)) * w, lv.y + float(i / size_t(cols)) * h - off, w - 6, h - 6};
         if (b.y > lv.y + lv.h || b.y + b.h < lv.y) continue;
         const bool on = models_[i] == base, warm = ui.hot(b);
-        ui.box(b, on ? hi : warm ? hover : panel);
+        ui.tile(b, on, 9650 + int(i));
         const int ic = ui.r.registerMaterial("models/players/" + models_[i] + "/icon_default", Surface::Ui);
-        if (ui.r.imageReady(ic)) ui.image({b.x, b.y, b.w, b.w}, ic, {255, 255, 255, 255});
+        if (ui.r.imageReady(ic)) ui.image({b.x + 3, b.y + 3, b.w - 6, b.w - 6}, ic, {255, 255, 255, 255});
         ui.textFit(Font::Strong, kNote, b.x + b.w / 2, b.y + b.w + 1, b.w - 6, modelName(models_[i]), on ? ink : warm ? hi : dim, 1);
         if (ui.clicked(b)) use(models_[i], skin);
     }
@@ -1523,7 +1539,7 @@ void Menu::offerConfig(const std::string& p) {
     if (const std::string e = lower(stdfs::path(p).extension().string()); e == ".jpg" || e == ".jpeg" || e == ".png" || e == ".hdr") { addSky(p); return; }
     ConfigFile c;
     if (!loadConfig(p, *sh.con, c)) {
-        notice = "That file does not contain any Quake Live settings.";
+        notice = "No Quake Live settings in that file.";
         noticeBad = true;
         return;
     }
@@ -1537,7 +1553,7 @@ void Menu::offerConfig(const std::string& p) {
 }
 
 void Menu::saveConfigRow(Rect q) {
-    const bool enter = ui.field({q.x, q.y, q.w - 152, 48}, saveName_, "Save the current settings as");
+    const bool enter = ui.field({q.x, q.y, q.w - 152, 48}, saveName_, "Save as");
     if (!(ui.button({q.x + q.w - 140, q.y, 140, 48}, "Save", Ui::Secondary, !saveName_.empty())
         || (enter && !saveName_.empty())))
         return;
@@ -1545,7 +1561,7 @@ void Menu::saveConfigRow(Rect q) {
     for (char ch : saveName_) if (isalnum(u8(ch)) || ch == ' ' || ch == '-' || ch == '_') n += ch;
     std::error_code ec;
     stdfs::create_directories(sh.home + "/configs", ec);
-    if (n.empty() || !saveConfig(*sh.con, sh.home + "/configs/" + n + ".cfg")) { ui.toast("Could not save it", bad); return; }
+    if (n.empty() || !saveConfig(*sh.con, sh.home + "/configs/" + n + ".cfg")) { ui.toast("Could not save", bad); return; }
     ui.toast("Saved as " + n);
     saveName_.clear();
     ui.editing = nullptr;
@@ -1556,7 +1572,7 @@ void Menu::saveConfigRow(Rect q) {
 void Menu::configsTab(Rect q, Rect p) {
     if (!configsRead_) { configsRead_ = true; findAll(); }
     float lx = q.x + 16;
-    if (ui.link(lx, q.y, "Open a file")) if (std::string f = sh.pickFile(); !f.empty()) offerConfig(f);
+    if (ui.link(lx, q.y, "Open file")) if (std::string f = sh.pickFile(); !f.empty()) offerConfig(f);
     if (ui.link(lx, q.y, "Open folder")) sh.openFolder(sh.home);
     if (configSel_.empty() && !configs_.empty()) configSel_ = configs_[0].path;
     const float rh = 50;
@@ -1575,7 +1591,7 @@ void Menu::configsTab(Rect q, Rect p) {
         ui.text(Font::Body, kNote, b.x + b.w - 16, b.y + 13, c.owner + (d < 1 ? ", today" : d < 2 ? ", yesterday" : strf(", %d days ago", int(d))), l.c, 2);
         if (ui.clicked(b)) configSel_ = c.path;
     }
-    if (configs_.empty()) ui.text(Font::Body, kText, q.x + 16, lv.y + 8, "Nothing found in your Quake Live folder.", mute);
+    if (configs_.empty()) ui.text(Font::Body, kText, q.x + 16, lv.y + 8, "No configs found.", mute);
     ui.unclip();
     saveConfigRow({q.x, q.y + q.h - 48, q.w, 48});
     if (configs_.empty()) return;
@@ -1616,12 +1632,10 @@ void Menu::configsTab(Rect q, Rect p) {
                 if (settingPart(k) == t.part && (ours || fromQuakeLive(k))) { Cvar* x = sh.con->find(k); n += x && x->known; }
         const bool on = (parts & t.part) && n;
         ui.text(Font::Strong, kText, p.x, y + 1, t.title, n ? hi : mute);
-        if (!n) ui.text(Font::Body, kText, p.x + 300, y + 1, "not in it", mute, 2);
+        if (!n) ui.text(Font::Body, kText, p.x + 300, y + 1, "none", mute, 2);
         else if (ui.toggle(p.x + 300, y, on)) parts ^= t.part;
         y += 44;
     }
-    if (!ours && c.unused)
-        ui.textFit(Font::Body, kNote, p.x, y + 8, p.w, strf("%d settings of the old engine stay out.", c.unused), mute);
     const float by = p.y + p.h - 72;
     auto after = [&] {
         sh.rebind();
@@ -1647,19 +1661,19 @@ void Menu::configsTab(Rect q, Rect p) {
         sh.con->restore(undo_);
         canUndo_ = false;
         after();
-        ui.toast("Your previous settings are back");
+        ui.toast("Settings restored");
     }
-    if (c.owner == "Saved by you" && ui.link(lx, by - 44, "Save over it")) {
+    if (c.owner == "Saved by you" && ui.link(lx, by - 44, "Overwrite")) {
         const std::string path = c.path, name = c.name;
-        ask_ = {"Save over " + name + "?", "It will hold your settings as they are now.", "Save", [this, path] {
-            ui.toast(saveConfig(*sh.con, path) ? "Saved" : "Could not save it");
+        ask_ = {"Overwrite " + name + "?", "", "Overwrite", [this, path] {
+            ui.toast(saveConfig(*sh.con, path) ? "Saved" : "Could not save");
             findAll();
         }};
         return;
     }
     if (c.owner == "Saved by you" && ui.link(lx, by - 44, "Delete")) {
         const std::string path = c.path;
-        ask_ = {"Delete " + c.name + "?", "The file is removed for good.", "Delete", [this, path] {
+        ask_ = {"Delete " + c.name + "?", "This cannot be undone.", "Delete", [this, path] {
             std::error_code ec;
             stdfs::remove(path, ec);
             findAll();

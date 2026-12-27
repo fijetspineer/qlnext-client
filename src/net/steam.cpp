@@ -58,6 +58,14 @@ bool Steam::init(std::string& why) {
     return true;
 }
 
+bool Steam::again(std::string& why) {
+    if (client_ && pipe_) vcall<bool>(client_, 1, pipe_);
+    user_ = friends_ = workshop_ = nullptr;
+    pipe_ = huser_ = 0;
+    ticket_ = 0;
+    return init(why);
+}
+
 Steam::~Steam() {
     cancelTicket();
     if (client_ && pipe_) {

@@ -165,7 +165,7 @@ void Menu::place(Rect q, const std::string& name, const std::string& note) {   /
         ui.caps(Font::Display, size, q.x, y, fit, hi, 0, 0.01f);
         y += size * 1.02f;
     }
-    ui.textFit(Font::Strong, kText, q.x, q.y + q.h - 26, q.w, note, dim);
+    if (!note.empty()) ui.textFit(Font::Strong, kText, q.x, q.y + q.h - 26, q.w, note, dim);
 }
 
 bool Menu::primary(Rect q, const std::string& label, const std::string& key, bool enabled) {
@@ -218,18 +218,29 @@ void Menu::topBar() {
         const Rect q{x - gap / 2, 22, w + gap, 60};
         const bool on = page == i, warm = ui.hot(q);
         const float k = ui.anim(9100 + i, on || warm ? 1.0f : 0.0f, 40);
+        if (!on && k > 0.01f) ui.beam({x - 18, 40, w + 36, 42}, a(hi, int(26 * k)));
         ui.caps(Font::Title, size, x, 37, names.at(i), mix(a(hi, 170), hi, k), 0, 0.05f);
         if (on) { ux = x; uw = w; }
         if (ui.clicked(q) && !on) to = i;
         x += w + gap;
     }
-    if (uw > 0) { const Rect m = ui.glide(9120, {ux, 78, uw, 4}, 55); ui.box(m, hi); }
+    if (uw > 0) {   // a lit bar, and what it throws up onto the word
+        const Rect m = ui.glide(9120, {ux, 78, uw, 4}, 55);
+        ui.beam({m.x - 26, 24, m.w + 52, 55}, a(hi, 58));
+        ui.lit(m, Ui::White, 0, 0, 1, 20);
+    }
     // on the right: the way out, you, and who else is around
     float rx = ui.W - kEdge;
     const Rect quit{rx - 34, 30, 50, 44};
     const bool out = ui.hot(quit);
+    if (const float t = ui.anim(9131, out ? 1.0f : 0.0f, 40); t > 0.01f) {
+        const float f = ui.fade;
+        ui.fade *= t;
+        ui.lit(quit, Ui::Steel, 1);
+        ui.fade = f;
+    }
     ui.icon("\uE7E8", 20, quit.x + 25, 52, out ? hi : dim);
-    if (out) ui.tooltip(sh.isLive ? "Leave the match" : sh.inGame ? "Stop the demo" : "Quit");
+    if (out) ui.tooltip(sh.isLive ? "Leave" : sh.inGame ? "Stop" : "Quit");
     if (ui.clicked(quit)) {
         if (sh.inGame) sh.leave();
         else sh.quit();
@@ -245,8 +256,14 @@ void Menu::topBar() {
     const float tw = std::min(std::max(ui.width(Font::Strong, kText, nm), ui.width(Font::Body, kNote, sub)), 260.0f);
     const Rect me{rx - tw - 58 - 14, 20, tw + 58 + 24, 64};
     const float mk = ui.anim(9130, ui.hot(me) || page == Profile ? 1.0f : 0.0f, 40);
-    if (mk > 0.01f) ui.box(me, a(hi, int(30 * mk)));
+    if (mk > 0.01f) {
+        const float f = ui.fade;
+        ui.fade *= mk;
+        ui.lit(me, Ui::Steel, ui.hot(me) ? 1.0f : 0.0f);
+        ui.fade = f;
+    }
     face({rx - 46, 29, 46, 46}, steam ? sh.steam->steamId() : 0, model(), false);
+    ui.lit({rx - 46, 29, 46, 46}, Ui::Frame, 0, 0, 0, 0, clear, 0, -1);
     const float mid = sub.empty() ? 40.0f : 27.0f;
     ui.textFit(Font::Strong, kText, rx - 58, mid, tw + 2, nm, hi, 2);
     if (!sub.empty()) ui.textFit(Font::Body, kNote, rx - 58, mid + 25, tw + 2, sub, playing ? good : dim, 2);
@@ -265,7 +282,7 @@ void Menu::topBar() {
             rx -= w + 20;
         }
     }
-    if (!sh.waiting.empty() && !sh.inGame) ui.text(Font::Strong, kNote, rx, 42, "Waiting for a free slot", warm, 2);
+    if (!sh.waiting.empty() && !sh.inGame) ui.text(Font::Strong, kNote, rx, 42, "Waiting for a slot", warm, 2);
     if (to >= 0) {
         open(Page(to));
         if (!noticeBad) notice.clear();
@@ -285,7 +302,13 @@ void Menu::columnItems(const std::vector<Item>& items, int sel) {   // what the 
         for (size_t k = 0; k < items.size(); k++) {
             const Rect& b = at[k];
             const bool warm = !on && ui.hot(b);
-            if (warm && int(k) != sel) ui.box(b, hover);
+            if (!on && int(k) != sel)
+                if (const float t = ui.anim(9210 + int(k), warm ? 1.0f : 0.0f, warm ? 26.0f : 70.0f); t > 0.01f) {
+                    const float f = ui.fade;
+                    ui.fade *= t;
+                    ui.lit(b, Ui::Steel, 1, 0, 0, 0, {40, 45, 54, 120});
+                    ui.fade = f;
+                }
             ui.textFit(Font::Strong, kText, b.x + 16, b.y + b.h / 2 - 12.5f, b.w - (items[k].note.empty() ? 28 : 72), items[k].name, on ? ink : warm ? hi : dim);
             if (!items[k].note.empty()) ui.text(Font::Strong, kNote, b.x + b.w - 14, b.y + b.h / 2 - 11, items[k].note, on ? inkDim : mute, 2);
             if (!on && ui.clicked(b) && int(k) != sel) to = int(k);
@@ -337,7 +360,7 @@ void Menu::homePage() {
         const float ty = y0 - 52, x = kEdge, w = std::min(ui.W * 0.52f, 1000.0f);
         auto in = ui.enter(40, -30, 0, 320);
         const std::string name = s ? stripColors(s->name) : "Against Bots";
-        const std::string kind = !s ? "On this PC" : s->address == last ? "Last played" : favs_.count(s->address) ? "Favourite" : isLgServer(*s) ? "Lightning" : s->game;
+        const std::string kind = !s ? "" : s->address == last ? "Last played" : favs_.count(s->address) ? "Favourite" : isLgServer(*s) ? "Lightning" : s->game;
         // large, in one or two lines
         float size = 92;
         auto lines = [&](float z) {
@@ -365,7 +388,7 @@ void Menu::homePage() {
         auto fact = [&](const std::string& t, Color c1) { mx += ui.text(Font::Strong, 25, mx, y, t, c1) + 30; };
         if (s) {
             fact(s->map, hi);
-            fact(strf("%d / %d players", s->humans(), s->maxPlayers), hi);
+            fact(strf("%d / %d", s->humans(), s->maxPlayers), hi);
             fact(strf("%d ms", s->ping), s->ping < 90 ? hi : s->ping < 130 ? warn : bad);
         } else {
             fact(practiceMap_, hi);
@@ -399,7 +422,10 @@ void Menu::homePage() {
         const float up = 10 * ui.anim(9300 + i, on ? 1.0f : 0.0f, 60);
         const Rect q{kEdge + float(i) * (cw + gap), y0 - up, cw, ch}, b{q.x, q.y + ch, cw, lh};
         if (i > n) {   // still asking
-            ui.box({q.x, q.y, cw, ch + lh}, a(hi, int(10 + 8 * std::sin(nsToMs(nowNs()) * 0.004 - i))));
+            const float f = ui.fade;
+            ui.fade *= 0.45f + 0.25f * float(std::sin(nsToMs(nowNs()) * 0.004 - i));
+            ui.lit({q.x, q.y, cw, ch + lh}, Ui::Steel, 0, 0, 0, 0, {30, 34, 42, 130}, 0, -1);
+            ui.fade = f;
             continue;
         }
         if (on) ui.shadow({q.x, q.y + 10, cw, ch + lh}, 26, 150);
@@ -409,15 +435,17 @@ void Menu::homePage() {
         ui.box(q, theme::side);
         const int shade = int(lerp(150.0f, 255.0f, ui.anim(9310 + i, on || warm ? 1.0f : 0.0f, 50)));
         if (m >= 0) ui.image(q, m, {u8(shade), u8(shade), u8(shade), 255}, 0, crop, 1, 1 - crop);
-        if (on) ui.box(b, hi);
-        else ui.glass(b, warm ? Color{70, 76, 88, 170} : Color{14, 16, 21, 190});
+        const float t = ui.anim(9320 + i, warm ? 1.0f : 0.0f, warm ? 26.0f : 70.0f);
+        if (on) ui.lit(b, Ui::White, t, 0, 0, 0, clear, 0, -1);
+        else ui.lit(b, Ui::Steel, t * 0.6f, 0, 0, 0, clear, 0, -1);
+        ui.rim({q.x, q.y, cw, ch + lh}, on, 9330 + i);
         const Color c1 = on ? ink : hi, c2 = on ? inkDim : dim;
         ui.textFit(Font::Strong, 20, b.x + 14, b.y + 7, cw - 28, real ? stripColors(v[size_t(i)]->name) : "Against Bots", c1);
         if (real) {
             ui.text(Font::Body, kNote, b.x + 14, b.y + 31, strf("%d / %d", v[size_t(i)]->humans(), v[size_t(i)]->maxPlayers), c2);
             ui.text(Font::Body, kNote, b.x + cw - 14, b.y + 31, strf("%d ms", v[size_t(i)]->ping), c2, 2);
         } else
-            ui.text(Font::Body, kNote, b.x + 14, b.y + 31, "On this PC", c2);
+            ui.text(Font::Body, kNote, b.x + 14, b.y + 31, strf("%d bot%s", practiceBots_, practiceBots_ == 1 ? "" : "s"), c2);
         if (ui.clicked({q.x, q.y, cw, ch + lh})) {
             if (on && ui.doubleClick && real) { sh.connect(v[size_t(i)]->address); return; }
             card_ = i;

@@ -40,12 +40,15 @@ void ClientGame::hudSimple(double t, bool playing) {
     if (con_.find("cg_drawFPS")->i) say(26.4f, u.W * 0.25125f, 24, strf("%dfps", int(fps_ + 0.5)), {226, 226, 226, 255}, 1);
     if (playing) {
         // ---- names: who hurt you last, and who is in front of you ----
+        // The counter also changes with a new life and when somebody else is being watched; only a hit brings damage with it.
         const int by = p.persistant[PERS_ATTACKER];
-        if (by >= 0 && by < 64 && by != p.clientNum && clients_[size_t(by)].valid && p.damageEvent != hurtEvent_) {
+        if (hurtOf_ != p.clientNum) hurtBy_ = -1;
+        else if (by >= 0 && by < 64 && by != p.clientNum && clients_[size_t(by)].valid && p.damageEvent != hurtEvent_ && p.damageCount > 0) {
             hurtBy_ = by;
             hurtByAt_ = t;
         }
         hurtEvent_ = p.damageEvent;
+        hurtOf_ = p.clientNum;
         part(HUD_ATTACKER);
         if (const double age = t - hurtByAt_; hurtBy_ >= 0 && age >= 0 && age < 10000 && clients_[size_t(hurtBy_)].valid)
             say(19.4f, u.W - 23, 128.6f, clients_[size_t(hurtBy_)].name, fade({238, 238, 238, 255}, std::min(1.0, (10000 - age) / 500)), 2);
@@ -63,6 +66,7 @@ void ClientGame::hudSimple(double t, bool playing) {
     if (!playing && net.live) say(24, cx, 92, "Watching. Fire follows a player, Escape opens the menu.", {226, 226, 226, 255}, 1);
     if (eyes) say(24, cx, 92, clients_[size_t(p.clientNum & 63)].name + (eyesSeen ? "^7's view" : "^7 is not in sight of this recording"), kWhite, 1);
     if (playing && (p.pm_flags & PMF_FOLLOW)) say(24, cx, 92, "Following " + clients_[size_t(p.clientNum & 63)].name, kWhite, 1);
+    if (const std::string keys = watchHint(t); !keys.empty()) say(19.4f, cx, 118, keys, {226, 226, 226, 255}, 1);
     // ---- the connection: ping as a green hill, red where something was lost ----
     if (net.live && con_.find("cg_lagometer")->i) {
         const float s = 107.6f, x = u.W - s, y = 863.6f, b = 5;
@@ -77,6 +81,10 @@ void ClientGame::hudSimple(double t, bool playing) {
         u.box({x, y, s, b}, {214, 0, 0, 255});
         u.box({x, y, b, s}, {198, 0, 0, 255});
         say(15.4f, x + 1.5f, 882.4f, std::to_string(net.ping), {240, 214, 214, 255});
+    }
+    if (const std::string own = handicapLine(); !own.empty()) {
+        part(HUD_NET);
+        say(19.4f, u.W - 8, 994, own, {226, 226, 226, 255}, 2);
     }
     part(HUD_PARTS);
 }
@@ -115,20 +123,24 @@ void ClientGame::hudSimpleMessages(double t) {
         float y = u.H * 0.24f;
         for (size_t i = 0, e; i <= center_.size() && y < u.H * 0.45f; i = e + 1) {
             e = std::min(center_.find('\n', i), center_.size());
-            if (e > i) say(i ? 24.0f : 30.0f, cx, y, center_.substr(i, e - i), fade(kWhite, std::min(1.0, (2500 - age) / 300)), 1);
-            y += i ? 30 : 38;
+            for (auto& l : textRows(u, Font::Classic, i ? 24.0f : 30.0f, center_.substr(i, e - i), u.W * 0.9f)) {
+                if (!l.empty()) say(i ? 24.0f : 30.0f, cx, y, l, fade(kWhite, std::min(1.0, (2500 - age) / 300)), 1);
+                y += i ? 30 : 38;
+            }
         }
     }
-    int shown = 0;
+    int shown = 0, skip = showChat ? chatBack : 0;
     float y = u.H - 150;
     part(HUD_CHAT);
     if (con_.find("cg_hudChat")->i || showChat)
         for (auto it = lines_.rbegin(); it != lines_.rend() && shown < (showChat ? 16 : 4); ++it) {
             const double q = t - it->t, life = it->chat ? 7000 : 3500;
             if (!showChat && (q > life || q < 0)) continue;
-            say(it->chat ? 23.0f : 20.0f, 14, y, it->s, fade(it->chat ? kWhite : Color{214, 214, 214, 255}, showChat ? 1 : std::min(1.0, (life - q) / 400)));
-            y -= 28;
-            shown++;
+            if (skip-- > 0) continue;
+            const float size = it->chat ? 23.0f : 20.0f;
+            const auto rows = textRows(u, Font::Classic, size, it->s, cx - 130);   // the health stands in the middle
+            for (auto l = rows.rbegin(); l != rows.rend(); ++l, y -= 28, shown++)
+                say(size, 14, y, *l, fade(it->chat ? kWhite : Color{214, 214, 214, 255}, showChat ? 1 : std::min(1.0, (life - q) / 400)));
         }
     part(HUD_PARTS);
 }

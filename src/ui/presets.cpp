@@ -347,13 +347,13 @@ void Menu::presetsTab(Rect q, Rect help) {
     const int parts = sh.con->find("ui_presetParts")->i & PRESET_ALL;
     if (advanced()) {   // choosing single parts is for those who asked for everything
         static const std::pair<int, const char*> kParts[] = {{PRESET_MAP, "Map"}, {PRESET_ENEMY, "Players"}, {PRESET_BEAM, "No beams"},
-            {PRESET_CROSS, "Crosshair colours"}};
+            {PRESET_CROSS, "Crosshair"}};
         float x = q.x + 16 + ui.text(Font::Strong, 20, q.x + 16, q.y + 7, "Take over", dim) + 18;
         for (auto& [bit, label] : kParts) {
             const Rect b{x, q.y, ui.width(Font::Strong, 19, label) + 26, 38};
             const bool on = parts & bit;
-            ui.box(b, on ? hi : ui.hot(b) ? hover : panel);
-            ui.text(Font::Strong, 19, b.x + b.w / 2, b.y + 7, label, on ? ink : dim, 1);
+            const auto l = ui.tile(b, on, 9690 + bit, 0.4f);
+            ui.text(Font::Strong, 19, b.x + b.w / 2, b.y + 7, label, l.b, 1);
             if (ui.clicked(b)) { togglePresetPart(bit); return; }
             x += b.w + 6;
         }
@@ -407,19 +407,21 @@ void Menu::presetsTab(Rect q, Rect help) {
         }));
         const float k = ui.anim(9700 + i, warm || on ? 1.0f : 0.0f, 40);
         if (k < 1) ui.box({b.x, b.y, cw, ph}, {0, 0, 0, u8(70 * (1 - k))});   // the others step back a little
-        ui.box({b.x, b.y + ph, cw, 40}, on ? hi : mix(panel, hover, k));
-        ui.textFit(Font::Strong, 20, b.x + 12, b.y + ph + 8, cw - 24, (i ? std::string(kPresets[size_t(i - 1)].name) : "Your Own Look") + (on && edited ? ", changed" : ""),
+        if (on) ui.lit({b.x, b.y + ph, cw, 40}, Ui::White, warm ? 1.0f : 0.0f, 0, 0, 0, clear, 0, -1);
+        else ui.lit({b.x, b.y + ph, cw, 40}, Ui::Steel, k * 0.6f, 0, 0, 0, clear, 0, -1);
+        ui.rim({b.x, b.y, cw, ph + 40}, on, 9800 + i);
+        ui.textFit(Font::Strong, 20, b.x + 12, b.y + ph + 8, cw - 24, (i ? std::string(kPresets[size_t(i - 1)].name) : "Your Look") + (on && edited ? ", changed" : ""),
             on ? ink : hi);
         if (ui.clicked(b) && !on) hit = i;
     }
     ui.unclip();
     if (hit >= 0) { use(hit); return; }
-    if (gone) ui.paragraph(Font::Body, 20, help.x + 16, help.y + 14, help.w - 32, var("ui_preset") + " is no longer in the list. Pick another one.", dim);
+    if (gone) ui.paragraph(Font::Body, 20, help.x + 16, help.y + 14, help.w - 32, var("ui_preset") + " no longer exists.", dim);
     if (edited) {
-        if (ui.button({help.x, help.y + 18, 320, 50}, "Keep as My Own Look", Ui::Primary)) {
+        if (ui.button({help.x, help.y + 18, 320, 50}, "Save as Your Look", Ui::Primary)) {
             keepOwnLook(parts);
             set("ui_preset", "");
-            ui.toast("This is your own look now");
+            ui.toast("Saved");
         }
         if (ui.button({help.x + 332, help.y + 18, 200, 50}, "Reset")) usePreset(now);
     }

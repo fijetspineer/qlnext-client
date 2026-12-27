@@ -48,7 +48,7 @@ bool decodeWav(const Bytes& f, Pcm& o) {
             o.rate = int(r);
             bits = w;
         } else if (!memcmp(&f[p], "data", 4)) {
-            if (fmt != 1 || (o.channels != 1 && o.channels != 2) || (bits != 8 && bits != 16)) return false;
+            if (fmt != 1 || (o.channels != 1 && o.channels != 2) || (bits != 8 && bits != 16) || o.rate < 1000) return false;
             size_t c = len / size_t(bits / 8);
             o.data.resize(c);
             for (size_t i = 0; i < c; i++)

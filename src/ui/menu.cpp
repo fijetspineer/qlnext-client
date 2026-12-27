@@ -158,9 +158,10 @@ void Menu::question() {
     ui.blocked = false;
     const float k = ease(ui.anim(8800, 1, 60));
     ui.glass({0, 0, ui.W, ui.H}, {5, 6, 9, 130});
-    const Rect d{std::round(ui.W / 2 - 360), std::round(ui.H / 2 - 150 + (1 - k) * 20), 720, 300};
+    const float tall = ask_.field || !ask_.text.empty() ? 300 : 226;
+    const Rect d{std::round(ui.W / 2 - 360), std::round(ui.H / 2 - tall / 2 + (1 - k) * 20), 720, tall};
     ui.shadow({d.x, d.y + 16, d.w, d.h}, 60, 170);
-    ui.plate(d, {24, 27, 34, 255}, 24);
+    ui.lit(d, Ui::Steel, 0, 0, 0, 0, {21, 24, 30, 250});
     const float x = d.x + 44, w = d.w - 88;
     ui.textFit(Font::Display, 48, x, d.y + 30, w, Ui::upper(ask_.title), hi);
     if (ask_.field) ui.field({x, d.y + 104, w, 52}, *ask_.field, ask_.title);
@@ -231,7 +232,7 @@ void Menu::playPage() {
     if (practice_) { practicePage(middle(true, false)); return; }
     const Rect q = middle(true, true);
     std::vector<const ServerInfo*> v;
-    int empty = 0, people = 0;   // nobody on them: out of the way until you ask
+    int empty = 0;   // nobody on them: out of the way until you ask
     const std::string f = lower(search_);
     std::string last;   // where you were last
     { Lexer lx(var("ui_recent")); lx.next(last); }
@@ -241,7 +242,6 @@ void Menu::playPage() {
         if (!in && f.empty()) continue;   // searching looks through all of them
         if (!f.empty() && lower(stripColors(s.name) + " " + s.map + " " + s.tags + " " + s.address).find(f) == std::string::npos) continue;
         if (!showEmpty_ && !s.humans() && f.empty() && filter_ != 5) { empty++; continue; }
-        people += s.humans();
         v.push_back(&s);
     }
     // Unsorted means by how good it is to join now: people first, then low delay.
@@ -270,15 +270,13 @@ void Menu::playPage() {
         return x->address < y->address;
     });
     auto in = ui.enter(50, -24, 0);
-    const std::string note = !f.empty() ? strf("%d found on all servers", int(v.size())) : list_.empty() ? "Looking for servers"
-        : strf("%d server%s with %d %s", int(v.size()), v.size() == 1 ? "" : "s", people, people == 1 ? "person" : "people");
-    float y = title(q, f.empty() ? items[size_t(filter_)].name : "Search", note, 330);
-    if (float x = q.x + ui.width(Font::Body, kText, note) + 22; f.empty() && (empty || showEmpty_) && filter_ != 5)
-        if (ui.link(x, q.y + 63, showEmpty_ ? "Hide empty ones" : strf("Show %d empty", empty))) showEmpty_ = !showEmpty_;
+    float y = title(q, f.empty() ? items[size_t(filter_)].name : "Search", "", 330) + 32;
+    if (float x = q.x; f.empty() && (empty || showEmpty_) && filter_ != 5)
+        if (ui.link(x, q.y + 63, showEmpty_ ? "Hide empty" : strf("Show %d empty", empty))) showEmpty_ = !showEmpty_;
     const bool enter = ui.field({q.x + q.w - 300, q.y + 2, 300, 46}, search_, "Search or address");
     if (enter && !search_.empty()) {
         const std::string t = search_;
-        if (t.find('.') != t.npos && t.find(' ') == t.npos && v.empty()) { search_.clear(); sh.connect(t); return; }
+        if (std::string at, pw; v.empty() && serverLink(t, at, pw)) { search_.clear(); sh.connect(t); return; }
         if (!v.empty()) { sh.connect(v[0]->address); return; }
     }
     const bool mode = !f.empty() || filter_ > 3;   // elsewhere they are all the same
@@ -353,8 +351,8 @@ void Menu::playPage() {
     ui.unclip();
     if (joins) { sh.connect(selected_); return; }
     if (v.empty())
-        ui.text(Font::Body, kText, cn, lv.y + 12, sh.browser->busy() ? "Asking the servers" : !f.empty() ? "No server has that in its name, map or address." : filter_ == 5
-            ? "No favourites yet. Press F on a server to keep it here." : empty ? "Everybody is somewhere else right now." : "No servers of this kind right now.", mute);
+        ui.text(Font::Body, kText, cn, lv.y + 12, sh.browser->busy() ? "Looking for servers" : !f.empty() ? "Nothing found." : filter_ == 5
+            ? "Press F on a server to keep it here." : empty ? "Only empty servers." : "No servers.", mute);
     const ServerInfo* sel = si >= 0 && si < int(v.size()) ? v[size_t(si)] : nullptr;
     if (sel && asked_ != sel->address) { asked_ = sel->address; sh.browser->askPlayers(asked_); }
     if (!ui.editing && !ask_.go) {
@@ -392,8 +390,8 @@ void Menu::serverDetails(Rect q, const ServerInfo* s) {
         return;
     }
     float y = by - 50, lx = x;
-    if (ui.link(lx, y, favs_.count(s->address) ? "Remove favourite" : "Add to favourites")) favourite(s->address);
-    if (ui.link(lx, y, "Copy address")) { sh.copy(s->address); ui.toast("Address copied"); }
+    if (ui.link(lx, y, favs_.count(s->address) ? "Remove favourite" : "Add favourite")) favourite(s->address);
+    if (ui.link(lx, y, "Copy address")) { sh.copy(s->address); ui.toast("Copied"); }
     if (lx + 70 < x + w && ui.link(lx, y, sh.browser->busy() ? "Searching" : "Refresh") && !sh.browser->busy()) { asked_.clear(); sh.exec("findservers"); }
     // who is there, in two columns, up to twelve
     const size_t show = std::min(pl.size(), size_t(12)), rows = (show + 1) / 2;
@@ -405,8 +403,7 @@ void Menu::serverDetails(Rect q, const ServerInfo* s) {
         ui.textFit(Font::Strong, 20, px, py, cw - 52, pl[i].name.empty() ? "connecting" : pl[i].name, pl[i].name.empty() ? mute : hi);
         ui.text(Font::Strong, 20, px + cw, py, std::to_string(pl[i].score), dim, 2);
     }
-    if (pl.empty() && !s->humans()) { y -= 34; ui.text(Font::Body, 20, x, y, "Nobody is here.", dim); }
-    place({x, y - 230, w, 206}, stripColors(s->name), s->map + ", " + (isLgServer(*s) ? "Lightning" : s->game) + strf(", %d of %d players, %d ms", s->humans(), s->maxPlayers, s->ping));
+    place({x, y - 200, w, 206}, stripColors(s->name), "");
 }
 
 void Menu::practicePage(Rect q) {   // a private game on this PC
@@ -418,7 +415,7 @@ void Menu::practicePage(Rect q) {   // a private game on this PC
     picture_ = practiceMap_;
     auto in = ui.enter(50, -24, 0);
     q.w = ui.W * 0.62f - q.x - 90;
-    float y = title(q, "Against Bots", "Private, on this PC. Hitboxes can be shown, and it stays out of your stats.") + 16;
+    float y = title(q, "Against Bots", "") + 24;
     // maps by their picture
     const float gap = 14, cw = (q.w - gap * 2) / 3, ch = std::round(cw * 0.5f);
     int mi = 0;
@@ -434,7 +431,9 @@ void Menu::practicePage(Rect q) {   // a private game on this PC
         const float crop = 0.5f - 0.5f * (ch / cw) * (16.0f / 9);
         ui.box(b, bg);
         if (m >= 0) ui.image(b, m, {u8(shade), u8(shade), u8(shade), 255}, 0, crop, 1, 1 - crop);
-        ui.box({b.x, b.y + ch, cw, 46}, on ? hi : warm ? hover : panel);
+        if (on) ui.lit({b.x, b.y + ch, cw, 46}, Ui::White, warm ? 1.0f : 0.0f, 0, 0, 0, clear, 0, -1);
+        else ui.lit({b.x, b.y + ch, cw, 46}, Ui::Steel, warm ? 0.6f : 0.0f, 0, 0, 0, clear, 0, -1);
+        ui.rim(all, on, 9520 + int(i));
         ui.text(Font::Strong, kText, b.x + 14, b.y + ch + 10, maps[i], on ? ink : hi);
         if (ui.clicked(all)) { practiceMap_ = maps[i]; keepPlace(); }
     }
@@ -449,7 +448,7 @@ void Menu::practicePage(Rect q) {   // a private game on this PC
     if (const int c = row("Skill", {"Easy", "Medium", "Hard", "Expert", "Brutal"}, practiceSkill_); c >= 0) { practiceSkill_ = c; keepPlace(); }
     if (const int c = row("Weapons", {"Lightning only", "All"}, lgOnly_ ? 0 : 1); c >= 0) { lgOnly_ = !c; keepPlace(); }
     const Rect p = side();
-    place({p.x, p.y + p.h - 72 - 30 - 200, p.w, 200}, practiceMap_, strf("%d bot%s, %s", practiceBots_, practiceBots_ == 1 ? "" : "s", lgOnly_ ? "lightning only" : "all weapons"));
+    place({p.x, p.y + p.h - 72 - 200, p.w, 200}, practiceMap_, "");
     const bool go = primary({p.x, p.y + p.h - 72, p.w, 72}, "Start", "Enter", !maps.empty());
     if (go || (ui.key == "ENTER" && !maps.empty() && !ask_.go)) {
         practice_ = false;
@@ -472,7 +471,7 @@ void Menu::matchPage(Rect q) {
     auto pl = sh.game->roster();
     const std::string map = gs.cs[3].empty() ? sh.game->mapName : gs.cs[3];
     auto in = ui.enter(30, -24, 0);
-    float y = title(q, map, stripColors(infoValue(gs.cs[0], "sv_hostname")) + ", " + modeName(gt) + strf(", %d here", int(pl.size()))) + 14;
+    float y = title(q, map, stripColors(infoValue(gs.cs[0], "sv_hostname"))) + 14;
     // what you can do now
     float x = q.x;
     auto act = [&](const std::string& l, const char* bound, bool main) {
@@ -489,11 +488,11 @@ void Menu::matchPage(Rect q) {
     if (watching && teams && act("Join Blue", nullptr, false)) say("team b");
     if (ready && act("Ready", "readyup", true)) say("readyup");
     if (!watching && act("Spectate", nullptr, false)) say("team s");
-    if (act(callVote_ ? "Back to the Players" : "Call a Vote", nullptr, false)) callVote_ = !callVote_;
+    if (act(callVote_ ? "Players" : "Call Vote", nullptr, false)) callVote_ = !callVote_;
     y += 58 + 24;
     if (!gs.cs[CS_VOTE_STRING].empty() && atoi(gs.cs[CS_VOTE_TIME].c_str()) > 0) {   // only while there is something to vote on
         const Rect b{q.x, y, q.w, 64};
-        ui.box(b, panel);
+        ui.lit(b, Ui::Steel, 0, 0, 1, 14);
         ui.textFit(Font::Strong, kText, b.x + 18, y + 19, b.w - 360, "Vote: " + gs.cs[CS_VOTE_STRING], hi);
         if (ui.button({b.x + b.w - 330, y + 9, 155, 46}, "Yes  " + gs.cs[CS_VOTE_YES], Ui::Secondary, true, keyFor("vote yes"))) say("vote yes");
         if (ui.button({b.x + b.w - 165, y + 9, 155, 46}, "No  " + gs.cs[CS_VOTE_NO], Ui::Secondary, true, keyFor("vote no"))) say("vote no");
@@ -533,7 +532,7 @@ void Menu::matchPage(Rect q) {
     ui.unclip();
     if (callVote_) { votePane(side()); return; }
     for (auto& s : pl)
-        if (s.client == person_) { profilePane(side(), {s.steam, s.name, s.model, s.self ? -1 : s.client, ""}); break; }
+        if (s.client == person_) { profilePane(side(), {s.steam, s.real, s.model, s.self ? -1 : s.client, ""}); break; }
 }
 
 void Menu::votePane(Rect q) {   // what most votes are about, and every map
@@ -553,7 +552,7 @@ void Menu::votePane(Rect q) {   // what most votes are about, and every map
         for (auto& f : sh.fs->list("maps/", ".bsp")) maps_.push_back(f.substr(5, f.size() - 9));
         std::sort(maps_.begin(), maps_.end());
     }
-    const bool enter = ui.field({x, y, w, 48}, voteMap_, "Change the map to");
+    const bool enter = ui.field({x, y, w, 48}, voteMap_, "Change map");
     y += 62;
     std::vector<const std::string*> v;
     for (auto& m : maps_) if (m.find(lower(voteMap_)) != m.npos) v.push_back(&m);
@@ -609,19 +608,16 @@ void Menu::demosPage(Rect q) {
         for (auto& e : stdfs::directory_iterator(sh.ql, ec)) if (e.is_directory(ec)) add(e.path() / "baseq3" / "demos");
         std::sort(demos_.begin(), demos_.end(), [](auto& x, auto& y) { return x.time > y.time; });
     }
-    double mb = 0;
-    for (auto& d : demos_) mb += d.mb;
     const bool rec = var("cl_autoRecordDemo") == "1";
     auto in = ui.enter(30, -24, 0);
-    float y = title(q, "Demos", demos_.empty() ? "Watch a match again, from your view or your opponent's."
-        : strf("%d recording%s, %.0f MB", int(demos_.size()), demos_.size() == 1 ? "" : "s", mb), 330) + 14;
+    float y = title(q, "Demos", "", 330) + 14;
     ui.text(Font::Strong, kText, q.x + q.w - 70, q.y + 12, "Record every match", hi, 2);
     if (ui.toggle(q.x + q.w, q.y + 12, rec)) set("cl_autoRecordDemo", rec ? "0" : "1");
     const Rect p = side();
     const float x = p.x, w = p.w;
     if (demos_.empty()) {
         ui.paragraph(Font::Body, kText, q.x, y, std::min(q.w, 640.0f),
-            "Nothing here yet. Switch on \"Record every match\", or keep single matches with the key for Save Match Demo.", dim);
+            "No demos yet.", dim);
         return;
     }
     const float cm = q.x + 16, cs = q.x + q.w - 24, ct = q.x + q.w * 0.42f, cw = q.x + q.w * 0.58f;
@@ -667,7 +663,7 @@ void Menu::demosPage(Rect q) {
     float lx = x, ty = by - 50;
     if (ui.link(lx, ty, "Open folder")) sh.openFolder(stdfs::path(d.path).parent_path().string());
     // the keys that count while it plays
-    static const std::pair<const char*, const char*> keys[] = {{"Space", "Pause"}, {"N", "Next frag"}, {"E", "Your opponent's view"}, {"P", "Last frag"},
+    static const std::pair<const char*, const char*> keys[] = {{"Space", "Pause"}, {"N", "Next frag"}, {"E", "Their view"}, {"P", "Last frag"},
         {"\u2190 \u2192", "5 seconds"}, {"\u2191 \u2193", "Speed"}};
     ty -= 24 + 3 * 40;
     for (size_t i = 0; i < std::size(keys); i++) {
@@ -675,6 +671,6 @@ void Menu::demosPage(Rect q) {
         ui.textFit(Font::Body, 20, kx, ky, cw2 - 56, keys[i].second, dim);
         ui.cap(kx + cw2, ky + 12, keys[i].first, hi, theme::hair);
     }
-    if (!d.installed) { ty -= 66; ui.paragraph(Font::Body, 20, x, ty, w, "This map is not on your PC. Steam fetches it when you press Watch.", warn); }
+    if (!d.installed) { ty -= 40; ui.textFit(Font::Body, 20, x, ty, w, "Steam downloads the map first.", warn); }
     place({x, ty - 230, w, 206}, d.map, d.name);
 }

@@ -34,6 +34,7 @@ struct Shell {
     ServerBrowser* browser = nullptr;
     Steam* steam = nullptr;
     SteamPeople* people = nullptr;
+    Names* names = nullptr;   // what people were called before, and your aliases for them
     std::function<int(u64 id, bool large)> picture;   // a material, below 0 while there is none
     std::function<void(u64 id, bool addFriend)> steamPage;
     // what the update button says, empty while there is nothing new; true when it can be pressed
@@ -129,7 +130,7 @@ private:
     void settingsPage(Rect q);
     void hudEditor();   // the whole screen, to drag the parts of the HUD around
     void startPlacing() { placing_ = true; held_ = -1; dragging_ = false; undoPlaces_.clear(); }
-    struct Person { u64 id = 0; std::string name, model; int client = -1; std::string server; };
+    struct Person { u64 id = 0; std::string name, model; int client = -1; std::string server; };   // name: the real one
     void profilePage(Rect q);
     void profilePane(Rect q, const Person& who);
     void face(Rect q, u64 id, const std::string& model, bool large);
@@ -233,7 +234,8 @@ private:
     int person_ = -1;   // whose profile is open next to the list
     std::vector<std::string> maps_;
     // profile
-    u64 friend_ = 0;
+    u64 friend_ = 0, aliasOf_ = 0;
+    std::string alias_;   // what is being typed for them
     // stats
     bool byOpponent_ = false;
     std::vector<LgFight> deleted_;

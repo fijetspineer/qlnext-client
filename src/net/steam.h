@@ -10,6 +10,7 @@ public:
     ~Steam();
     bool init(std::string& why);   // false with a readable reason when Steam is not usable
     bool ready() const { return user_ != nullptr; }
+    bool again(std::string& why);   // Steam was closed and started again, and what we hold belongs to the old one
     AuthTicket newTicket();   // a fresh single-use ticket for one connection
     void cancelTicket();
     std::string personaName() const;

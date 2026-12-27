@@ -62,6 +62,18 @@ struct Box {
     float glass = 0;   // above 0: shows what is behind it, out of focus; fill lies on that
 };
 
+// A control of a menu: one plate with all its light, see plates.hlsl. Sizes in pixels.
+struct Plate {
+    int kind = 0;
+    Color fill{10, 12, 16, 184};   // of dark glass and grooves; alpha: how little of what is behind shows
+    float cut = 0;
+    int corners = 4;   // as in Box
+    float on = 0, warm = 0, press = 0;   // chosen, under the mouse, pressed
+    Vec2 mouse;
+    float unit = 1, shine = 0;   // pixels per unit; how far around it its light and shadow reach
+    float seen = 1;
+};
+
 // Everything that restyles the world without touching the game. All colours are 0-1; the fourth value is how strong it
 // is.
 struct Look {
@@ -145,6 +157,7 @@ public:
     ~Renderer();
     bool init(void* hwnd, int w, int h, const Vfs* fs, const MaterialLib* mats);   // hwnd null renders offscreen
     void resize(int w, int h);
+    void freshText();   // before a match: makes room for new letters while it loads. In a fight that costs 10 ms
     void applySettings();   // after changing msaa / renderScale / latency
     int width() const;
     int height() const;
@@ -182,6 +195,7 @@ public:
     float textWidth(float size, std::string_view s) const;
     // Interface drawing. Text is rasterised at its exact pixel size, so it is as crisp as the desktop's.
     void box(float x, float y, float w, float h, const Box& b);
+    void plate(float x, float y, float w, float h, const Plate& p);
     void image(float x, float y, float w, float h, int material, Color c, float radius = 0, float u0 = 0, float v0 = 0,
         float u1 = 1, float v1 = 1);
     void line(float x0, float y0, float x1, float y1, float width, Color c);

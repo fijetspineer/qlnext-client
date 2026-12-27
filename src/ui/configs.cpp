@@ -69,7 +69,6 @@ std::vector<ConfigFile> findConfigs(const std::string& ql, const std::string& ho
 }
 
 std::string importConfig(ConfigFile c, int parts, Console& con) {
-    int n = 0;
     const bool ours = c.version > 0;
     const std::set<std::string> theirs = ours ? std::set<std::string>{} : [&] {   // what the translation adds is wanted too
         std::set<std::string> before, added;
@@ -96,7 +95,6 @@ std::string importConfig(ConfigFile c, int parts, Console& con) {
         const Cvar* x = con.find(k);
         if (!x || !x->known || !wanted(k)) continue;
         con.set(k, v);
-        n++;
     }
     if (!ours && parts & PART_VIDEO) {
         if (c.get("r_fastsky") == "1") {
@@ -117,8 +115,7 @@ std::string importConfig(ConfigFile c, int parts, Console& con) {
             for (auto& [k, v] : c.data.binds) con.bind(k, v);
         if (con.binding("ESCAPE").empty()) con.bind("ESCAPE", "togglemenu");
     }
-    return strf("Loaded %s: %d settings and %d keys", c.name.c_str(), n,
-        parts & PART_BINDS ? int(c.data.binds.size()) : 0);
+    return "Loaded " + c.name;
 }
 
 bool isLgServer(const ServerInfo& s) {
