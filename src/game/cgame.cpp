@@ -274,6 +274,7 @@ void registerGameVars(Console& con) {
         {"cg_hitSound", "", "empty for the original, tone:<name>, or file:<name> from the sounds folder"},
         {"cg_hitVolume", "1", "0-2"},
         {"cg_hitTone", "0", "lightning hits: 0 a beep each, 1 one soft tone while you hit, 2 a bright one"},
+        {"cg_hitGap", "0", "least time between two hit sounds of a fast weapon in ms, 0 plays every hit"},
         {"cg_replayTiming", "1", "recordings: 1 enemies where the player saw them, 0 where the server had them"},
         {"cg_hitPitch", "0", "0 fixed, 1 by damage, 2 rises with your streak"},
         {"cg_hitTune", "1", "pitch of the hit sound"},
@@ -568,6 +569,8 @@ void ClientGame::parseClient(int n) {
         for (int h = 1; h < 100; h++) if (int(double(h) / 100 * full) == own) c.handicap = h;
     }
     c.steam = strtoull(infoValue(s, "st").c_str(), nullptr, 10);
+    c.country = lower(infoValue(s, "c"));
+    if (c.country.size() > 16 || std::any_of(c.country.begin(), c.country.end(), [](char x) { return x < 'a' || x > 'z'; }) || c.country == "none") c.country.clear();
     nameClient(c);
     if (pictureOf) pictureOf(c.steam, false);   // so it is there when the scoreboard opens
 }
@@ -2885,6 +2888,8 @@ void ClientGame::loadBackdrop(const std::string& m) {
 // Finds a spawn point with open floor in front of it: there the preview enemy has room to strafe.
 void ClientGame::findCamera() {
     float best = -1;
+    spots_.clear();
+    skySeen_ = -1;
     Lexer lx(map_.entities);
     std::string k, v;
     std::map<std::string, std::string> e;
@@ -2921,21 +2926,42 @@ void ClientGame::findCamera() {
             r_.lightAt(st, amb, dir, ld);
             const float score = std::min(a.fraction, b.fraction) * 4 + d.fraction * 1.5f
                 + std::min((dir.x + dir.y + dir.z) * 0.5f, 1.0f);
+            spots_.push_back({o, st, yaw, score});
             if (score > best) {
                 best = score;
-                camSpot_ = o;
-                stand_ = st;
-                camYaw_ = yaw;
+                cam_ = spots_.back();
             }
         }
     }
     if (best < 0 && !map_.models.empty()) {
-        camSpot_ = (map_.models[0].mins + map_.models[0].maxs) * 0.5f;
-        stand_ = camSpot_ + Vec3{250, 0, 0};
-        camYaw_ = 0;
+        cam_.eye = (map_.models[0].mins + map_.models[0].maxs) * 0.5f;
+        cam_.stand = cam_.eye + Vec3{250, 0, 0};
+        cam_.yaw = 0;
     }
     pvPos_ = pvVel_ = {};
     pv_ = CEnt{};
+}
+
+// For the settings of the sky: the same kind of place, but one that shows map and sky.
+bool ClientGame::findSky() {
+    if (skySeen_ < 0) {
+        float best = -1;
+        skySeen_ = 0;
+        for (auto& s : spots_) {
+            int seen = 0;
+            for (int i = 0; i < 24; i++) {
+                Vec3 f;
+                angleVectors({-3 - 9 * float(i / 6), s.yaw - 35 + 14 * float(i % 6), 0}, &f, nullptr, nullptr);
+                const Vec3 eye = s.eye + Vec3{0, 0, 26};
+                Trace t;
+                map_.trace(t, eye, eye + f * 16384, {}, {}, MASK_SHOT);
+                seen += t.fraction < 1 && (t.surfaceFlags & SURF_SKY);
+            }
+            const float part = float(seen) / 24, score = std::min(part, 0.6f) * 12 + s.score;
+            if (part > 0.12f && score > best) { best = score; skyCam_ = s; skySeen_ = part; }
+        }
+    }
+    return skySeen_ > 0;
 }
 
 void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, double gameTime) {
@@ -2951,7 +2977,8 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
         r_.box(0, 0, float(r_.width()), float(r_.height()), {{20, 24, 32, 255}, {9, 11, 15, 255}, {}, 0, 0, false});
         return;
     }
-    if (pv == Preview::Sky) {
+    const bool sky = pv == Preview::Sky && findSky();
+    if (pv == Preview::Sky && !sky && con_.find("r_sky")->i > SKY_COLOUR) {   // indoors: only the sky
         if (!inGame) { mixer(); audio_.frame({}, {}, -2); }
         View v;
         const float a = float(r_.width()) / float(r_.height()), wide = std::tan(deg2rad(52)), high = wide / a;
@@ -2968,8 +2995,9 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
     previewing_ = true;
     cur_ = nxt_ = others_ = othersNext_ = nullptr;
     const float asp = float(r_.width()) / float(r_.height());
-    view_.fovY = 46;
-    view_.fovX = 2 * rad2deg(std::atan(std::tan(deg2rad(23)) * asp));
+    const Spot& at = sky ? skyCam_ : cam_;
+    view_.fovY = sky ? 66 : 46;
+    view_.fovX = 2 * rad2deg(std::atan(std::tan(deg2rad(view_.fovY / 2)) * asp));
     view_.areamask = nullptr;
     view_.timeMs = t;
     const bool show = pv != Preview::None;
@@ -2979,10 +3007,11 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
         view_.fovX = 92;
         view_.fovY = 2 * rad2deg(std::atan(std::tan(deg2rad(46)) / asp));
     }
-    view_.origin = camSpot_ + Vec3{0, 0, 26};
+    view_.origin = at.eye + Vec3{0, 0, 26};
     if (!inGame) { mixer(); audio_.frame(view_.origin, {}, -2); }
-    Vec3 to = vecToAngles(stand_ + Vec3{0, 0, 2} - view_.origin);
+    Vec3 to = vecToAngles(at.stand + Vec3{0, 0, 2} - view_.origin);
     if (to.x > 180) to.x -= 360;
+    if (sky) to.x -= 14;
     const float ax = rad2deg(std::atan((sx - 0.5f) * 2 * std::tan(deg2rad(view_.fovX) / 2))),
         ay = rad2deg(std::atan((sy - 0.5f) * 2 * std::tan(deg2rad(view_.fovY) / 2)));
     view_.axis = anglesToAxis({to.x - ay, to.y + ax + (show ? 0 : float(std::sin(t * 0.00013)) * 5), 0});
@@ -2990,7 +3019,7 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
         // strafes like a player: 320 u/s ground speed with Quake's acceleration, reversing every quarter to half second
         const float dt = float(std::clamp(ms, 0.0, 50.0)) * 0.001f;
         Vec3 f;
-        angleVectors({0, camYaw_, 0}, &f, nullptr, nullptr);
+        angleVectors({0, at.yaw, 0}, &f, nullptr, nullptr);
         const Vec3 side{-f.y, f.x, 0};
         if (t > pvFlip_ || (pvPos_.x > 17 && pvDir_ > 0) || (pvPos_.x < -17 && pvDir_ < 0)) {
             pvDir_ = -pvDir_;
@@ -3006,8 +3035,8 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
         e.torsoAnim = ANIM_STAND;
         e.angles2.y = pvDir_ > 0 ? 6.0f : 2.0f;
         pv_.valid = true;
-        pv_.origin = stand_ + side * pvPos_.x;
-        pv_.angles = {0, camYaw_ + 180, 0};
+        pv_.origin = at.stand + side * pvPos_.x;
+        pv_.angles = {0, at.yaw + 180, 0};
         pv_.vel = side * pvVel_.x;
         const bool fight = pv == Preview::Fight;
         e.eFlags = fight ? i32(EF_FIRING) : 0;

@@ -190,6 +190,11 @@ real keys of the one who recorded: 97 to 99% right at 125 updates a second, 94 t
   garbled picture. It makes room while a map loads.
 * A server that restarts answers its old players with `disconnect`; the client now knocks until it is let in again. A refusal is
   final once it comes twice.
+* The sky of Thunderstruck, House of Decay and Overlord strobed with textures turned down: its lightning is one picture of 23
+  and its brightness pulses, and at a high picmip that is the whole sky in one colour. A sky still moves, but shows its usual
+  picture at its middle brightness.
+* `country` did nothing. The original sends it to the server with the name, and puts in what Steam's GetIPCountry says when it is
+  empty (0x4bcdde); the server hands it on as `c` (qagame 0x1003a7e6). Both happen here now.
 
 ## Verification
 

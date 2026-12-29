@@ -14,6 +14,7 @@ public:
     AuthTicket newTicket();   // a fresh single-use ticket for one connection
     void cancelTicket();
     std::string personaName() const;
+    std::string country() const;
     u64 steamId() const { return id_; }
     void* client() const { return client_; }
     // Every public Quake Live server Steam knows about, handed over in batches as Steam finds them. Blocks until

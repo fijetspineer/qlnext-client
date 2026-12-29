@@ -35,7 +35,7 @@ int settingPart(const std::string& n0) {
         "r_renderscale", "r_lowlatency"}) || n.starts_with("cl_"))
         return PART_SYSTEM;
     if (n == "ui_advanced") return PART_STATE;
-    if (n.starts_with("s_") || n == "ui_sound" || n == "ui_sounds" || n.starts_with("cg_announcer") || among(n, {"cg_hitbeep", "cg_killbeep", "cg_hitsound", "cg_hitvolume", "cg_hitpitch",
+    if (n.starts_with("s_") || n == "ui_sound" || n == "ui_sounds" || n.starts_with("cg_announcer") || among(n, {"cg_hitbeep", "cg_hitgap", "cg_killbeep", "cg_hitsound", "cg_hitvolume", "cg_hitpitch",
         "cg_hittune", "cg_killsound", "cg_killvolume", "cg_killtune", "cg_buzzersound", "cg_isolate",
         "cg_lowammowarningsound", "cg_lowammowarningpercentile", "cg_chatbeep", "cg_teamchatbeep"}))
         return PART_SOUND;
@@ -53,7 +53,7 @@ static const std::set<std::string> kOnlyHere = {
     "cg_enemybeamcolor", "cg_enemybeamwidth", "cg_enemydetail", "cg_enemygun", "cg_enemyhitflash", "cg_enemyoutline",
     "cg_enemyoutlinecolor",
     "cg_enemystyle", "cg_explosionsize", "cg_gibs", "cg_gunbob", "cg_gunsize", "cg_hitboxcolor", "cg_hitmarker",
-    "cg_hitpitch", "cg_hitsound", "cg_hittiming", "cg_hittune",
+    "cg_hitgap", "cg_hitpitch", "cg_hitsound", "cg_hittiming", "cg_hittune",
     "cg_hitvolume", "cg_hudaccent", "cg_hudarmorcolor", "cg_hudchat", "cg_hudcolor", "cg_hudhealthcolor",
     "cg_hudkillfeed", "cg_hudopacity", "cg_hudplaces", "cg_hudplacessimple", "cg_hudrise", "cg_hudscale", "cg_hudstyle", "cg_hudtop", "cg_hudvitals", "cg_killsound",
     "cg_killtune", "cg_killvolume", "cg_lgpanel", "cg_lgrecap", "cg_predictweapons", "cg_projectilecolor",

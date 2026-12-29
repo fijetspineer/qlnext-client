@@ -174,12 +174,16 @@ public:
         audio_.stopAll();
         if (kill)
             playKill();
-        else if (con_.find("cg_hitTone")->i) {
-            toneTry_ = nsToMs(nowNs());
-            toneAt_ = -1;
-            soundStreak_ = 0;
-        } else
+        else if (con_.find("cg_hitTone")->i)
+            previewHits();
+        else
             playHit(6);
+    }
+    void previewHits() {   // a second of shots, most of them hits
+        toneTry_ = nsToMs(nowNs());
+        toneAt_ = -1;
+        soundStreak_ = 0;
+        hitHeard_ = 0;
     }
 
     void forgetSounds() { extra_.clear(); }   // after the sounds folder changed
@@ -247,6 +251,7 @@ private:
         int team = 0, c1 = 7, c2 = 7;
         int handicap = 100;
         u64 steam = 0;
+        std::string country;   // of the flag
     };
     struct Fx {
         int mat;
@@ -510,7 +515,7 @@ private:
     int processed_ = -1, processedOthers_ = -1;
     // Everybody else runs on a clock of their own: in recordings it is late by what the player's screen was late
     const Snapshot *others_ = nullptr, *othersNext_ = nullptr;
-    double late_ = 0, toneTry_ = 0;
+    double late_ = 0, toneTry_ = 0, hitHeard_ = 0;
     int toneAt_ = -1;
     int lateFor_ = -1;
     void findLate(const Snapshot& s);
@@ -598,9 +603,13 @@ private:
     double hurtAt_ = -1e9;   // interface state
     bool previewing_ = false;
     CEnt pv_;
-    Vec3 camSpot_, stand_, pvPos_, pvVel_, pvAim_;
-    float camYaw_ = 0;
+    struct Spot { Vec3 eye, stand; float yaw = 0, score = 0; };   // where the preview looks from, and where the enemy strafes
+    Spot cam_, skyCam_;
+    std::vector<Spot> spots_;
+    float skySeen_ = -1;   // how much sky skyCam_ sees, below 0 not looked for yet
+    Vec3 pvPos_, pvVel_, pvAim_;
     int pvDir_ = 1;
     double pvFlip_ = 0;
     void findCamera();
+    bool findSky();   // false when no spot of this map sees any
 };

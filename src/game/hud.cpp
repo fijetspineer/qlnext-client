@@ -772,10 +772,17 @@ void ClientGame::hudScores(double) {
             if (!teams) u.text(Font::Strong, sz, x + 44, ty, std::to_string(++rank), me ? soft : mute, 2);
             const float fx = x + (teams ? 28.0f : 58.0f), fs = rh - 10;
             face({fx, y + 4, fs, fs}, s.client);
+            float nx = fx + fs + 12;
+            if (!ci.country.empty())
+                if (const int fl = r_.registerMaterial("ui/assets/flags/" + ci.country, Surface::Ui); r_.imageReady(fl)) {
+                    const float d = std::round(sz * 1.15f);
+                    u.image({nx, y + (rh - 2 - d) / 2, d, d}, fl, {255, 255, 255, u8(dead ? 110 : 255)});
+                    nx += d + 9;
+                }
             const std::string hc = ci.handicap < 100 ? strf("HC %d", ci.handicap) : "";
-            const float hz = sz * 0.8f, nw = c[5] - fx - fs - 90 * k - (dead ? 50 : 0) - (hc.empty() ? 0 : u.width(Font::Body, hz, hc) + 12);
-            u.textFit(Font::Strong, sz, fx + fs + 12, ty, nw, me || dead ? stripColors(ci.name) : ci.name, a1);
-            if (!hc.empty()) u.text(Font::Body, hz, fx + fs + 24 + std::min(u.width(Font::Strong, sz, ci.name), nw), ty + sz * 0.16f, hc, me ? soft : mute);
+            const float hz = sz * 0.8f, nw = c[5] - nx + 12 - 90 * k - (dead ? 50 : 0) - (hc.empty() ? 0 : u.width(Font::Body, hz, hc) + 12);
+            u.textFit(Font::Strong, sz, nx, ty, nw, me || dead ? stripColors(ci.name) : ci.name, a1);
+            if (!hc.empty()) u.text(Font::Body, hz, nx + 12 + std::min(u.width(Font::Strong, sz, ci.name), nw), ty + sz * 0.16f, hc, me ? soft : mute);
             if (dead) u.text(Font::Body, 18, c[5] - 90 * k, ty + sz * 0.1f, "dead", a2, 2);
             u.wordIn(Font::Number, sz * 1.05f, c[5], y + (rh - 2) / 2, s.ping < 0 && !s.score ? "-" : scoreText(s.score), a1, 2);
             u.text(Font::Strong, sz, c[4], ty, s.damage ? std::to_string(s.damage) : "-", a2, 2);

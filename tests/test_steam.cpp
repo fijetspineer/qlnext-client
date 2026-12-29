@@ -52,6 +52,7 @@ int main(int argc, char**) {
         logf("ok   Steam signed in, ticket of %zu bytes%s", t.ticket.size(),
             t.ticket.empty() ? " (none issued: does this account own Quake Live?)" : "");
         s.cancelTicket();
+        logf("%s Steam names a country of %zu letters", s.country().size() == 2 ? "ok  " : "FAIL", s.country().size());
         // Pictures, friends and one public profile. Prints how many and how large, never who.
         SteamPeople people;
         people.start(s);

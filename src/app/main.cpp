@@ -215,6 +215,7 @@ struct App : MessageSink {
             {"color1", "7", "weapon colour"},
             {"color2", "25", ""},
             {"handicap", "100", ""},
+            {"country", "", "the flag next to your name: de, us, ... Empty takes the one Steam says, none shows no flag"},
             {"cg_autoHop", "1", "hold jump to keep hopping"},
             {"cg_autoAction", "0", ""},
             {"cg_switchOnEmpty", "1", "change weapon when out of ammo"},
@@ -776,6 +777,7 @@ struct App : MessageSink {
         for (auto k : {"model", "headmodel", "color1", "color2", "handicap", "cg_autoHop", "cg_autoAction",
             "cg_predictItems"})
             P(k, con.find(k)->value);
+        P("country", con.find("country")->value.empty() ? steam.country() : lower(con.find("country")->value));
         P("sex", "male");
         if (!con.find("password")->value.empty()) P("password", con.find("password")->value);
         return u;

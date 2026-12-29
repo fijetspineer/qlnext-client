@@ -967,6 +967,8 @@ int main(int argc, char** argv) {
         show("match_full");
         con.set("cg_hudStyle", "0");
         show("match_simple");
+        cs(529, game.gamestate().cs[529] + "\\c\\DE");
+        cs(531, game.gamestate().cs[531] + "\\c\\se");
         game.showScores = true;
         show("board_warmup");
         cs(5, "0");
@@ -977,6 +979,32 @@ int main(int argc, char** argv) {
         game.showScores = false;
         logf("%s", fails ? "UI: FAILED" : "UI: all passed");
         return fails ? 1 : 0;
+    }
+    if (part == "sky") {   // a sky that does not flash, its preview on the map, and the country next to a name
+        game.loadBackdrop("thunderstruck");
+        con.set("r_picmip", "10");
+        look();
+        for (int at : {1000, 2100, 2300})   // the second and third lie in the flash of this map's lightning
+            for (const char* sky : {"0", "3"}) {
+                con.set("r_sky", sky);
+                look();
+                for (int i = 0; i < 60; i++) { r.beginFrame(); game.renderBackdrop(8, ClientGame::Preview::Sky, 0.5f, 0.5f, at); r.endFrame(); }
+                check(r.capture(out + strf("sky%s_%d.png", sky, at)), "sky");
+            }
+        con.set("r_sky", "3");
+        con.set("ui_advanced", "0");
+        menu.open(Menu::Settings);
+        menu.tab = Menu::World;
+        menu.unfold("r_sky");
+        shot("preview");
+        menu.tab = Menu::Sound;
+        con.set("cg_hitGap", "150");
+        shot("sound");
+        con.set("ui_advanced", "1");
+        menu.tab = Menu::Player;
+        con.set("country", "ch");
+        shot("player");
+        return fails;
     }
     if (part == "pickers") {   // the pictures to choose skies and materials by, open
         menu.open(Menu::Settings);

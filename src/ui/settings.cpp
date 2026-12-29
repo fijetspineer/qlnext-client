@@ -1,4 +1,5 @@
 // The settings: a table of every option, the rows that show it, and the few tabs that need more than rows.
+#include "ui/countries.h"
 #include "ui/menu.h"
 #include "render/styles.h"
 #include <cctype>
@@ -312,6 +313,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             }),
             S{S::Tone, "Hit Sound File", "", "cg_hitSound"},
             C("Lightning Hits", "Steady plays for as long as you hit.", "cg_hitTone", {{"Beeps", "0"}, {"Steady, Soft", "1"}, {"Steady, Bright", "2"}}, "cg_hitBeep"),
+            N("Time Between Hit Sounds", "Only for fast weapons.", "cg_hitGap", 50, 500, 50, "50=Every Hit|%.0f ms", "cg_hitBeep&cg_hitTone=0"),
             C("Hit Sound Timing", "Confirmed waits for the server.", "cg_hitTiming", {{"Instant", "1"}, {"Confirmed", "0"}}, "cg_hitBeep"),
             N("Hit Sound Volume", "", "cg_hitVolume", 0, 3, 0.05f, "%.2f", "cg_hitBeep"),
             N("Hit Sound Pitch", "", "cg_hitTune", 0.4f, 2.5f, 0.05f, "%.2f", "cg_hitBeep"),
@@ -432,7 +434,7 @@ const std::vector<Menu::Setting>& Menu::easySettings(int t) {
             {Weapons, {"cg_drawGun", "cg_beam", "cg_beamColor", "cg_beamOpacity", "cg_beamHit", "cg_lightningImpact"}},
             {Crosshairs, {"cg_drawCrosshair", "cg_crosshairSize", "cg_crosshairRGB", "cg_crosshairHitStyle", "cg_crosshairHitRGB", "cg_crosshairHitTime"}},
             {Hud, {"cg_hudStyle", "cg_hudPlaces", "cg_hudPlacesSimple", "cg_speedometer", "cg_drawFPS", "cg_lagometer", "cg_damagePlum", "cg_hudChat"}},
-            {Sound, {"ui_sound", "s_volume", "cg_hitSound", "cg_hitTone", "cg_hitVolume", "cg_killSound", "cg_ownPain", "s_headphones"}},
+            {Sound, {"ui_sound", "s_volume", "cg_hitSound", "cg_hitTone", "cg_hitGap", "cg_hitVolume", "cg_killSound", "cg_ownPain", "s_headphones"}},
             {Mouse, {"sensitivity", "@turn", "cg_fov", "cg_zoomfov", "cg_zoomToggle", "cl_mouseAccel", "@convert"}},
             {Video, {"r_fullscreen", "com_maxfps", "r_msaa", "r_vsync"}}
         };
@@ -702,7 +704,10 @@ float Menu::settingRow(Rect q, const Setting& s) {
             word = fmt.substr(e + 1, p - e - 1);
             fmt = v <= same ? word : fmt.substr(p + 1);
         }
-        if (ui.slider({right - cw, q.y, cw, kRow}, v, s.lo, s.hi, s.step, i + 4, fmt.c_str(), lit)) put(s, same >= 0 && v <= same ? "0" : trimmed(v));
+        if (ui.slider({right - cw, q.y, cw, kRow}, v, s.lo, s.hi, s.step, i + 4, fmt.c_str(), lit)) {
+            put(s, same >= 0 && v <= same ? "0" : trimmed(v));
+            if (s.var == "cg_hitGap") sh.game->previewHits();
+        }
     } else if (s.type == Setting::Choice) {
         std::vector<std::string> n;
         int sel = -1;
@@ -942,7 +947,7 @@ Rect Menu::window() const {
 ClientGame::Preview Menu::preview() const {
     using P = ClientGame::Preview;
     if (placing_) return P::Enemy;
-    if (window().w > 0 && tab == World && (colorVar_.starts_with("r_sky") || (focus_ && focus_->var.starts_with("r_sky"))) && atoi(var("r_sky").c_str()) > SKY_COLOUR) return P::Sky;
+    if (window().w > 0 && tab == World && (colorVar_.starts_with("r_sky") || (focus_ && focus_->var.starts_with("r_sky")))) return P::Sky;
     return window().w <= 0 ? P::None : tab == Presets ? P::Fight : tab == Weapons && weapon_ == WP_LIGHTNING ? P::Beam : P::Enemy;
 }
 
@@ -1497,6 +1502,36 @@ void Menu::playerTab(Rect q) {
     };
     wheel("Rail Colour", "color1");
     wheel("Secondary Colour", "color2");
+    // Country: all the flags, in the order of their names.
+    const std::string &land = var("country"), own = land.empty() ? lower(sh.steam->country()) : lower(land);
+    auto flag = [&](Rect b, std::string_view code) {
+        const int m = ui.r.registerMaterial("ui/assets/flags/" + std::string(code), Surface::Ui);
+        if (ui.r.imageReady(m)) ui.image(b, m, {255, 255, 255, 255});
+    };
+    auto from = [&](std::string_view code) { set("country", std::string(code)); sh.identity(); };
+    const float ly = y;
+    y += 40;
+    const Rect fv{q.x, y, q.w, q.y + q.h - y};
+    const int fc = std::max(int((fv.w - 14) / 50), 4);
+    const float fw = (fv.w - 14) / float(fc), fh = 46, fo = ui.scroll(fv, std::ceil(float(std::size(kCountries)) / float(fc)) * fh, 9621);
+    std::string_view named, over;
+    ui.clip(fv);
+    for (size_t i = 0; i < std::size(kCountries); i++) {
+        const auto& [code, name] = kCountries[i];
+        const bool is = code == own;
+        if (is) named = name;
+        const Rect b{fv.x + float(i % size_t(fc)) * fw, fv.y + float(i / size_t(fc)) * fh - fo, fw, fh};
+        if (b.y > fv.y + fv.h || b.y + b.h < fv.y) continue;
+        const bool h = ui.hot(b) && ui.hot(fv);
+        if (h) over = name;
+        if (is || h) ui.box({b.x + 1, b.y + 1, b.w - 2, b.h - 2}, is ? red : hover);
+        flag({b.x + (b.w - 32) / 2, b.y + (b.h - 32) / 2, 32, 32}, code);
+        if (h && ui.clicked(b)) from(code);
+    }
+    ui.unclip();
+    const float after = q.x + ui.text(Font::Strong, kText, q.x, ly, "Country", dim) + 18;
+    ui.textFit(Font::Strong, kText, after, ly, q.w - (after - q.x) - 230, std::string(!over.empty() ? over : !named.empty() ? named : "None"), hi);
+    if (const int r = ui.words(q.x + q.w - 18, ly + 13, {"Automatic", "None"}, land.empty() ? 0 : own == "none" ? 1 : -1, false, 2, 20, 22); r >= 0) from(r ? "none" : "");
     // Model: the one you pick stands in front of you. Turn it with the mouse.
     const float gw = std::clamp(ui.W * 0.22f, 330.0f, 440.0f);
     const Rect p{ui.W - edge() - gw, kHead, gw, q.h};

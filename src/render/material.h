@@ -21,6 +21,7 @@ struct Wave {
     WaveFn fn = WaveFn::None;
     float base = 0, amp = 0, phase = 0, freq = 0;
     float eval(double t) const;
+    float middle() const { return base + (fn == WaveFn::Sawtooth || fn == WaveFn::InvSawtooth ? amp / 2 : 0); }
 };
 
 enum class RgbGen : u8 { Identity, Const, Wave, Entity, OneMinusEntity, Vertex, OneMinusVertex, LightingDiffuse };

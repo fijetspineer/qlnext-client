@@ -97,6 +97,12 @@ std::string Steam::personaName() const {
     return s ? s : "";
 }
 
+std::string Steam::country() const {   // two letters, from where Steam sees you; the original asks the same (0x460690)
+    void* utils = user_ ? vcall<void*>(client_, 9, pipe_, "SteamUtils007") : nullptr;
+    const char* s = utils ? vcall<const char*>(utils, 4) : nullptr;
+    return s ? s : "";
+}
+
 // ---- Workshop -----------------------------------------------------------------------------------------------------------
 void* Steam::workshop() const {
     if (!workshop_ && user_) workshop_ = vcall<void*>(client_, 26, huser_, pipe_, "STEAMUGC_INTERFACE_VERSION007");

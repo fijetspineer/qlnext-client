@@ -341,6 +341,13 @@ void ClientGame::playHit(int dmg) {
         audio_.hold(520 * pitch, volume, eyes ? 52 + std::min(audio_.blockMs(), 12.0) + apart : 95, tone == 2);
         return;
     }
+    // Fewer beeps than hits, if you want that. Fast weapons hit in steps of 50 ms and more, so half a step early still counts as
+    // the right one. Strong hits always sound.
+    if (const float gap = con_.find("cg_hitGap")->f; gap > 0 && dmg <= 20) {
+        const double at = nsToMs(nowNs());
+        if (at - hitHeard_ < double(gap) - 25) return;
+        hitHeard_ = at;
+    }
     audio_.playLocal(feedbackSound("cg_hitSound", original.c_str()), volume, SND_FEEDBACK, pitch);
 }
 

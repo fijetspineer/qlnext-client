@@ -144,7 +144,7 @@ int main(int argc, char** argv) {
     } stopKeys{typing, keys};
     const char* via = getenv("QLNEXT_VIA");
     if (!c.connect(via ? via : practice ? PracticeServer::kAddress : where,
-        "\\name\\qlnext-test\\rate\\25000\\model\\sarge\\headmodel\\sarge\\handicap\\" + std::string(watch ? "80" : "100") + "\\color1\\7\\color2\\25\\snaps\\40", tk)) {
+        "\\name\\qlnext-test\\rate\\25000\\model\\sarge\\headmodel\\sarge\\handicap\\" + std::string(watch ? "80" : "100") + "\\country\\DE\\color1\\7\\color2\\25\\snaps\\40", tk)) {
         logf("FAIL %s", c.message().c_str());
         return 1;
     }
@@ -236,7 +236,11 @@ int main(int argc, char** argv) {
             if (!joined) { joined = true; c.command("team f"); }
             if (frames == int(fps) * 4)
                 c.command(
-                    "userinfo " "\"\\name\\^2renamed\\rate\\25000\\model\\keel\\headmodel\\keel\\handicap\\100\\color1\\7\\color2\\25\\snaps\\40\"");
+                    "userinfo " "\"\\name\\^2renamed\\rate\\25000\\model\\keel\\headmodel\\keel\\handicap\\100\\country\\se\\color1\\7\\color2\\25\\snaps\\40\"");
+            if (frames == int(fps) * 3 || frames == int(fps) * 6)   // the flag, and after it was changed
+                for (int i = 529; i < 593; i++)
+                    if (infoValue(g.gamestate().cs[size_t(i)], "n").find(frames < int(fps) * 4 ? "qlnext-test" : "renamed") != std::string::npos)
+                        logf("  flag: %s", infoValue(g.gamestate().cs[size_t(i)], "c").c_str());
             if (frames == int(fps) * 6 || frames == int(fps * (secs - 1.5))) c.command("score");
             i64 now = nowNs();
             double t = c.serverTime(now);

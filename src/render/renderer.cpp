@@ -118,6 +118,7 @@ namespace {
         u64 modelHash = 0;
         u32 modelRingGen = 0, modelRingOfs = ~0u;
         bool modelStatic = false;
+        int calm = -1;   // of a sky: the picture it shows most of the time
     };
     struct GpuMaterial {
         Material m;
@@ -2500,7 +2501,7 @@ struct Renderer::Impl {
         case RgbGen::Const:
             for (int i = 0; i < 3; i++) c[i] = s.color[i];
             break;
-        case RgbGen::Wave: c[0] = c[1] = c[2] = std::clamp(s.rgbWave.eval(t), 0.0f, 1.0f); break;
+        case RgbGen::Wave: c[0] = c[1] = c[2] = std::clamp(m.sky ? s.rgbWave.middle() : s.rgbWave.eval(t), 0.0f, 1.0f); break;
         case RgbGen::Entity:
             if (it.kind == K_MODEL)
                 o.flags |= F_ENTCOLOR;
@@ -2528,7 +2529,7 @@ struct Renderer::Impl {
         }
         switch (s.alphaGen) {
         case AlphaGen::Const: c[3] = s.color[3]; break;
-        case AlphaGen::Wave: c[3] = std::clamp(s.alphaWave.eval(t), 0.0f, 1.0f); break;
+        case AlphaGen::Wave: c[3] = std::clamp(m.sky ? s.alphaWave.middle() : s.alphaWave.eval(t), 0.0f, 1.0f); break;
         case AlphaGen::Entity:
             if (it.kind == K_MODEL) o.flags |= F_ENTALPHA; else c[3] = ec[3];
             break;
@@ -2650,7 +2651,16 @@ struct Renderer::Impl {
         const auto& tx = gs.tex;
         const int k = it.kind == K_INLINE ? int(K_WORLD) : it.kind;
         size_t frame = 0;
-        if (tx.size() > 1 && s.animFreq > 0)
+        if (mt.m.sky && tx.size() > 1) {
+            // Skies like Thunderstruck's have lightning: one picture of 23 is a flash. Without fine textures the whole sky is one
+            // colour, and the flash and the pulse of its brightness turn into strobing. So a sky moves but never flashes.
+            if (gs.calm < 0) {
+                size_t most = 0;
+                for (size_t i = 0; i < tx.size(); i++)
+                    if (const size_t n = size_t(std::count(tx.begin(), tx.end(), tx[i])); n > most) { most = n; gs.calm = int(i); }
+            }
+            frame = size_t(gs.calm);
+        } else if (tx.size() > 1 && s.animFreq > 0)
             frame = size_t(std::max((now - it.time) * 0.001 * double(s.animFreq), 0.0)) % tx.size();
         const Tex& tex = textures[size_t(tx[frame])];
         Cmd c{};
