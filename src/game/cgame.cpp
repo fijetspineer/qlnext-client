@@ -274,7 +274,7 @@ void registerGameVars(Console& con) {
         {"cg_hitSound", "", "empty for the original, tone:<name>, or file:<name> from the sounds folder"},
         {"cg_hitVolume", "1", "0-2"},
         {"cg_hitTone", "0", "lightning hits: 0 a beep each, 1 one soft tone while you hit, 2 a bright one"},
-        {"cg_hitGap", "0", "least time between two hit sounds of a fast weapon in ms, 0 plays every hit"},
+        {"cg_hitInterval", "50", "time between two hit sounds while you keep hitting in ms, 10-50; the lightning gun hits every 50"},
         {"cg_replayTiming", "1", "recordings: 1 enemies where the player saw them, 0 where the server had them"},
         {"cg_hitPitch", "0", "0 fixed, 1 by damage, 2 rises with your streak"},
         {"cg_hitTune", "1", "pitch of the hit sound"},
@@ -2464,24 +2464,32 @@ void ClientGame::viewWeapon(double t) {
         }
     }
     h.frame = h.oldframe = f;
+    // as in the original: 20 ms after a shot (0x10052944), and all the time for what fires without a pause
+    const bool steady = w == WP_LIGHTNING || w == WP_GAUNTLET || w == WP_GRAPPLE;
+    gunInHand(h, w, view_.axis, pred_.origin, weaponColor(pred_.clientNum),
+        t - self_.fireTime < 25 || (steady && (pred_.eFlags & i32(EF_FIRING))), t);
+}
+
+// The gun in the hand h, and the flash in front of it.
+void ClientGame::gunInHand(const RefEntity& h, int w, const Axis& eye, Vec3 lit, Color colour, bool flash, double t) {
     Tag g;
     if (!r_.lerpTag(g, h.model, h.oldframe, h.frame, 1, "tag_weapon")) return;
     RefEntity gun;
     gun.model = weaponModels_[w];
-    gun.origin = h.origin + rotate(h.axis, g.origin) + view_.axis.f * con_.find("cg_gunX")->f + view_.axis.l
-        * con_.find("cg_gunY")->f + view_.axis.u * con_.find("cg_gunZ")->f;
+    gun.origin = h.origin + rotate(h.axis, g.origin) + eye.f * con_.find("cg_gunX")->f + eye.l
+        * con_.find("cg_gunY")->f + eye.u * con_.find("cg_gunZ")->f;
     gun.axis = mul(g.axis, h.axis);
     gun.flags = RF_VIEWMODEL | RF_MINLIGHT;
-    gun.lightOrigin = pred_.origin;
+    gun.lightOrigin = lit;
     gun.hasLightOrigin = true;
-    gun.color = weaponColor(pred_.clientNum);
+    gun.color = colour;
     gun.scale = std::clamp(con_.find("cg_gunSize")->f, 0.3f, 2.0f);
     r_.addEntity(gun);
-    if (t - self_.fireTime < 25 || (w == WP_LIGHTNING && (pred_.eFlags & i32(EF_FIRING)))) {
+    if (flash) {
         RefEntity fl = gun;
         fl.model = flashModels_[w];
         if (fl.model >= 0 && r_.lerpTag(g, gun.model, 0, 0, 1, "tag_flash")) {
-            fl.origin = gun.origin + rotate(gun.axis, g.origin);
+            fl.origin = gun.origin + rotate(gun.axis, g.origin) * gun.scale;
             muzzle_ = fl.origin;
             muzzleAt_ = t;
             fl.axis = mul(anglesToAxis({0, 0, frnd() * 20 - 10}), mul(g.axis, gun.axis));
@@ -2996,7 +3004,8 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
     cur_ = nxt_ = others_ = othersNext_ = nullptr;
     const float asp = float(r_.width()) / float(r_.height());
     const Spot& at = sky ? skyCam_ : cam_;
-    view_.fovY = sky ? 66 : 46;
+    const bool gunUp = pv == Preview::Beam || pv == Preview::Gun;
+    view_.fovY = sky ? 66 : gunUp ? 74 : 46;
     view_.fovX = 2 * rad2deg(std::atan(std::tan(deg2rad(view_.fovY / 2)) * asp));
     view_.areamask = nullptr;
     view_.timeMs = t;
@@ -3047,12 +3056,27 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
         pv_.cur.solid = 0;
         addPlayer(pv_, 63, t, false);
         if (con_.find("cg_enemyHitFlash")->f > 0 && std::fmod(t, 700.0) < 20) pv_.hitAt = t;
+        bool fromGun = false;
+        if (gunUp && con_.find("cg_drawGun")->i) {   // yours, firing as fast as it does in a match
+            const int w = std::clamp(previewGun, 1, WP_COUNT - 1);
+            static const int each[WP_COUNT] = {0, 400, 100, 1000, 800, 800, 50, 1500, 100, 200, 400, 1000, 800, 50, 75};
+            const double since = std::fmod(t, double(each[w]));
+            RefEntity h;
+            h.model = handModels_[w];
+            h.origin = view_.origin;
+            h.axis = anglesToAxis({to.x, to.y, 0});
+            h.origin += h.axis.u * 2.8f;   // the window ends higher than the screen
+            h.frame = h.oldframe = std::clamp(int(since / 66) + 1, 0, 6);
+            if (each[w] > 400 && since > 500) h.frame = h.oldframe = 0;
+            gunInHand(h, w, h.axis, view_.origin, crosshairWheel(con_.find("color1")->i), w == WP_LIGHTNING || w == WP_GAUNTLET || since < 25, t);
+            fromGun = w == WP_LIGHTNING && muzzleAt_ == t && con_.find("cg_beamStart")->i == 0;
+        }
         if (pv == Preview::Beam || fight) {
             if (length(pvAim_ - pv_.origin) > 300) pvAim_ = pv_.origin;
             pvAim_ += (pv_.origin - pvAim_) * (1 - std::exp(-dt / 0.055f));
             Vec3 d = normalize(pvAim_ + Vec3{0, 0, 6} - view_.origin);
             Axis ax2 = anglesToAxis(vecToAngles(d));
-            lightning(-1, view_.origin + ax2.f * 60 - ax2.l * 13 - ax2.u * 20, d, t);
+            lightning(-1, fromGun ? muzzle_ : view_.origin + ax2.f * 60 - ax2.l * 13 - ax2.u * 20, d, t);
         }
     }
     addFx(t);

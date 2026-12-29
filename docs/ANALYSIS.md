@@ -195,6 +195,10 @@ real keys of the one who recorded: 97 to 99% right at 125 updates a second, 94 t
   picture at its middle brightness.
 * `country` did nothing. The original sends it to the server with the name, and puts in what Steam's GetIPCountry says when it is
   empty (0x4bcdde); the server hands it on as `c` (qagame 0x1003a7e6). Both happen here now.
+* The muzzle flash worked, but the settings never showed your gun, so its switch seemed to do nothing. The weapons page now shows
+  the gun in your hand while it fires. The gauntlet's flash stays for as long as it runs, as in the original (0x1005291c).
+* The least time between hit sounds made them slower, which nobody wanted. `cg_hitInterval` goes the other way: beeps 10 to 50 ms
+  apart from the first hit on, placed by the mixer to the sample, and cut off by a miss.
 
 ## Verification
 

@@ -980,6 +980,30 @@ int main(int argc, char** argv) {
         logf("%s", fails ? "UI: FAILED" : "UI: all passed");
         return fails ? 1 : 0;
     }
+    if (part == "gun") {   // your own weapon in the settings, with and without its flash
+        con.set("r_picmip", "10");
+        con.set("cg_drawGun", "1");
+        look();
+        menu.open(Menu::Settings);
+        menu.tab = Menu::Weapons;
+        con.set("ui_advanced", "0");
+        shot("easy");
+        con.set("ui_advanced", "1");
+        shot("lg");
+        game.loadBackdrop("campgrounds");
+        for (int w : {WP_LIGHTNING, WP_MACHINEGUN, WP_ROCKET, WP_RAILGUN, WP_PLASMA, WP_SHOTGUN})
+            for (const char* on : {"1", "0"}) {
+                con.set("cg_muzzleFlash", on);
+                game.previewGun = w;
+                for (int i = 0; i < 20; i++) {   // 10 ms after a shot
+                    r.beginFrame();
+                    game.renderBackdrop(8, w == WP_LIGHTNING ? ClientGame::Preview::Beam : ClientGame::Preview::Gun, 0.71f, 0.56f, 12010);
+                    r.endFrame();
+                }
+                check(r.capture(out + strf("gun%d_%s.png", w, on)), "gun");
+            }
+        return fails;
+    }
     if (part == "sky") {   // a sky that does not flash, its preview on the map, and the country next to a name
         game.loadBackdrop("thunderstruck");
         con.set("r_picmip", "10");
@@ -998,7 +1022,7 @@ int main(int argc, char** argv) {
         menu.unfold("r_sky");
         shot("preview");
         menu.tab = Menu::Sound;
-        con.set("cg_hitGap", "150");
+        con.set("cg_hitInterval", "25");
         shot("sound");
         con.set("ui_advanced", "1");
         menu.tab = Menu::Player;

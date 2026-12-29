@@ -119,7 +119,8 @@ public:
     };
     // one step of a player's animation without drawing it, for the tests; numbers of the model's own animations in anims
     Pose posePlayer(const EntityState& e, Vec3 angles, double t, bool hurt, std::vector<std::array<int, 5>>* anims);
-    enum class Preview { None, Beam, Enemy, Fight, Sky };   // Fight: both sides fire
+    enum class Preview { None, Beam, Enemy, Fight, Sky, Gun };   // Fight: both sides fire. Beam, Gun: with your own weapon
+    int previewGun = 6;   // the weapon of those two
     // gameTime: during a match, shown instead of it while the menu has a preview
     void renderBackdrop(double ms, Preview p, float sx, float sy, double gameTime = -1);
     // for the scene behind the menu: "model/skin" with a weapon, either aiming or holding it to the side
@@ -183,7 +184,6 @@ public:
         toneTry_ = nsToMs(nowNs());
         toneAt_ = -1;
         soundStreak_ = 0;
-        hitHeard_ = 0;
     }
 
     void forgetSounds() { extra_.clear(); }   // after the sounds folder changed
@@ -361,6 +361,7 @@ private:
     void beamOnWall(Vec3 p, double t);
     double crackleAt_[2] = {-1e9, -1e9};
     void lightning(int client, Vec3 muzzle, Vec3 dir, double t);
+    void gunInHand(const RefEntity& hand, int weapon, const Axis& eye, Vec3 lit, Color colour, bool flash, double t);
     void trackFight(const Snapshot& s, bool same);
     bool plumOn() const;
     void lineBeam(Vec3 a, Vec3 b, float w, Color c);
@@ -515,7 +516,7 @@ private:
     int processed_ = -1, processedOthers_ = -1;
     // Everybody else runs on a clock of their own: in recordings it is late by what the player's screen was late
     const Snapshot *others_ = nullptr, *othersNext_ = nullptr;
-    double late_ = 0, toneTry_ = 0, hitHeard_ = 0;
+    double late_ = 0, toneTry_ = 0;
     int toneAt_ = -1;
     int lateFor_ = -1;
     void findLate(const Snapshot& s);

@@ -40,7 +40,10 @@ public:
     // One tone that goes on for so many ms from now. Called again before it ends it simply continues, so a missing call is
     // heard as a gap. bright: more overtones
     void hold(float hz, float volume, double ms, bool bright);
-    void release();   // ends it now
+    // One sound again and again, `every` ms apart to the sample, for so many ms from now. Starts at once; called again before it
+    // ends it goes on in the same beat.
+    void beat(int sound, float volume, int group, float pitch, double every, double ms);
+    void release();   // ends both now
     // call every frame while it should sound
     void loop(int sound, Vec3 pos, int entity, float volume = 1, int group = SND_OTHER);
     void frame(Vec3 listener, const Axis& axis, int self);   // commits listener and loops

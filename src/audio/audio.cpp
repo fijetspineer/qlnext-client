@@ -131,6 +131,11 @@ struct Audio::Impl {
     float heldGain = 0, heldHz = 520, heldVol = 0;
     double heldPhase = 0;
     std::atomic<i64> rendered{0};   // without a device this is the clock
+    // The repeated sound, handed over in the same way. A beep makes room for the next one, or they would pile up and get louder.
+    struct Beat { i64 until = 0; int sound = -1; float vol = 0, pitch = 1; double every = 50; } askedBeat, beat;
+    struct Blip { int sound = -1; double pos = 0; float vol = 0, pitch = 1, gain = 0; } blip[2];
+    int blipNow = 0;
+    double beatNext = 0;   // in samples, 0: with the next hit
     i64 clock() const { return offline ? rendered * 1000000000LL / std::max(int(rate), 1) : nowNs(); }
 
     void mixHeld(float* out, UINT32 n) {
@@ -151,6 +156,39 @@ struct Audio::Impl {
             const float s = held.bright ? (std::sin(a) + 0.5f * std::sin(2 * a) + 0.34f * std::sin(3 * a) + 0.2f * std::sin(4 * a)) * 0.15f
                 : (std::sin(a) + 0.16f * std::sin(2 * a) + 0.05f * std::sin(3 * a)) * 0.24f;
             for (int c = 0; c < std::min(channels, 2); c++) out[i * UINT32(channels) + UINT32(c)] += s * heldGain * heldVol;
+        }
+    }
+
+    void mixBeat(float* out, UINT32 n) {
+        if (beat.sound < 0) { blip[0].sound = blip[1].sound = -1; beatNext = 0; return; }
+        const i64 now = clock();
+        if (now >= beat.until) beatNext = 0;
+        if (!beatNext && now >= beat.until && blip[0].sound < 0 && blip[1].sound < 0) return;
+        const double step = 1e9 / double(rate);
+        const float down = 1 / (0.003f * float(rate));
+        const double from = double(rendered);
+        for (UINT32 i = 0; i < n; i++) {
+            const double at = from + i;
+            if (double(now) + i * step >= double(beat.until))
+                beatNext = 0;
+            else if (at >= beatNext) {
+                beatNext = (beatNext > 0 ? beatNext : at) + beat.every * double(rate) / 1000;
+                blipNow ^= 1;
+                blip[blipNow] = {beat.sound, 0, beat.vol, beat.pitch, 1};
+            }
+            for (int k = 0; k < 2; k++) {
+                Blip& b = blip[k];
+                if (b.sound < 0) continue;
+                if (k != blipNow) b.gain -= down;
+                const Sample* p = size_t(b.sound) < kMaxSamples ? samples[size_t(b.sound)].get() : nullptr;
+                const size_t q = size_t(b.pos);
+                if (!p || q >= p->l.size() || b.gain <= 0) { b.sound = -1; continue; }
+                const size_t e = std::min(q + 1, p->l.size() - 1);
+                const float f = float(b.pos - double(q)), g = b.vol * b.gain;
+                out[i * UINT32(channels)] += (p->l[q] + (p->l[e] - p->l[q]) * f) * g;
+                if (channels > 1) out[i * UINT32(channels) + 1] += (p->r[q] + (p->r[e] - p->r[q]) * f) * g;
+                b.pos += double(b.pitch);
+            }
         }
     }
     std::atomic<int> active{0}, blocks{0}, misses{0};
@@ -273,6 +311,7 @@ struct Audio::Impl {
             for (int i = 0; i < SND_GROUPS; i++) groups[i] = staged.groups[i];
             frameNo = staged.frameNo;
             held = asked;
+            beat = askedBeat;
             localCmds.swap(pendingCmds);
         }
         for (const Cmd& c : localCmds) {
@@ -403,6 +442,7 @@ struct Audio::Impl {
             if (loopExpired) s.alive = false;
         }
         mixHeld(out, n);
+        mixBeat(out, n);
         rendered += n;
         for (UINT32 i = 0; i < n; i++) {
             float a = 0;
@@ -725,8 +765,16 @@ void Audio::hold(float hz, float vol, double ms, bool bright) {
     d->asked = {d->clock() + i64(ms * 1e6), std::clamp(hz, 60.0f, 6000.0f), std::max(vol * groups[SND_FEEDBACK], 0.0f), bright};
 }
 
+void Audio::beat(int s, float vol, int group, float pitch, double every, double ms) {
+    if (s < 0 || !(d->run || d->offline)) return;
+    if (heard) ++(*heard)[s];
+    std::lock_guard k(d->cmdM);
+    d->askedBeat = {d->clock() + i64(ms * 1e6), s, std::max(vol * groups[group], 0.0f), std::clamp(pitch, 0.25f, 4.0f), std::max(every, 5.0)};
+}
+
 void Audio::release() {
     std::lock_guard k(d->cmdM);
+    d->askedBeat.until = std::min(d->askedBeat.until, d->clock());
     d->asked.until = std::min(d->asked.until, d->clock());
 }
 
@@ -773,6 +821,7 @@ void Audio::stopAll() {
     std::lock_guard k(d->cmdM);
     if (d->pendingCmds.size() > 4096) d->pendingCmds.clear();   // no sound device takes them right now
     d->asked.until = 0;
+    d->askedBeat = {};
     d->pendingCmds.push_back({Impl::Cmd::StopAll});
 }
 

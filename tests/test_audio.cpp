@@ -46,6 +46,52 @@ static bool testHeld() {
     return ok;
 }
 
+// Beeps between hits: a hit every 50 ms, a few ms early or late, and one beep every 20 ms. Where does each one begin?
+static bool testBeat() {
+    Audio a;
+    a.init(nullptr, true);
+    a.startOffline(48000);
+    a.volume = 1;
+    a.frame({}, {}, 0);
+    Pcm click;
+    click.channels = 1;
+    click.rate = 48000;
+    click.data.assign(4800, 0.0f);
+    click.data[2] = 0.5f;
+    const int id = a.loadExtra("click", click);
+    const std::string shots = "xxxxxx.xx";
+    std::vector<float> all;
+    size_t next = 0;
+    u32 r = 7;
+    double at = 0;
+    for (int b = 0; b < 70; b++) {
+        while (next < shots.size() && at <= b * 10.0) {
+            if (shots[next] == 'x')
+                a.beat(id, 1, SND_FEEDBACK, 1, 20, 65);
+            else
+                a.release();
+            next++;
+            r = r * 1664525u + 1013904223u;
+            at = double(next) * 50 + double((r >> 16) % 9) - 4;
+        }
+        std::vector<float> o(480 * 2);
+        a.render(o.data(), 480);
+        for (int i = 0; i < 480; i++) all.push_back(o[size_t(i) * 2]);
+    }
+    std::vector<int> on;
+    for (size_t i = 0; i < all.size(); i++) if (all[i] > 0.3f) on.push_back(int(i));
+    std::string g;
+    int even = 0, pause = 0;
+    for (size_t i = 1; i < on.size(); i++) {
+        const int d = on[i] - on[i - 1];
+        g += strf(" %.1f", d / 48.0);
+        if (d == 960) even++; else pause++;
+    }
+    const bool ok = !on.empty() && on[0] < 480 && pause == 1 && even >= 16;
+    logf("%s beeps between hits: the first after %.1f ms, then%s ms apart", ok ? "ok  " : "FAIL", on.empty() ? -1.0 : on[0] / 48.0, g.c_str());
+    return ok;
+}
+
 // Headphones: plays short noise from around the head without a device and measures what each ear gets.
 static bool testHeadphones() {
     Audio a;
@@ -180,6 +226,7 @@ int main() {
     }
     fails += !testHeadphones();
     fails += !testHeld();
+    fails += !testBeat();
     logf(fails ? "AUDIO: %d FAILED" : "AUDIO: all passed", fails);
     return fails != 0;
 }

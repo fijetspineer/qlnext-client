@@ -313,7 +313,7 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             }),
             S{S::Tone, "Hit Sound File", "", "cg_hitSound"},
             C("Lightning Hits", "Steady plays for as long as you hit.", "cg_hitTone", {{"Beeps", "0"}, {"Steady, Soft", "1"}, {"Steady, Bright", "2"}}, "cg_hitBeep"),
-            N("Time Between Hit Sounds", "Only for fast weapons.", "cg_hitGap", 50, 500, 50, "50=Every Hit|%.0f ms", "cg_hitBeep&cg_hitTone=0"),
+            N("Time Between Hit Sounds", "Lower beeps faster while you hit.", "cg_hitInterval", 10, 50, 5, "%.0f ms", "cg_hitBeep&cg_hitTone=0"),
             C("Hit Sound Timing", "Confirmed waits for the server.", "cg_hitTiming", {{"Instant", "1"}, {"Confirmed", "0"}}, "cg_hitBeep"),
             N("Hit Sound Volume", "", "cg_hitVolume", 0, 3, 0.05f, "%.2f", "cg_hitBeep"),
             N("Hit Sound Pitch", "", "cg_hitTune", 0.4f, 2.5f, 0.05f, "%.2f", "cg_hitBeep"),
@@ -431,10 +431,10 @@ const std::vector<Menu::Setting>& Menu::easySettings(int t) {
         static const std::pair<int, std::vector<const char*>> pages[] = {
             {World, {"ui_look", "r_wallMaterial", "r_sky", "r_skyColor", "r_skySeed", "r_brightness", "r_shadowLift", "r_worldSaturation"}},
             {Enemies, {"cg_forceEnemyModel", "cg_enemyStyle", "cg_enemyUpperColor", "cg_enemyOutline", "cg_enemyOutlineColor", "cg_deadBodies"}},
-            {Weapons, {"cg_drawGun", "cg_beam", "cg_beamColor", "cg_beamOpacity", "cg_beamHit", "cg_lightningImpact"}},
+            {Weapons, {"cg_drawGun", "cg_muzzleFlash", "cg_beam", "cg_beamColor", "cg_beamOpacity", "cg_beamHit", "cg_lightningImpact"}},
             {Crosshairs, {"cg_drawCrosshair", "cg_crosshairSize", "cg_crosshairRGB", "cg_crosshairHitStyle", "cg_crosshairHitRGB", "cg_crosshairHitTime"}},
             {Hud, {"cg_hudStyle", "cg_hudPlaces", "cg_hudPlacesSimple", "cg_speedometer", "cg_drawFPS", "cg_lagometer", "cg_damagePlum", "cg_hudChat"}},
-            {Sound, {"ui_sound", "s_volume", "cg_hitSound", "cg_hitTone", "cg_hitGap", "cg_hitVolume", "cg_killSound", "cg_ownPain", "s_headphones"}},
+            {Sound, {"ui_sound", "s_volume", "cg_hitSound", "cg_hitTone", "cg_hitInterval", "cg_hitVolume", "cg_killSound", "cg_ownPain", "s_headphones"}},
             {Mouse, {"sensitivity", "@turn", "cg_fov", "cg_zoomfov", "cg_zoomToggle", "cl_mouseAccel", "@convert"}},
             {Video, {"r_fullscreen", "com_maxfps", "r_msaa", "r_vsync"}}
         };
@@ -706,7 +706,7 @@ float Menu::settingRow(Rect q, const Setting& s) {
         }
         if (ui.slider({right - cw, q.y, cw, kRow}, v, s.lo, s.hi, s.step, i + 4, fmt.c_str(), lit)) {
             put(s, same >= 0 && v <= same ? "0" : trimmed(v));
-            if (s.var == "cg_hitGap") sh.game->previewHits();
+            if (s.var == "cg_hitInterval") sh.game->previewHits();
         }
     } else if (s.type == Setting::Choice) {
         std::vector<std::string> n;
@@ -948,7 +948,10 @@ ClientGame::Preview Menu::preview() const {
     using P = ClientGame::Preview;
     if (placing_) return P::Enemy;
     if (window().w > 0 && tab == World && (colorVar_.starts_with("r_sky") || (focus_ && focus_->var.starts_with("r_sky")))) return P::Sky;
-    return window().w <= 0 ? P::None : tab == Presets ? P::Fight : tab == Weapons && weapon_ == WP_LIGHTNING ? P::Beam : P::Enemy;
+    if (window().w <= 0) return P::None;
+    if (tab != Weapons) return tab == Presets ? P::Fight : P::Enemy;
+    sh.game->previewGun = advanced() ? weapon_ : int(WP_LIGHTNING);
+    return sh.game->previewGun == WP_LIGHTNING ? P::Beam : P::Gun;
 }
 
 std::vector<std::pair<int, const char*>> Menu::settingsTabs() const {

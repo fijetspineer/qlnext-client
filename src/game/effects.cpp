@@ -341,12 +341,13 @@ void ClientGame::playHit(int dmg) {
         audio_.hold(520 * pitch, volume, eyes ? 52 + std::min(audio_.blockMs(), 12.0) + apart : 95, tone == 2);
         return;
     }
-    // Fewer beeps than hits, if you want that. Fast weapons hit in steps of 50 ms and more, so half a step early still counts as
-    // the right one. Strong hits always sound.
-    if (const float gap = con_.find("cg_hitGap")->f; gap > 0 && dmg <= 20) {
-        const double at = nsToMs(nowNs());
-        if (at - hitHeard_ < double(gap) - 25) return;
-        hitHeard_ = at;
+    // Beeps closer together than the hits. They go on until the next hit should have been there, and a miss ends them.
+    const int w = previewing_ || toneTry_ > 0 ? int(WP_LIGHTNING) : std::clamp(pred_.weapon, 0, 15), pause = w == WP_LIGHTNING ? 50 : reload_[w];
+    if (const float every = con_.find("cg_hitInterval")->f; every > 0 && every < 50 && dmg <= 20 && pause > 0 && pause <= 100) {
+        const int apart = cur_ && nxt_ ? std::clamp(nxt_->serverTime - cur_->serverTime, 4, 25) : 8;
+        audio_.beat(feedbackSound("cg_hitSound", original.c_str()), volume, SND_FEEDBACK, pitch, double(std::max(every, 10.0f)),
+            pause + (eyes ? 2 + std::min(audio_.blockMs(), 12.0) + apart : 15.0));
+        return;
     }
     audio_.playLocal(feedbackSound("cg_hitSound", original.c_str()), volume, SND_FEEDBACK, pitch);
 }
