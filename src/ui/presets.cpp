@@ -207,6 +207,7 @@ Values presetValues(const Preset& p, int parts, const Console& con) {
             v["cg_force" + Who + "Skin"] = "bright";
             v["cg_force" + Who + "WeaponColor"] = "1";
             v["cg_" + who + "Style"] = "2";
+            for (auto part : {"Arms", "Hands", "Feet"}) v["cg_" + who + part + "Color"] = "";   // like body and legs
             v["cg_" + who + "HeadColor"] = hex(en ? p.head : p.team);
             v["cg_" + who + "UpperColor"] = v["cg_" + who + "LowerColor"] = hex(en ? p.body : p.team);
             for (auto n : {"Outline", "OutlineColor", "Detail"})

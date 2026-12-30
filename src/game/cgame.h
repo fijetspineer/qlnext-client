@@ -35,6 +35,12 @@ constexpr u32 EF_DEAD = 1, EF_TELEPORT = 4, EF_NODRAW = 0x80, EF_FIRING = 0x100;
 enum Worn : u32 { PW_SPAWN = 1, PW_REDFLAG = 2, PW_BLUEFLAG = 4, PW_NEUTRALFLAG = 8, PW_FLAGS = 14, PW_QUAD = 0x10, PW_SUIT = 0x20,
     PW_HASTE = 0x40, PW_INVIS = 0x80, PW_REGEN = 0x100, PW_FLIGHT = 0x200, PW_FROZEN = 0x8000 };
 
+enum {   // a model's animations, in the order of its animation.cfg
+    ANIM_DEATH1 = 0, ANIM_GESTURE = 6, ANIM_ATTACK, ANIM_ATTACK2, ANIM_DROP, ANIM_RAISE, ANIM_STAND, ANIM_STAND2,
+    ANIM_WALKCR, ANIM_WALK, ANIM_RUN, ANIM_BACK, ANIM_SWIM, ANIM_JUMP, ANIM_LAND, ANIM_JUMPB, ANIM_LANDB, ANIM_IDLE,
+    ANIM_IDLECR, ANIM_TURN, ANIM_TALK, ANIM_BACKCR = 32, ANIM_BACKWALK
+};
+
 struct ItemDef { const char *cls, *model, *model2, *icon, *name; int type, tag; };
 extern const ItemDef kItems[];
 extern const int kNumItems;
@@ -97,6 +103,7 @@ public:
     int weaponSelect = 0;
     float zoom = 0;
     bool zooming = false;
+    bool peeing = false;   // the key is held, see fun.cpp
     std::string mapName, mapError;
     // ownServer: a server on this PC or home network
     struct NetInfo {
@@ -119,7 +126,7 @@ public:
     };
     // one step of a player's animation without drawing it, for the tests; numbers of the model's own animations in anims
     Pose posePlayer(const EntityState& e, Vec3 angles, double t, bool hurt, std::vector<std::array<int, 5>>* anims);
-    enum class Preview { None, Beam, Enemy, Fight, Sky, Gun };   // Fight: both sides fire. Beam, Gun: with your own weapon
+    enum class Preview { None, Beam, Enemy, Fight, Sky, Gun, Fun };   // Fight: both sides fire. Beam, Gun: with your own weapon
     int previewGun = 6;   // the weapon of those two
     // gameTime: during a match, shown instead of it while the menu has a preview
     void renderBackdrop(double ms, Preview p, float sx, float sy, double gameTime = -1);
@@ -231,6 +238,8 @@ private:
         std::vector<PolyVert> shade;   // their shadow, as it was at shadeAt
         Vec3 shadeAt;
         i64 shadeTurn = -1;
+        double wetAt = -1e9;   // see fun.cpp
+        float wet = 0;
         double sightTime = -1e9;
         bool inSight = false;
     };
@@ -313,6 +322,25 @@ private:
     PlayerModel& playerModel(const std::string& model, const std::string& head, const std::string& skin);
     void addFx(double t);
     void explode(int weapon, Vec3 p, Vec3 n, double t, bool quiet = false, Color tint = {});
+    // fun.cpp
+    struct Drop { Vec3 p, v; double at; bool gone; };
+    struct Pool { Vec3 at, n; float size, laid, turn; double fed; std::vector<PolyVert> v; };
+    std::deque<Drop> drops_;
+    std::vector<Pool> pools_;
+    double streamAt_ = -1e9, dropAt_ = 0, peeFrom_ = -1e9, peeEnd_ = -1e9, heardAt_ = -1e9;
+    float third_ = 0, peePose_ = 0;   // third_: how far the camera is behind you; peePose_: whoever is drawn right now does it
+    bool peeOn_ = false, peeOver_ = false;
+    Vec3 heardOf_, streamFrom_, streamDir_;
+    int mDrop_, mPuddle_;
+    CEnt fun_;
+    void peeView(Vec3& org, Vec3& ang, double t, double ms);
+    bool inPlainSight(const CEnt& c) const;
+    void splash(Vec3 p, Vec3 n, Color c);
+    void stream(Vec3 from, Vec3 dir, Vec3 carry, float force, double t, const std::vector<CEnt*>& others);
+    void soak(Vec3 at, double t);
+    void addPools(double t);
+    void addPee(double t);
+    void peePose(const PlayerModel& m, Vec3& legs, Vec3& torso, Vec3& head, Lerp& up, double t) const;
     // signs.cpp: what is on the map and on players besides their models
     Decals decals_;
     struct Mark { int mat; double start, end; bool clear; std::vector<PolyVert> v; };   // clear: fades out by turning transparent
@@ -602,10 +630,11 @@ private:
     bool armorSeen_ = false;   // on this map
     float hurt_ = 0;
     double hurtAt_ = -1e9;   // interface state
-    bool previewing_ = false;
+    bool previewing_ = false, lastFun_ = false;
     CEnt pv_;
     struct Spot { Vec3 eye, stand; float yaw = 0, score = 0; };   // where the preview looks from, and where the enemy strafes
     Spot cam_, skyCam_;
+    void previewPee(const Spot& at, double t);
     std::vector<Spot> spots_;
     float skySeen_ = -1;   // how much sky skyCam_ sees, below 0 not looked for yet
     Vec3 pvPos_, pvVel_, pvAim_;

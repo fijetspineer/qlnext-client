@@ -534,7 +534,7 @@ struct App : MessageSink {
         for (auto n : {
             "+forward", "+back", "+moveleft", "+moveright", "+moveup", "+movedown", "+speed", "+attack", "+zoom",
             "+scores", "+button2", "+button3", "+chat", "+left", "+right", "+lookup", "+lookdown", "+mlook", "+strafe",
-            "+acc", "+pstats", "+weapon", "+voice"
+            "+acc", "+pee", "+pstats", "+weapon", "+voice"
         })
             C(n, "", [](auto&) {});
         con.unknown = [&](const std::string& s) {
@@ -1316,6 +1316,7 @@ struct App : MessageSink {
         game->zooming = zoomed && mode == Live;
         game->showScores = input.held(ACT_SCORES);
         game->showAcc = input.held(ACT_ACC);
+        game->peeing = input.held(ACT_PEE);
         if (static i64 asked = 0; game->showAcc && mode == Live && nowNs() - asked > 1000000000LL) { asked = nowNs(); live.command("acc"); }
         game->showChat = overlay == ChatOv || input.held(ACT_CHAT) || chatHistory;
         if (!game->showChat) game->chatBack = 0;

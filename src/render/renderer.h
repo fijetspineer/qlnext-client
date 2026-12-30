@@ -33,6 +33,8 @@ struct RefEntity {
     int style = 0;
     float detail = 0;   // how much of the texture shows through a style
     float flash = 0;
+    bool parts = false;   // these in colours of their own: arms and hands of an upper body, feet of legs
+    Color part[2];
 };
 struct PolyVert {
     Vec3 pos;
@@ -70,7 +72,7 @@ struct Look {
     int gridWhere = 0;   // 0 everywhere, 1 floors and ceilings, 2 walls
     int gridStyle = 0;   // 0 lines, 1 crosses, 2 dots, 3 squares
     float edge[4] = {0, 0, 0, 0}, edgeWidth = 1.5f;   // lines on the corners of the map
-    float fade[4] = {0, 0, 0, 0}, fadeDistance = 1500;   // what the map turns into far away
+    float fade[4] = {0, 0, 0, 0}, fadeDistance = 1500;   // fog, over the map and everybody in it
     float corners = 0;   // walls differ in brightness by direction
     float saturation = 1, brightness = 1, bloom = 0.45f;
     int sky = 0, skySeed = 1;   // see kSkies

@@ -28,6 +28,8 @@ struct Feed : MessageSink {
     bool truth = false;
 };
 
+static double g_pee = 1e9;
+
 int main(int argc, char** argv) {
     if (argc < 4) return 2;
     huffmanInit();
@@ -68,6 +70,8 @@ int main(int argc, char** argv) {
             bench = true;
         else if (k == "profile")
             profile = v;
+        else if (k == "pee")   // the key is held from this second on
+            g_pee = atof(v.c_str());
         else if (k == "each")   // ms from one frame to the next
             each = std::max(atof(v.c_str()), 0.1);
         else if (k == "cfg")
@@ -219,6 +223,7 @@ int main(int argc, char** argv) {
             smp.on = true;
             i64 a = nowNs();
             if (styled) applyLook(con, r.set);
+            g.peeing = t - d.first > g_pee * 1000;
             g.render(t, each);
             if (static int seen = -1000000; list && g.fights.lastEnd != seen && g.fights.last.shots) {
                 seen = g.fights.lastEnd;

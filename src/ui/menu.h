@@ -66,7 +66,7 @@ class Menu {
 public:
     enum Page { Play, Match, Stats, Demos, Settings, PageCount, Profile = PageCount, Home, Practice, People, Vote };   // Profile is behind your name
     enum Tab {
-        Presets, Player, Mouse, Video, World, Enemies, Weapons, Crosshairs, Hud, Sound, Network, Keys, Configs, TabCount
+        Presets, Player, Mouse, Video, World, Enemies, Weapons, Crosshairs, Hud, Sound, Network, Fun, Keys, Configs, TabCount
     };
     Page page = Home;
     int tab = Mouse;
@@ -88,7 +88,7 @@ public:
     float onTheWay() const { return travel_; }   // for so many ms
 private:
     struct Setting {
-        enum T { Toggle, Slider, Choice, Colour, Style, Model, Shape, Picture, Header, Button, Tone, Turn, Convert } type;   // Turn, Convert: only words about the mouse
+        enum T { Toggle, Slider, Choice, Colour, Style, Model, Shape, Picture, Header, Button, Tone, Turn, Convert, Key } type;   // Turn, Convert: only words about the mouse
         std::string label, help, var;
         std::vector<std::pair<std::string, std::string>> opt;
         float lo = 0, hi = 1, step = 1;
@@ -155,7 +155,7 @@ private:
     bool advanced() const { return var("ui_advanced") == "1"; }
     std::string styleNow(const Setting& s) const;   // the ready-made style in use, empty when it was changed
     void pickStyle(const Setting& s, int index);
-    void put(const Setting& s, const std::string& v) { for (auto& n : s.also) sh.con->set(n, v); set(s.var, v); }
+    void put(const Setting& s, const std::string& v) { for (auto& n : s.also) sh.con->set(n, n.ends_with("ArmsColor") || n.ends_with("HandsColor") || n.ends_with("FeetColor") ? "" : v); set(s.var, v); }
     void playerTab(Rect q);
     std::vector<std::pair<std::string, std::string>> toneList() const;
     void pickTone(const Setting& s, const std::string& v);
@@ -197,7 +197,7 @@ private:
         sh.con->set(n, v);
         // the original texture takes no colour, a bright skin does
         for (std::string who : {"Enemy", "Team"})
-            for (auto part : {"HeadColor", "UpperColor", "LowerColor"})
+            for (auto part : {"HeadColor", "UpperColor", "LowerColor", "ArmsColor", "HandsColor", "FeetColor"})
                 if (n == "cg_" + lower(who) + part && var("cg_" + lower(who) + "Style") == "0" && var("cg_force" + who + "Skin").empty())
                     sh.con->set("cg_force" + who + "Skin", "bright");
         sh.apply();

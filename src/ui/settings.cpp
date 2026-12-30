@@ -10,12 +10,12 @@ namespace stdfs = std::filesystem;
 using namespace theme;
 
 static const char* kTabs[Menu::TabCount] = {"Visual Presets", "Player Profile", "Mouse & Camera", "Video", "World", "Players", "Weapons",
-    "Crosshair", "HUD", "Audio", "Network", "Key Bindings", "Configs"};
+    "Crosshair", "HUD", "Audio", "Network", "Fun", "Key Bindings", "Configs"};
 static constexpr float kRowsW = 680, kHelpH = 54, kRow = 52, kStyleRow = 44, kGroup = 78;
 // Easy: what most people change, a handful on every page. The names say what is in there.
 static const std::vector<std::pair<int, const char*>> kEasyTabs = {
     {Menu::Presets, "Presets"}, {Menu::World, "Map"}, {Menu::Enemies, "Enemies"}, {Menu::Weapons, "Weapons"}, {Menu::Crosshairs, "Crosshair"},
-    {Menu::Hud, "HUD"}, {Menu::Sound, "Sound"}, {Menu::Mouse, "Mouse"}, {Menu::Video, "Display"}, {Menu::Keys, "Keys"}};
+    {Menu::Hud, "HUD"}, {Menu::Sound, "Sound"}, {Menu::Mouse, "Mouse"}, {Menu::Video, "Display"}, {Menu::Fun, "Fun"}, {Menu::Keys, "Keys"}};
 static constexpr int kTuned[] = {WP_LIGHTNING, WP_ROCKET, WP_RAILGUN, WP_PLASMA, WP_SHOTGUN, WP_GRENADE, WP_MACHINEGUN,
     WP_HMG, WP_GAUNTLET};
 
@@ -140,11 +140,11 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             N("Edge Opacity", "", "r_edges", 0, 1, 0.05f, "%.2f"),
             K("Edge Colour", "", "r_edgeColor", "r_edges"),
             N("Edge Width", "", "r_edgeWidth", 0.5f, 5, 0.25f, "%.2f", "r_edges"),
-            H("Distance Fog"),
-            N("Fog Density", "Players do not fade.", "r_fade", 0, 1, 0.05f,
+            H("Fog"),
+            N("Fog Density", "Covers players too.", "r_fade", 0, 1, 0.05f,
                 "%.2f"),
             K("Fog Colour", "", "r_fadeColor", "r_fade"),
-            N("Fog Distance", "Lightning reaches 768.", "r_fadeDistance", 300, 6000, 100, "%.0f", "r_fade"),
+            N("Fog Distance", "Lightning reaches 768.", "r_fadeDistance", 50, 4000, 50, "%.0f", "r_fade"),
             H("Surface Grid"),
             C("Grid", "", "r_grid", {
                 {"Off", "0"},
@@ -180,7 +180,10 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             T("Scale Models to Hitbox", "", "cg_scalePlayerModelsToBB"),
             K("Head Colour", "", "cg_enemyHeadColor"),
             K("Body Colour", "", "cg_enemyUpperColor"),
+            K("Arms Colour", "", "cg_enemyArmsColor", "", true),
+            K("Hands Colour", "", "cg_enemyHandsColor", "", true),
             K("Legs Colour", "", "cg_enemyLowerColor"),
+            K("Feet Colour", "", "cg_enemyFeetColor", "", true),
             N("Outline Width", "", "cg_enemyOutline", 0, 6,
                 0.5f, "%.1f"),
             K("Outline Colour", "", "cg_enemyOutlineColor", "cg_enemyOutline"),
@@ -203,7 +206,10 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
                 {{"Default", ""}, {"Bright", "bright"}}),
             K("Head Colour", "", "cg_teamHeadColor"),
             K("Body Colour", "", "cg_teamUpperColor"),
+            K("Arms Colour", "", "cg_teamArmsColor", "", true),
+            K("Hands Colour", "", "cg_teamHandsColor", "", true),
             K("Legs Colour", "", "cg_teamLowerColor"),
+            K("Feet Colour", "", "cg_teamFeetColor", "", true),
             N("Outline Width", "", "cg_teamOutline", 0, 6, 0.5f, "%.1f"),
             K("Outline Colour", "", "cg_teamOutlineColor", "cg_teamOutline"),
             C("Weapon Visibility", "", "cg_teamGun", inHand),
@@ -365,6 +371,15 @@ const std::vector<Menu::Setting>& Menu::tabSettings(int t) {
             H("Connection Quality"),
             N("Packet Duplication", "Raise it against packet loss.", "cl_packetdup", 0, 5, 1,
             "%.0f"), N("Extra Interpolation", "Hides an unsteady connection.", "cl_extraDelay", 0, 60, 1, "%.0f ms") },
+        {
+            H("Pee on Enemies"),
+            S{S::Key, "Pee", "Hold it. Only you see it.", "@+pee"},
+            K("Stream Colour", "", "cg_peeColor"),
+            N("Stream Power", "", "cg_peePower", 0.5f, 2, 0.1f, "%.1f"),
+            N("Camera Distance", "", "cg_peeCamera", 60, 180, 5, "%.0f"),
+            T("Puddles", "", "cg_peePuddles"),
+            T("Pee Sound", "", "cg_peeSound")
+        },
         {},
         {}
     };
@@ -435,6 +450,7 @@ const std::vector<Menu::Setting>& Menu::easySettings(int t) {
             {Crosshairs, {"cg_drawCrosshair", "cg_crosshairSize", "cg_crosshairRGB", "cg_crosshairHitStyle", "cg_crosshairHitRGB", "cg_crosshairHitTime"}},
             {Hud, {"cg_hudStyle", "cg_hudPlaces", "cg_hudPlacesSimple", "cg_speedometer", "cg_drawFPS", "cg_lagometer", "cg_damagePlum", "cg_hudChat"}},
             {Sound, {"ui_sound", "s_volume", "cg_hitSound", "cg_hitTone", "cg_hitInterval", "cg_hitVolume", "cg_killSound", "cg_ownPain", "s_headphones"}},
+            {Fun, {"@+pee", "cg_peeColor", "cg_peePower", "cg_peeCamera", "cg_peePuddles", "cg_peeSound"}},
             {Mouse, {"sensitivity", "@turn", "cg_fov", "cg_zoomfov", "cg_zoomToggle", "cl_mouseAccel", "@convert"}},
             {Video, {"r_fullscreen", "com_maxfps", "r_msaa", "r_vsync"}}
         };
@@ -448,7 +464,7 @@ const std::vector<Menu::Setting>& Menu::easySettings(int t) {
                     Setting s = in;
                     if (s.var == "cg_enemyUpperColor") {
                         s.label = "Enemy Colour";
-                        s.also = {"cg_enemyHeadColor", "cg_enemyLowerColor"};
+                        s.also = {"cg_enemyHeadColor", "cg_enemyLowerColor", "cg_enemyArmsColor", "cg_enemyHandsColor", "cg_enemyFeetColor"};
                     }
                     if (s.var == "cg_forceEnemyModel") s.label = "Enemy Model";
                     if (s.var == "cg_enemyStyle") s.label = "Enemy Material";
@@ -676,6 +692,19 @@ float Menu::settingRow(Rect q, const Setting& s) {
         }
         return h;
     }
+    if (s.type == Setting::Key) {
+        const std::string cmd = s.var.substr(1);
+        if (capture_ == cmd)
+            ui.text(Font::Strong, kText, right, cy - 13, "Press a key, Del clears", hi, 2);
+        else {
+            float r = right;
+            int n = 0;
+            for (auto& [k, v] : sh.con->binds) if (iequals(v, cmd) && n++ < 2) r -= ui.cap(r, cy, k, false, 2) + 6;
+            if (!n) ui.text(Font::Strong, kText, right, cy - 13, "Set key", hi, 2);
+            if (ui.clicked(line) && capture_.empty()) { capture_ = cmd; captureAt_ = nowNs(); }
+        }
+        return h;
+    }
     Cvar* c = sh.con->find(s.var);
     if (!c) return h;
     const int i = (ui.id(s.var) & 0x3fffff) * 64 + (1 << 28);
@@ -889,6 +918,7 @@ void Menu::rows(Rect q, const std::vector<const Setting*>& l, int scrollId) {
         if (ui.key == "ENTER" && opens && !step) colorVar_ = colorVar_ == focus_->var ? "" : focus_->var;
         if (ui.key == "ENTER" && focus_->type == Setting::Toggle) adjust(*focus_, var(focus_->var).empty() || var(focus_->var) == "0" ? 1 : -1);
         if (ui.key == "ENTER" && focus_->type == Setting::Button) startPlacing();
+        if (ui.key == "ENTER" && focus_->type == Setting::Key) { capture_ = focus_->var.substr(1); captureAt_ = nowNs(); }
         if (ui.key == "BACKSPACE" && changed(*focus_)) { put(*focus_, sh.con->find(focus_->var)->def); colorVar_.clear(); }
     }
     const float off = ui.scroll({q.x, q.y, q.w + 18, q.h}, total + 12, scrollId);
@@ -939,7 +969,7 @@ Rect Menu::rowsArea() const { return {edge(), kHead, panelW() - edge() - 40, ui.
 
 Rect Menu::window() const {
     if (placing_) return {0, 0, ui.W, ui.H};
-    if (page != Settings || !find_.empty() || onlyChanged_ || (tab != Presets && (tab < Video || tab > Hud))) return {};
+    if (page != Settings || !find_.empty() || onlyChanged_ || (tab != Presets && tab != Fun && (tab < Video || tab > Hud))) return {};
     const float x = panelW();
     return {x, kStrip, ui.W - x, ui.H - kStrip};
 }
@@ -949,6 +979,7 @@ ClientGame::Preview Menu::preview() const {
     if (placing_) return P::Enemy;
     if (window().w > 0 && tab == World && (colorVar_.starts_with("r_sky") || (focus_ && focus_->var.starts_with("r_sky")))) return P::Sky;
     if (window().w <= 0) return P::None;
+    if (tab == Fun) return P::Fun;
     if (tab != Weapons) return tab == Presets ? P::Fight : P::Enemy;
     sh.game->previewGun = advanced() ? weapon_ : int(WP_LIGHTNING);
     return sh.game->previewGun == WP_LIGHTNING ? P::Beam : P::Gun;
@@ -956,7 +987,7 @@ ClientGame::Preview Menu::preview() const {
 
 std::vector<std::pair<int, const char*>> Menu::settingsTabs() const {
     if (!advanced()) return kEasyTabs;
-    static const char* brief[TabCount] = {"Presets", "Player", "Mouse", "Video", "World", "Players", "Weapons", "Crosshair", "HUD", "Audio", "Network", "Keys", "Configs"};
+    static const char* brief[TabCount] = {"Presets", "Player", "Mouse", "Video", "World", "Players", "Weapons", "Crosshair", "HUD", "Audio", "Network", "Fun", "Keys", "Configs"};
     std::vector<std::pair<int, const char*>> v;
     for (int i = 0; i < TabCount; i++) v.push_back({i, ui.W < 1700 ? brief[i] : kTabs[i]});
     return v;
@@ -1416,6 +1447,7 @@ void Menu::keysTab(Rect q) {
             {"Chat History", "+chat"},
             {"Accuracy Stats", "+acc"},
             {"Drop Weapon", "dropweapon"},
+            {"Pee", "+pee"},
             {"Screenshot", "screenshot"},
             {"Toggle Fullscreen", "togglefullscreen"},
             {"Toggle Hitbox Overlay", "toggle cg_showHitbox"},

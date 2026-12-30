@@ -1004,6 +1004,56 @@ int main(int argc, char** argv) {
             }
         return fails;
     }
+    if (part == "fog" || part == "parts" || part == "fun") {   // fog over players, body parts in their own colours, the Fun page
+        con.set("r_picmip", "10");
+        con.set("cg_enemyStyle", "2");
+        con.set("cg_forceEnemyModel", "santa/bright");
+        look();
+        game.loadBackdrop("campgrounds");
+        auto still = [&](const std::string& name, ClientGame::Preview p, int frames, double from) {
+            for (int i = 0; i < frames; i++) {
+                r.beginFrame();
+                game.renderBackdrop(8, p, 0.5f, 0.5f, from + i * 8);
+                r.endFrame();
+            }
+            check(r.capture(out + name + ".png"), "picture");
+        };
+        if (part == "fog") {
+            con.set("cg_enemyOutline", "3");
+            con.set("cg_enemyOutlineColor", "0xff2020ff");
+            for (auto [d, s] : {std::pair{"0", "0"}, {"1500", "0.8"}, {"400", "1"}, {"150", "1"}}) {
+                con.set("r_fade", s);
+                con.set("r_fadeDistance", d);
+                look();
+                still(std::string("fog") + d, ClientGame::Preview::Enemy, 20, 12000);
+            }
+            con.set("r_fadeDistance", "400");
+            con.set("r_sky", "3");
+            look();
+            still("fogsky", ClientGame::Preview::Sky, 60, 20000);
+        }
+        if (part == "parts") {
+            for (auto [n, v] : {std::pair{"Head", "ffffff"}, {"Upper", "2060ff"}, {"Arms", "ff3020"}, {"Hands", "ffe020"}, {"Lower", "20c040"}, {"Feet", "ff40ff"}})
+                con.set(std::string("cg_enemy") + n + "Color", std::string("0x") + v + "ff");
+            for (const char* m : {"santa", "keel", "sarge", "tankjr", "anarki", "major", "sorlag", "orbb", "xaero", "doom"}) {
+                con.set("cg_forceEnemyModel", std::string(m) + "/bright");
+                still(std::string("parts_") + m, ClientGame::Preview::Enemy, 12, 12000);
+            }
+        }
+        if (part == "fun") {
+            con.set("model", "sarge");
+            still("fun1", ClientGame::Preview::Fun, 60, 12000);
+            still("fun2", ClientGame::Preview::Fun, 500, 12480);
+            menu.open(Menu::Settings);
+            menu.tab = Menu::Fun;
+            con.set("ui_advanced", "0");
+            shot("easy");
+            menu.tab = Menu::Enemies;
+            con.set("ui_advanced", "1");
+            shot("enemies");
+        }
+        return fails;
+    }
     if (part == "sky") {   // a sky that does not flash, its preview on the map, and the country next to a name
         game.loadBackdrop("thunderstruck");
         con.set("r_picmip", "10");

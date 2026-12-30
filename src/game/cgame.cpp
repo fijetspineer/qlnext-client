@@ -94,12 +94,6 @@ const ItemDef kItems[] = {
 #undef A
 #undef B
 const int kNumItems = int(sizeof kItems / sizeof *kItems);
-enum {
-    ANIM_DEATH1 = 0, ANIM_GESTURE = 6, ANIM_ATTACK, ANIM_ATTACK2, ANIM_DROP, ANIM_RAISE, ANIM_STAND, ANIM_STAND2,
-    ANIM_WALKCR, ANIM_WALK, ANIM_RUN, ANIM_BACK, ANIM_SWIM, ANIM_JUMP, ANIM_LAND, ANIM_JUMPB, ANIM_LANDB, ANIM_IDLE,
-    ANIM_IDLECR, ANIM_TURN, ANIM_TALK, ANIM_BACKCR = 32, ANIM_BACKWALK
-};
-
 static Color mulc(Color c, float f) {
     return {u8(std::clamp(c.r * f, 0.0f, 255.0f)), u8(std::clamp(c.g * f, 0.0f, 255.0f)),
         u8(std::clamp(c.b * f, 0.0f, 255.0f)), c.a};
@@ -139,12 +133,23 @@ void registerGameVars(Console& con) {
         {"cg_enemyHeadColor", "0x2a8000FF", ""},
         {"cg_enemyUpperColor", "0x2a8000FF", ""},
         {"cg_enemyLowerColor", "0x2a8000FF", ""},
+        {"cg_enemyArmsColor", "", "empty: like the body"},
+        {"cg_enemyHandsColor", "", "empty: like the arms"},
+        {"cg_enemyFeetColor", "", "empty: like the legs"},
+        {"cg_teamArmsColor", "", ""},
+        {"cg_teamHandsColor", "", ""},
+        {"cg_teamFeetColor", "", ""},
         {"cg_teamHeadColor", "0x808080FF", ""},
         {"cg_teamUpperColor", "0x808080FF", ""},
         {"cg_teamLowerColor", "0x808080FF", ""},
         {"cg_forceEnemyWeaponColor", "0", ""},
         {"cg_forceTeamWeaponColor", "0", ""},
         {"cg_deadBodyDarken", "1", ""},
+        {"cg_peeColor", "0xffde40ff", "of what +pee does"},
+        {"cg_peePower", "1", "how far it goes"},
+        {"cg_peeCamera", "95", "how far away the camera is"},
+        {"cg_peePuddles", "1", ""},
+        {"cg_peeSound", "1", ""},
         {"cg_smokeRadius_RL", "32", "rocket trail size, 0 off"},
         {"cg_smokeRadius_GL", "0", ""},
         {"cg_railTrailTime", "400", "ms"},
@@ -358,6 +363,8 @@ ClientGame::ClientGame(Renderer& r, Audio& a, Console& c, const Vfs& fs, const M
     matShadow_ = M("markShadow");
     mBeamCore_ = M("*beamcore");
     mBeamGlow_ = M("*beamglow");
+    mDrop_ = M("*drop");
+    mPuddle_ = M("*puddle");
     mNail_ = r_.registerModel("models/weaphits/nail.md3");
     mProx_[0] = r_.registerModel("models/weaphits/proxmine.md3");
     mProx_[1] = r_.registerModel("models/weaphits/proxmineb.md3");
@@ -1923,16 +1930,18 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     Vec3 lg, tr, hr;
     Lerp low, up;
     poseAngles(c, *pm, t, self, lg, tr, hr, low, up);
+    if (peePose_ > 0) peePose(*pm, lg, tr, hr, up, t);
     Axis la3 = anglesToAxis(lg), ta3 = anglesToAxis(tr), ha3 = anglesToAxis(hr);
     const int style = self || unseen ? 0 : std::clamp(con_.find(en ? "cg_enemyStyle" : "cg_teamStyle")->i, 0, kPlayerStyleMax);
     const bool bright = skin.starts_with("bright") || skin == "sport" || skin == "color";
     auto colr = [&](const char* part) {
         Color k = unpackColor(parseColor(con_.find(part)->value, 0xffffffff));
         if ((!bright && !style) || self) k = {};
+        if (const float w = c.wet * std::clamp(float(1 - (t - c.wetAt) / 8000), 0.0f, 1.0f); w > 0 && t >= c.wetAt) k = mixc(k, col("cg_peeColor"), w * 0.7f);
         if (dead && con_.find("cg_deadBodyDarken")->i) k = mulc(k, 0.35f);
         return k;
     };
-    if (dead && !con_.find("cg_deadBodies")->i) return;
+    if (dead && !previewing_ && !con_.find("cg_deadBodies")->i) return;
     if (!unseen) addShadow(c, c.origin, lg.y, t);
     if (!self && !previewing_ && con_.find("cg_drawSprites")->i) addSign(e, c.origin);
     if (!dead) addCarried(c, t);
@@ -1951,6 +1960,7 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
         RefEntity s = r;
         s.skin = -1;
         s.style = s.rim = 0;
+        s.parts = false;
         s.flash = s.detail = 0;
         s.color = {};
         if (unseen) { s.material = mUnseen_; r_.addEntity(s); return; }
@@ -1990,6 +2000,17 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     legs.lightOrigin = c.origin;
     legs.hasLightOrigin = true;
     legs.color = colr(en ? "cg_enemyLowerColor" : "cg_teamLowerColor");
+    auto partOr = [&](const char* enemy, const char* team, Color otherwise) {
+        const char* name = en ? enemy : team;
+        return con_.find(name)->value.empty() ? otherwise : colr(name);
+    };
+    auto parts = [](RefEntity& r, Color a, Color b) {
+        auto same = [&](Color k) { return k.r == r.color.r && k.g == r.color.g && k.b == r.color.b; };
+        r.parts = !same(a) || !same(b);
+        r.part[0] = a;
+        r.part[1] = b;
+    };
+    parts(legs, partOr("cg_enemyFeetColor", "cg_teamFeetColor", legs.color), legs.color);
     legs.flags = RF_MINLIGHT;
     // Same model scale as Quake Live (cgamex86.dll, 0x10041d2a): normalize to the 56-unit hitbox, then multiply by
     // g_playerModelScale (except Orbb, which stays at 1.0).
@@ -2011,9 +2032,14 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     tor.oldframe = up.old;
     tor.backlerp = up.back;
     tor.color = colr(en ? "cg_enemyUpperColor" : "cg_teamUpperColor");
+    {
+        const Color arms = partOr("cg_enemyArmsColor", "cg_teamArmsColor", tor.color);
+        parts(tor, arms, partOr("cg_enemyHandsColor", "cg_teamHandsColor", arms));
+    }
     if (!attach(tor, legs, "tag_torso", ta3)) return;
     dress(tor);
     RefEntity hd = legs;
+    hd.parts = false;
     hd.model = pm->head;
     hd.skin = pm->skinH;
     hd.frame = hd.oldframe = 0;
@@ -2029,6 +2055,7 @@ void ClientGame::addPlayer(CEnt& c, int num, double t, bool self) {
     if (e.powerups & PW_QUAD) r_.addLight(c.origin, 220, {0.2f, 0.3f, 1.0f});
     if (e.weapon > 0 && e.weapon < WP_COUNT && !dead && weaponModels_[e.weapon] >= 0) {
         RefEntity gun = legs;
+        gun.parts = false;
         gun.model = weaponModels_[e.weapon];
         gun.skin = -1;
         gun.frame = gun.oldframe = 0;
@@ -2433,7 +2460,7 @@ void ClientGame::addFx(double t) {
 }
 
 void ClientGame::viewWeapon(double t) {
-    if (!con_.find("cg_drawGun")->i || zooming || pred_.weapon <= 0 || pred_.weapon >= WP_COUNT
+    if (!con_.find("cg_drawGun")->i || third_ > 0 || zooming || pred_.weapon <= 0 || pred_.weapon >= WP_COUNT
         || pred_.stats[STAT_HEALTH] <= 0 || (pred_.pm_type != PM_NORMAL && !(pred_.pm_flags & PMF_FOLLOW)))
         return;
     int w = pred_.weapon;
@@ -2520,7 +2547,7 @@ void ClientGame::addEntities(double t) {
         switch (e.eType) {
         case ET_PLAYER:
             audio_.move(e.number, c.origin);
-            if (e.number != pred_.clientNum) addPlayer(c, e.number, t, false);
+            if (e.number != pred_.clientNum && (third_ <= 0 || !net.live || inPlainSight(c))) addPlayer(c, e.number, t, false);
             break;
         case ET_ITEM: addItem(c, t); break;
         case ET_MISSILE: addMissile(c, t); break;
@@ -2720,6 +2747,9 @@ void ClientGame::render(double t, double ms) {
     offsetView(org, ang, t);
     aimEye_ = pred_.origin + Vec3{0, 0, float(pred_.viewheight)};
     aimDir_ = anglesToAxis(pred_.viewangles).f;
+    const Vec3 ears = org;
+    const Axis hears = anglesToAxis(ang);
+    peeView(org, ang, t, ms);
     view_.origin = org;
     view_.axis = anglesToAxis(ang);
     viewAngles_ = ang;
@@ -2728,7 +2758,7 @@ void ClientGame::render(double t, double ms) {
     if (!hidden) r_.startView(view_);
     self_.cur.weapon = pred_.weapon;
     mixer();
-    audio_.frame(org, view_.axis, pred_.clientNum);
+    audio_.frame(ears, hears, pred_.clientNum);
     viewWeapon(t);
     addEntities(t);
     if (behind_ && pred_.stats[STAT_HEALTH] > -40) {   // below that there is nothing left to see
@@ -2737,9 +2767,19 @@ void ClientGame::render(double t, double ms) {
         self_.angles = cur_->ps.viewangles;
         self_.vel = pred_.velocity;
         addPlayer(self_, pred_.clientNum, t, true);
+    } else if (third_ > 0.3f) {   // before that the camera is inside of your head
+        self_.cur = asEntity(pred_);
+        self_.cur.weapon = 0;
+        self_.origin = pred_.origin;
+        self_.angles = pred_.viewangles;
+        self_.vel = pred_.velocity;
+        peePose_ = third_;
+        addPlayer(self_, pred_.clientNum, t, true);
+        peePose_ = 0;
     } else if (view_.axis.f.z < -0.3f && pred_.pm_type != PM_SPECTATOR && !pred_.powerups[7])
         addShadow(self_, pred_.origin, pred_.viewangles.y, t);
     addMarks(t);
+    addPee(t);
     addShots(t);
     recordAim(t);
     guessHit(t);
@@ -2975,7 +3015,7 @@ bool ClientGame::findSky() {
 void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, double gameTime) {
     const bool inGame = gameTime >= 0;
     const double t = inGame ? gameTime : nsToMs(nowNs()), keepKill = killAt_, keepHit = hitTime_;
-    const Client keep = clients_[63];
+    const Client keep = clients_[63], keep2 = clients_[62];
     // the clock changes between menu and match
     if (pvFlip_ > t + 2000) pvFlip_ = 0;
     now_ = t;
@@ -3003,6 +3043,7 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
     previewing_ = true;
     cur_ = nxt_ = others_ = othersNext_ = nullptr;
     const float asp = float(r_.width()) / float(r_.height());
+    if (pv == Preview::Fun || lastFun_) { if (pv != Preview::Fun) pv_ = CEnt{}; lastFun_ = pv == Preview::Fun; }
     const Spot& at = sky ? skyCam_ : cam_;
     const bool gunUp = pv == Preview::Beam || pv == Preview::Gun;
     view_.fovY = sky ? 66 : gunUp ? 74 : 46;
@@ -3024,7 +3065,11 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
     const float ax = rad2deg(std::atan((sx - 0.5f) * 2 * std::tan(deg2rad(view_.fovX) / 2))),
         ay = rad2deg(std::atan((sy - 0.5f) * 2 * std::tan(deg2rad(view_.fovY) / 2)));
     view_.axis = anglesToAxis({to.x - ay, to.y + ax + (show ? 0 : float(std::sin(t * 0.00013)) * 5), 0});
-    if (show) {
+    if (pv == Preview::Fun) {
+        const bool was = peeOn_;
+        previewPee(at, t);
+        peeOn_ = was;
+    } else if (show) {
         // strafes like a player: 320 u/s ground speed with Quake's acceleration, reversing every quarter to half second
         const float dt = float(std::clamp(ms, 0.0, 50.0)) * 0.001f;
         Vec3 f;
@@ -3093,6 +3138,7 @@ void ClientGame::renderBackdrop(double ms, Preview pv, float sx, float sy, doubl
     }
     if (inGame) {
         clients_[63] = keep;
+        clients_[62] = keep2;
         killAt_ = keepKill;
         hitTime_ = keepHit;
         previewing_ = false;

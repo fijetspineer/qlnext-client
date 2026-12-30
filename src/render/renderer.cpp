@@ -14,6 +14,7 @@
 #include <dxgi1_6.h>
 #include <chrono>
 #include <map>
+#include <sstream>
 #include <tuple>
 
 Color colorCode(char c) {
@@ -69,8 +70,9 @@ namespace {
         u32 ofsUv, style;
         float flash;
         u32 halo;
+        u32 partA, partB, ofsPart, pad;
     };
-    static_assert(sizeof(ObjCb) == 176);
+    static_assert(sizeof(ObjCb) == 192);
     struct StageData {
         float color[4], tc0[4], tc1[4], turb[4], vec0[4], vec1[4], deformWave[4], deformParm[4];
         u32 flags, deformType, waveFn, pad;
@@ -78,7 +80,7 @@ namespace {
     struct PostCb {
         float exposure, gammaInv, saturation, bloom, tx, ty, contrast, sharpen;
         float rimLine[2][4];
-        float lift, pad[3];
+        float lift, inFog, pad[2];
     };
     struct WorldVert {
         Vec3 pos;
@@ -109,7 +111,7 @@ namespace {
     };
     enum : u32 { F_LIT = 4, F_VCOLOR = 8, F_VCOLOR_INV = 16, F_VALPHA = 32, F_DIFFUSE = 64, F_BUMP = 1024,
         F_LMONLY = 512, F_SPECALPHA = 2048, F_ENTCOLOR = 4096, F_VALPHA_INV = 8192, F_ADDITIVE = 16384, F_ADDS = 32768,
-        F_TINTS = 65536, F_ENTCOLOR_INV = 131072, F_ENTALPHA = 262144, F_ENTALPHA_INV = 524288 };
+        F_TINTS = 65536, F_ENTCOLOR_INV = 131072, F_ENTALPHA = 262144, F_ENTALPHA_INV = 524288, F_DARKENS = 1048576 };
 
     struct Tex { Ref<ID3D11ShaderResourceView> srv, nrm; };
     struct GpuStage {
@@ -130,7 +132,7 @@ namespace {
     struct ModelSurf {
         std::string name;
         int material;
-        u32 vertBase, numVerts, firstIndex, numIndexes, uvOfs;
+        u32 vertBase, numVerts, firstIndex, numIndexes, uvOfs, partOfs = 0;   // partOfs: which corners belong to arms, hands or feet
     };
     // cpu: copies for ray tracing
     struct Model {
@@ -1323,7 +1325,16 @@ struct Renderer::Impl {
                 };
                 if (n.starts_with("*beamcore"))
                     k = 1 - soft(0.55f, 0.95f, std::fabs(v));
-                else
+                else if (n == "*drop") {
+                    const float u = (float(x) + 0.5f) / N * 2 - 1;
+                    k = 1 - soft(0.6f, 0.95f, std::hypot(u, v));
+                } else if (n == "*puddle") {   // an uneven edge, and a shine on it
+                    const float u = (float(x) + 0.5f) / N * 2 - 1, a = std::atan2(v, u), r = std::hypot(u, v);
+                    const float edge = 0.80f + 0.07f * std::sin(a * 3 + 0.6f) + 0.05f * std::sin(a * 5 + 2) + 0.025f * std::sin(a * 9);
+                    k = (1 - soft(edge - 0.07f, edge + 0.02f, r)) * (0.72f + 0.28f * soft(edge - 0.3f, edge - 0.05f, r));
+                    const float shine = (1 - soft(0.02f, 0.2f, std::fabs(r - edge * 0.62f))) * (1 - soft(0.3f, 0.9f, std::fabs(a + 2.2f)));
+                    for (size_t q = 0; q < 3; q++) px[size_t(y * N + x) * 4 + q] = u8(185 + 70 * shine);
+                } else
                     k = std::pow(std::max(1 - std::fabs(v), 0.0f), 2.2f);
                 px[size_t(y * N + x) * 4 + 3] = u8(std::clamp(k, 0.0f, 1.0f) * 255 + 0.5f);
             }
@@ -1359,6 +1370,142 @@ struct Renderer::Impl {
         modelIndex[name] = id;
         return id;
     }
+
+    // Which corners of a player are arms, hands or feet. No model says so, but the chest keeps its distance to the neck and the
+    // belly keeps it to the hips in every frame, and arms do neither. Hands are their ends: the last part of the way along the skin.
+    // Feet are what is low while it stands. Every corner gets two numbers,
+    // and what is above the middle belongs to it, so the line between two colours runs smoothly across the triangles.
+    // The frame of a model's legs in which it just stands there.
+    int standFrame(const std::string& lower) const {
+        Bytes b;
+        if (!fs->read(lower.substr(0, lower.rfind('/')) + "/animation.cfg", b)) return -1;
+        std::istringstream in(std::string(b.begin(), b.end()));
+        std::vector<int> first;
+        for (std::string l; std::getline(in, l) && first.size() < 23;) {
+            const size_t at = l.find_first_not_of(" \t\r");
+            if (at != l.npos && isdigit(u8(l[at]))) first.push_back(atoi(l.c_str() + at));
+        }
+        return first.size() < 23 ? -1 : first[22] - (first[13] - first[6]);   // those of the upper body are not in this file
+    }
+
+    static void findParts(Model& m, Bytes& vb, const std::vector<u32>& ib, bool upper, int stand) {
+        if (stand < 0 || stand >= m.info.numFrames) return;
+        const u32 nf = u32(m.info.numFrames);
+        std::vector<int> at;   // corner -> place; corners of different surfaces at the same place are one
+        std::vector<u32> from, step;
+        std::map<std::array<i16, 3>, int> known;
+        for (auto& s : m.surfs)
+            for (u32 i = 0; i < s.numVerts; i++) {
+                std::array<i16, 3> k;
+                memcpy(k.data(), &vb[s.vertBase + i * 8], 6);
+                auto [it, fresh] = known.try_emplace(k, int(from.size()));
+                if (fresh) { from.push_back(s.vertBase + i * 8); step.push_back(s.numVerts * 8); }
+                at.push_back(it->second);
+            }
+        const size_t n = from.size();
+        if (n < 8) return;
+        auto pos = [&](size_t v, u32 f) {
+            i16 k[3];
+            memcpy(k, &vb[from[v] + size_t(f) * step[v]], 6);
+            return Vec3{float(k[0]), float(k[1]), float(k[2])} * (1.0f / 64);
+        };
+        std::vector<std::vector<std::pair<int, float>>> next(n);
+        auto link = [&](int a, int b) {
+            if (a == b) return;
+            const float d = length(pos(size_t(a), 0) - pos(size_t(b), 0));
+            next[size_t(a)].push_back({b, d});
+            next[size_t(b)].push_back({a, d});
+        };
+        size_t base = 0;
+        for (auto& s : m.surfs) {
+            for (u32 i = 0; i + 2 < s.numIndexes; i += 3) {
+                const int a = at[base + ib[s.firstIndex + i]], b = at[base + ib[s.firstIndex + i + 1]], c = at[base + ib[s.firstIndex + i + 2]];
+                link(a, b);
+                link(b, c);
+                link(c, a);
+            }
+            base += s.numVerts;
+        }
+        std::vector<float> arm(n, 0), way(n, 1e9f);
+        const size_t tags = m.tagNames.size(), neck = size_t(std::find(m.tagNames.begin(), m.tagNames.end(), "tag_head") - m.tagNames.begin());
+        std::vector<float> end(n, 0);
+        for (size_t v = 0; v < n && upper; v++) {
+            auto varies = [&](auto&& to) {   // the distance to a place that moves along
+                float mean = 0, d = 0;
+                for (u32 f = 0; f < nf; f++) mean += length(pos(v, f) - to(f)) / float(nf);
+                for (u32 f = 0; f < nf; f++) d += std::fabs(length(pos(v, f) - to(f)) - mean) / float(nf);
+                return d;
+            };
+            arm[v] = varies([](u32) { return Vec3{}; });
+            if (neck < tags) arm[v] = std::min(arm[v], varies([&](u32 f) { return m.tags[f * tags + neck].origin; }));
+            arm[v] /= kArmMoves;
+        }
+        if (!upper) {
+            float low = 1e9f, top = -1e9f;
+            for (size_t v = 0; v < n; v++) { const float z = pos(v, u32(stand)).z; low = std::min(low, z); top = std::max(top, z); }
+            const float ankle = std::max((top - low) * kAnkle, 1.0f);
+            for (size_t v = 0; v < n; v++) arm[v] = 2 - (pos(v, u32(stand)).z - low) / ankle;
+        } else {
+            for (int k = 0; k < 3; k++) {   // evens it out, or single corners would stand out
+                auto was = arm;
+                for (size_t v = 0; v < n; v++) {
+                    float sum = was[v] * 2, w = 2;
+                    for (auto& [o, l] : next[v]) { sum += was[size_t(o)]; w++; }
+                    arm[v] = sum / w;
+                }
+            }
+            for (size_t v = 0; v < n; v++) if (arm[v] < 1) way[v] = 0;
+        }
+        std::vector<int> root(n, -1);
+        auto walk = [&] {   // the shortest way along the skin
+            std::set<std::pair<float, int>> q;
+            for (size_t v = 0; v < n; v++) if (way[v] < 1e8f) q.insert({way[v], int(v)});
+            while (!q.empty()) {
+                const auto [d, v] = *q.begin();
+                q.erase(q.begin());
+                if (d > way[size_t(v)]) continue;
+                for (auto [w, l] : next[size_t(v)]) if (d + l < way[size_t(w)]) { way[size_t(w)] = d + l; q.insert({d + l, w}); }
+            }
+        };
+        if (upper) walk();
+        for (int guard = 0; guard < 64 && upper; guard++) {   // pieces of their own, such as gloves, hang on what is nearest
+            int a = -1, b = -1;
+            float best = 1e9f;
+            for (size_t v = 0; v < n; v++)
+                if (way[v] > 1e8f)
+                    for (size_t w = 0; w < n; w++)
+                        if (way[w] < 1e8f)
+                            if (const float d = length(pos(v, 0) - pos(w, 0)); d < best) { best = d; a = int(v); b = int(w); }
+            if (a < 0 || b < 0) break;
+            link(a, b);
+            walk();
+        }
+        for (size_t v = 0; v < n && upper; v++) {   // every arm by itself, they are not equally long in every model
+            if (root[v] >= 0 || arm[v] < 1) continue;
+            std::vector<int> all{int(v)};
+            root[v] = int(v);
+            float most = 0;
+            for (size_t i = 0; i < all.size(); i++) {
+                most = std::max(most, way[size_t(all[i])]);
+                for (auto [w, l] : next[size_t(all[i])]) if (arm[size_t(w)] >= 1 && root[size_t(w)] < 0) { root[size_t(w)] = int(v); all.push_back(w); }
+            }
+            if (most > 6) for (int w : all) end[size_t(w)] = way[size_t(w)] / most / kHandFrom;
+        }
+        base = 0;
+        for (auto& s : m.surfs) {
+            s.partOfs = u32(vb.size());
+            for (u32 i = 0; i < s.numVerts; i++) {
+                const size_t v = size_t(at[base + i]);
+                auto put = [&](float k) { vb.push_back(u8(std::clamp(k * 127.5f, 0.0f, 255.0f))); };
+                put(arm[v]);
+                put(end[v]);
+                vb.push_back(0);
+                vb.push_back(0);
+            }
+            base += s.numVerts;
+        }
+    }
+    static constexpr float kArmMoves = 0.45f, kHandFrom = 0.72f, kAnkle = 0.2f;
 
     std::unique_ptr<Model> parseMd3(const std::string& name, const Bytes& b) {
         auto I = [&](size_t o) {
@@ -1460,6 +1607,7 @@ struct Renderer::Impl {
             os += oEnd;
         }
         if (vb.empty() || ib.empty()) return m;   // tag-only models are valid
+        if (const bool upper = name.ends_with("/upper.md3"); upper || name.ends_with("/lower.md3")) findParts(*m, vb, ib, upper, upper ? 0 : standFrame(name));
         auto buf = buffer(UINT(vb.size()), D3D11_BIND_SHADER_RESOURCE, vb.data(), false,
             D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS);
         D3D11_SHADER_RESOURCE_VIEW_DESC v{};
@@ -2552,7 +2700,7 @@ struct Renderer::Impl {
         o.flags |= u32(s.alphaTest) << 7;
         if (s.blended && s.dst == Blend::One) o.flags |= F_ADDITIVE;
         if (s.blended && (s.src == Blend::DstColor || s.src == Blend::InvDstColor || s.src == Blend::Zero))
-            o.flags |= F_TINTS;
+            o.flags |= F_TINTS | (s.dst == Blend::InvSrcColor || s.src == Blend::InvDstColor ? F_DARKENS : 0u);
         else if (s.blended && (s.dst == Blend::One || s.src == Blend::One))
             o.flags |= F_ADDS;
         memcpy(o.color, c, 16);
@@ -2700,7 +2848,7 @@ struct Renderer::Impl {
         c.ps = (mt.m.sky && k != K_MODEL) ? psSky[direct].p
             : leanPlayer ? psPlayerStyled[direct].p
             : psStage[size_t(k == K_MODEL) * 2 + size_t(direct)].p;
-        constexpr u32 kPlain = 3u | F_VCOLOR | F_VCOLOR_INV | F_VALPHA | F_VALPHA_INV | F_ADDITIVE | F_ADDS | F_TINTS;
+        constexpr u32 kPlain = 3u | F_VCOLOR | F_VCOLOR_INV | F_VALPHA | F_VALPHA_INV | F_ADDITIVE | F_ADDS | F_TINTS | F_DARKENS;
         if (k != K_MODEL && !mt.m.sky && it.fog < 0 && !(sd.flags & ~kPlain)) c.ps = psStage[4 + size_t(direct)].p;
         bool blank = false, unseen = false;
         const bool simpleTc = sd.tc0[0] > 0 && sd.tc1[1] > 0 && sd.tc0[1] == 0 && sd.tc1[0] == 0;
@@ -3281,9 +3429,10 @@ void Renderer::prepareView(const View& v, int lights) {
     put(fc.patParm, std::max(lk.gridSize, 4.0f), lk.gridWidth, float(lk.gridStyle), 0);
     put(fc.world, lk.saturation, lk.brightness, lk.corners, 0);
     memcpy(fc.fade, lk.fade, 16);
+    if (!world && !v.skyOnly) fc.fade[3] = 0;   // a single model in the menu
     memcpy(fc.edge, lk.edge, 16);
     put(fc.edgeParm, std::max(lk.edgeWidth * float(g.rh) / 1440, 1.0f), float(g.rw), float(g.rh),
-        1 / std::max(lk.fadeDistance, 50.0f));
+        1 / std::max(lk.fadeDistance, 20.0f));
     const bool lined = world && lk.edge[3] > 0;
     if (lined && !g.edgesKnown) g.buildEdges();
     put(fc.sky, lk.skyColor[0], lk.skyColor[1], lk.skyColor[2], lk.sky == SKY_COLOUR);
@@ -3553,6 +3702,12 @@ void Renderer::renderView(const View& v) {
             o.detail = e.detail;
             const bool rim = e.rim > 0 && set.rim[size_t(e.rim - 1)].on();
             o.halo = rim ? (g.bothOutlines ? u32(e.rim) : 1u) : 0u;
+            if (e.parts && s.partOfs) {
+                auto pack = [](Color k) { return u32(k.r) | u32(k.g) << 8 | u32(k.b) << 16; };
+                o.ofsPart = s.partOfs;
+                o.partA = pack(e.part[0]);
+                o.partB = pack(e.part[1]);
+            }
             const u32 objIdx = u32(g.modelObjs.size());
             g.modelObjs.push_back(o);
             g.items.push_back({
@@ -3969,7 +4124,7 @@ void Renderer::submitView(bool mapOnly) {
         static const Stage opaque;
         c->IASetInputLayout(nullptr);
         c->VSSetShader(g.vsFull.p, nullptr, 0);
-        c->PSSetShader(g.psSkyView[size_t(g.direct) * 2 + size_t(plainPicture)].p, nullptr, 0);
+        c->PSSetShader(g.psSkyView[size_t(g.direct) * 2 + size_t(plainPicture && set.look.fade[3] <= 0)].p, nullptr, 0);
         c->OMSetBlendState(g.blend(opaque), nullptr, ~0u);
         c->OMSetDepthStencilState(g.depth[0][0].p, 0);
         c->RSSetState(g.raster[2][0].p);
@@ -4368,6 +4523,7 @@ void Renderer::endFrame() {
             over.src = Blend::One;
             over.dst = Blend::InvSrcAlpha;
             PostCb q = base;
+            q.inFog = set.look.fade[3] > 0;
             if (g.bothOutlines) {
                 for (int i = 0; i < 2; i++) {
                     memcpy(q.rimLine[i], set.rim[i].line, 16);

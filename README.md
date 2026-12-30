@@ -23,7 +23,9 @@ A Quake Live client written from scratch, mostly for LG duels. You play on the n
 - announcer, votes, countdowns and medals like in Quake Live, with your own settings for them
 - gets the maps a server needs from the Steam Workshop before you join, and gets you back in after a server restart
 - flags, power-ups, wall marks, race times and the vote for the next map like in Quake Live
-- outlines on players and map corners, maps that fade into the distance, every player model
+- outlines on players and map corners, fog from light to very thick over map and players, every player model
+- own colours for head, body, arms, hands, legs and feet
+- a Fun page: hold a key to pee on whoever you beat, in third person. Only you see it
 - takes over your Quake Live config and binds
 - updates itself from here when you press the button
 

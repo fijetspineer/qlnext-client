@@ -81,7 +81,8 @@ void Input::rebind() {
         {"+right", ACT_TURNRIGHT},
         {"+lookup", ACT_LOOKUP},
         {"+lookdown", ACT_LOOKDOWN},
-        {"+acc", ACT_ACC}
+        {"+acc", ACT_ACC},
+        {"+pee", ACT_PEE}
     };
     std::lock_guard l(m_);
     act_.clear();

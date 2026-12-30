@@ -29,7 +29,7 @@ static const LookVar kVars[] = {
     {"r_edgeColor", "0x000000ff", ""},
     {"r_edgeWidth", "1.5", "pixels"},
     {"r_corners", "0", "walls get lighter or darker by direction, 0-1"},
-    {"r_fade", "0", "the map fades into one colour far away, players do not, 0-1"},
+    {"r_fade", "0", "fog: everything far away fades into one colour, 0-1"},
     {"r_fadeColor", "0x8a93a0ff", ""},
     {"r_fadeDistance", "1500", "units"},
     {"r_sky", "0", "0 the map's own, 1 one colour, 2 to 14 painted skies, 15 a picture of yours"},
@@ -157,7 +157,7 @@ void applyLook(Console& con, RenderSettings& s) {
     l.corners = F("r_corners", 0, 1);
     C("r_fadeColor", l.fade);
     l.fade[3] = F("r_fade", 0, 1);
-    l.fadeDistance = F("r_fadeDistance", 200, 8000);
+    l.fadeDistance = F("r_fadeDistance", 40, 8000);
     s.shadowLift = F("r_shadowLift", 0, 1);
     l.sky = std::clamp(V("r_sky")->i, 0, int(SKY_PICTURE));
     C("r_skyColor", l.skyColor);

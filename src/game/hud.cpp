@@ -72,7 +72,7 @@ bool ClientGame::project(Vec3 p, float& x, float& y, float& depth) const {
 }
 
 void ClientGame::hudCrosshair(double t) {
-    if (pred_.stats[STAT_HEALTH] <= 0) return;
+    if (pred_.stats[STAT_HEALTH] <= 0 || (third_ > 0.2f && !previewing_)) return;
     auto& u = u_;
     const float cx = u.W / 2, cy = u.H / 2;
     const CrosshairState st{t, hitTime_, killAt_, true, crossLit(t)};

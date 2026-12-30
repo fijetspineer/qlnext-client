@@ -66,6 +66,7 @@ cbuffer Obj : register(b1) {
     uint objStyle;
     float objFlash;
     uint objHalo;
+    uint partA, partB, ofsPart, objPad;   // colours of parts of a body, and where it says which corner belongs to them
 };
 
 cbuffer StageCb : register(b2) {
@@ -95,6 +96,7 @@ cbuffer StageCb : register(b2) {
 #define F_ENTCOLOR_INV 131072u
 #define F_ENTALPHA 262144u
 #define F_ENTALPHA_INV 524288u
+#define F_DARKENS 1048576u   // black changes nothing: shadows and burns
 
 struct ObjData {
     float4 row0, row1, row2;
@@ -114,6 +116,7 @@ struct ObjData {
     uint objStyle;
     float objFlash;
     uint objHalo;
+    uint partA, partB, ofsPart, objPad;   // colours of parts of a body, and where it says which corner belongs to them
 };
 
 Texture2D tex0 : register(t0);
@@ -305,7 +308,14 @@ struct VsModelOut {
     float3 wpos : TEXCOORD1;
     float3 nrm : TEXCOORD2;
     nointerpolation uint objId : TEXCOORD3;
+    float2 part : TEXCOORD4;   // above 0.5: arms or feet, hands
 };
+
+float3 bodyColour(ObjData od, float2 part) {
+    [branch] if (od.ofsPart == 0) return od.entColor.rgb;
+    uint k = part.y > 0.5 ? od.partB : od.partA;
+    return part.x > 0.5 || part.y > 0.5 ? float3(k & 255, k >> 8 & 255, k >> 16 & 255) / 255.0 : od.entColor.rgb;
+}
 
 VsModelOut VsModel(uint id : SV_VertexID, uint objId : OBJID) {
     ObjData od = objs[objId];
@@ -323,6 +333,11 @@ VsModelOut VsModel(uint id : SV_VertexID, uint objId : OBJID) {
     o.pos = mul(viewProj, float4(o.wpos, 1));
     o.uv = texgen(uv, 0, o.wpos, o.nrm);
     o.objId = objId;
+    o.part = 0;
+    [branch] if (od.ofsPart != 0) {
+        uint k = modelVerts.Load(od.ofsPart + id * 4);
+        o.part = float2(k & 255, k >> 8 & 255) / 255.0;
+    }
     return o;
 }
 
@@ -406,10 +421,24 @@ float3 grid(float3 c, float3 p, float3 n, float px) {
     return lerp(c, patColor.rgb, saturate(l * patColor.a));
 }
 
-// Only the map fades, never a player: the further away, the more they stand out.
+// The fog lies over everything alike: map, players, their outlines, shots and the sky.
 float fadeAmount(float3 p) {
     float x = length(p - eye) * edgeParm.w;
     return fadeColor.a * (1 - exp(-x * x));
+}
+float3 fogged(float3 c, float3 p) {   // for one layer of a surface or an effect
+    [branch] if (fadeColor.a > 0) {
+        float f = fadeAmount(p);
+        c = flags & (F_ADDITIVE | F_ADDS | F_DARKENS) ? c * (1 - f) : lerp(c, flags & F_TINTS ? 1 : fadeColor.rgb, f);
+    }
+    return c;
+}
+float3 foggedSky(float3 c, float3 d) {   // thick at the horizon, thinner above; d: where you look
+    [branch] if (fadeColor.a > 0) {
+        float x = 1000 / (max(normalize(d).z, 0) * 2 + 0.4) * edgeParm.w;
+        c = lerp(c, fadeColor.rgb, fadeColor.a * (1 - exp(-x * x)));
+    }
+    return c;
 }
 
 // ---- player materials ---------------------------------------------------------------------------------------
@@ -505,6 +534,13 @@ float3 facet(float3 w, float3 v) {   // the normal of the triangle itself
     return dot(f, v) < 0 ? -f : f;
 }
 
+// Which outline a player gets. In fog it says how much of the line is left as well: 1 all of it, 0.5 nothing.
+float2 rimMask(uint halo, float3 p) {
+    float k = 1;
+    [branch] if (fadeColor.a > 0) k = 1 - 0.5 * fadeAmount(p);
+    return float2(halo == 1, halo == 2) * k;
+}
+
 #if MODEL
 struct PsModelOut {
     float4 col : SV_Target0;
@@ -532,18 +568,18 @@ PsModelOut PsStage(VsModelOut i) {
     float3 n = normalize(i.nrm);
     float3 v = normalize(eye - i.wpos);
     PsModelOut mo;
-    mo.mask = float2(od.objHalo == 1, od.objHalo == 2);
+    mo.mask = rimMask(od.objHalo, i.wpos);
     if (od.objStyle > 0) {
-        float3 k = od.entColor.rgb;
+        float3 k = bodyColour(od, i.part);
         if (od.objDetail > 0) k *= lerp(1, clamp(dot(t.rgb, float3(0.3, 0.59, 0.11)) * 2.4 + 0.12, 0, 1.25), od.objDetail);
-        mo.col = shown(lerp(modelStyle(od.objStyle, k, n, facet(i.wpos, v), v, i.wpos - float3(od.row0.w, od.row1.w, od.row2.w), i.pos.xy), 1, od.objFlash), 1, i.pos.xy);
+        mo.col = shown(fogged(lerp(modelStyle(od.objStyle, k, n, facet(i.wpos, v), v, i.wpos - float3(od.row0.w, od.row1.w, od.row2.w), i.pos.xy), 1, od.objFlash), i.wpos), 1, i.pos.xy);
         return mo;
     }
     float3 c = t.rgb * color.rgb;
     if (flags & F_ENTCOLOR)
-        c *= od.entColor.rgb;
+        c *= bodyColour(od, i.part);
     else if (flags & F_ENTCOLOR_INV)
-        c *= 1 - od.entColor.rgb;
+        c *= 1 - bodyColour(od, i.part);
     if (flags & F_DIFFUSE) {
         float3 l = od.ambient + od.directed * saturate(dot(n, od.lightDir));
         for (int k = 0; k < numLights; k++) {
@@ -562,7 +598,7 @@ PsModelOut PsStage(VsModelOut i) {
         a = saturate(s * s);
     }
     c = lerp(c, 1, od.objFlash);
-    mo.col = shown(c, a, i.pos.xy);
+    mo.col = shown(fogged(c, i.wpos), a, i.pos.xy);
     return mo;
 }
 #elif PLAIN   // most effects, layers of the sky and glows are a picture in a colour and nothing else
@@ -570,7 +606,7 @@ float4 PsStage(VsOut i) : SV_Target {
     float4 t = tex0.Sample(sWrap, i.uv);
     t.a *= (flags & F_VALPHA ? i.col.a : flags & F_VALPHA_INV ? 1 - i.col.a : 1) * color.a;
     t.rgb *= (flags & F_VCOLOR ? i.col.rgb : flags & F_VCOLOR_INV ? 1 - i.col.rgb : 1) * color.rgb;
-    return shown(t.rgb, t.a, i.pos.xy);
+    return shown(fogged(t.rgb, i.wpos), t.a, i.pos.xy);
 }
 #else
 float4 PsStage(VsOut i) : SV_Target {
@@ -594,7 +630,7 @@ float4 PsStage(VsOut i) : SV_Target {
     if (objStyle > 0) {
         float3 k = entColor.rgb;
         if (objDetail > 0) k *= lerp(1, clamp(dot(t.rgb, float3(0.3, 0.59, 0.11)) * 2.4 + 0.12, 0, 1.25), objDetail);
-        return shown(lerp(modelStyle(objStyle, k, n, facet(i.wpos, v), v, i.wpos - float3(row0.w, row1.w, row2.w), i.pos.xy), 1, objFlash), 1, i.pos.xy);
+        return shown(fogged(lerp(modelStyle(objStyle, k, n, facet(i.wpos, v), v, i.wpos - float3(row0.w, row1.w, row2.w), i.pos.xy), 1, objFlash), i.wpos), 1, i.pos.xy);
     }
 
     float3 nb = n;
@@ -630,10 +666,7 @@ float4 PsStage(VsOut i) : SV_Target {
             }
         }
         c *= l;
-        if (flags & F_LIT) {
-            c = grid(c, i.wpos, n, px);
-            if (fadeColor.a > 0) c = lerp(c, fadeColor.rgb, fadeAmount(i.wpos));
-        }
+        if (flags & F_LIT) c = grid(c, i.wpos, n, px);
     }
     if (flags & F_DIFFUSE) {
         float3 l = ambient + directed * saturate(dot(n, lightDir));
@@ -662,7 +695,7 @@ float4 PsStage(VsOut i) : SV_Target {
         else
             c = lerp(c, fogColor.rgb, f);
     }
-    return shown(c, a, i.pos.xy);
+    return shown(fogged(c, i.wpos), a, i.pos.xy);
 }
 #endif
 
@@ -674,14 +707,14 @@ struct PsPlayerOut {
 
 PsPlayerOut PsPlayerStyled(VsModelOut i) {
     ObjData od = objs[i.objId];
-    float3 n = normalize(i.nrm), v = normalize(eye - i.wpos), k = od.entColor.rgb;
+    float3 n = normalize(i.nrm), v = normalize(eye - i.wpos), k = bodyColour(od, i.part);
     [branch] if (od.objDetail > 0) {
         float3 t = tex0.Sample(sWrap, i.uv).rgb;
         k *= lerp(1, clamp(dot(t, float3(0.3, 0.59, 0.11)) * 2.4 + 0.12, 0, 1.25), od.objDetail);
     }
     PsPlayerOut mo;
-    mo.col = shown(lerp(modelStyle(od.objStyle, k, n, facet(i.wpos, v), v, i.wpos - float3(od.row0.w, od.row1.w, od.row2.w), i.pos.xy), 1, od.objFlash), 1, i.pos.xy);
-    mo.mask = float2(od.objHalo == 1, od.objHalo == 2);
+    mo.col = shown(fogged(lerp(modelStyle(od.objStyle, k, n, facet(i.wpos, v), v, i.wpos - float3(od.row0.w, od.row1.w, od.row2.w), i.pos.xy), 1, od.objFlash), i.wpos), 1, i.pos.xy);
+    mo.mask = rimMask(od.objHalo, i.wpos);
     return mo;
 }
 
@@ -1092,8 +1125,8 @@ float4 PsEdge(EdgeOut i) : SV_Target {
 
 // ---- sky: the cloud layer is evaluated per pixel instead of on a coarse dome ------------------------------------
 float4 PsSky(VsOut i) : SV_Target {
-    if (skyFlat.a > 0) return shown(skyFlat.rgb, 1, i.pos.xy);
     float3 d = normalize(i.wpos - eye);
+    if (skyFlat.a > 0) return shown(foggedSky(skyFlat.rgb, d), 1, i.pos.xy);
     const float R = 4096;
     float h = vec0.x, t = -d.z * R + sqrt(max(d.z * d.z * R * R + 2 * R * h + h * h, 0));
     // ray against a sphere of radius R+h
@@ -1104,13 +1137,26 @@ float4 PsSky(VsOut i) : SV_Target {
             sin((i.wpos.y / 1024.0 + turb.y) * 6.2831853)) * turb.x;
     uv = float2(dot(float3(uv, 1), tc0.xyz), dot(float3(uv, 1), tc1.xyz));
     float4 q = tex0.Sample(sWrap, uv) * color;
+    [branch] if (fadeColor.a > 0) q.rgb = flags & (F_ADDITIVE | F_ADDS) ? foggedSky(q.rgb, d) - foggedSky(0, d) : foggedSky(q.rgb, d);
     return shown(q.rgb, q.a, i.pos.xy);
+}
+
+float4 shownSky(float3 c, float2 at) {
+#if DIRECT
+    return float4(picture(c, at, finalParm, finalMore.x), 1);
+#else
+    return float4(c * kHdrScale, 1);
+#endif
 }
 
 // One pass over whatever the map leaves open, at the far end of the depth buffer: the sky or its one colour. Holes in a map
 // and the empty space around it get it too, instead of what was there in earlier pictures.
 float4 PsSkyView(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float3 look = lookFront.xyz + lookRight.xyz * (uv.x * 2 - 1) - lookUp.xyz * (uv.y * 2 - 1);
     [branch] if (skyParm.w <= 0 || skyFlat.a > 0) {
+#if !FAST
+        [branch] if (fadeColor.a > 0) return shownSky(foggedSky(skyFlat.rgb, look), pos.xy);
+#endif
 #if DIRECT
         float d = (frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
         return float4(skyFlat.rgb + d, 1);
@@ -1118,9 +1164,12 @@ float4 PsSkyView(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
         return float4(skyFlat.rgb * kHdrScale, 1);
 #endif
     }
-    float3 c = skyCube.Sample(sLinClamp, turned(lookFront.xyz + lookRight.xyz * (uv.x * 2 - 1) - lookUp.xyz * (uv.y * 2 - 1))).rgb * skyParm.z;
+    float3 c = skyCube.Sample(sLinClamp, turned(look)).rgb * skyParm.z;
     float m = max(c.r, max(c.g, c.b));
     [branch] if (m > 0.75) c *= (0.75 - 0.41667 * log(1 - (min(m, 0.985) - 0.75) * 4)) / m;   // undoes the soft shoulder of tonemap()
+#if !FAST
+    c = foggedSky(c, look);
+#endif
 #if FAST && DIRECT
     return float4(pictureFast(c, pos.xy, finalParm), 1);
 #elif DIRECT
@@ -1288,7 +1337,8 @@ cbuffer Post : register(b0) {
     float contrast, sharpen;
     float4 rimLine[2];   // enemies, teammates: colour and width in pixels
     float lift;
-    float3 postPad;
+    float inFog;   // the mask tells how much fog lies over the outlines, see rimMask
+    float2 postPad;
 };
 
 Texture2D bloomTex : register(t1);
@@ -1425,9 +1475,27 @@ float2 dilate2(float2 uv, float w) {
     return e;
 }
 
+float4 lined(float4 o) {
+#if DIRECT
+    o.rgb = lerp(dot(o.rgb, kLuma).xxx, o.rgb, saturation) * exposure * contrast;
+#else
+    o.rgb *= kHdrScale;
+#endif
+    return o;
+}
+
 float4 PsOutline(FsOut i) : SV_Target {
 #if BOTH
     float2 body = tex0.Load(int3(i.pos.xy, 0)).rg;
+    [branch] if (inFog > 0) {
+        float4 o = 0;
+        float2 most = max(float2(dilate1(i.uv, rimLine[0].a, 0), dilate1(i.uv, rimLine[1].a, 1)), body), part = body / max(most, 0.01);
+        float2 e = saturate(most * 2 - 1) * (1 - saturate(part.x + part.y)) * (most > 0.5);
+        o = float4(rimLine[0].rgb * e.x, e.x);
+        o = o * (1 - e.y) + float4(rimLine[1].rgb * e.y, e.y);
+        if (o.a <= 0.001) discard;
+        return lined(o);
+    }
     float inside = saturate(body.x + body.y);
     if (inside >= 0.999) discard;
     float4 o = 0;
@@ -1445,17 +1513,17 @@ float4 PsOutline(FsOut i) : SV_Target {
     }
 #else
     float inside = tex0.Load(int3(i.pos.xy, 0)).r;
+    [branch] if (inFog > 0) {
+        float most = max(dilate1(i.uv, rimLine[0].a, 0), inside), k = saturate(most * 2 - 1) * (1 - saturate(inside / max(most, 0.01)));
+        if (k <= 0.001) discard;
+        return lined(float4(rimLine[0].rgb * k, k));
+    }
     if (inside >= 0.999) discard;
     float e = dilate1(i.uv, rimLine[0].a, 0) * (1 - inside);
     if (e <= 0.001) discard;
     float4 o = float4(rimLine[0].rgb * e, e);
 #endif
-#if DIRECT
-    o.rgb = lerp(dot(o.rgb, kLuma).xxx, o.rgb, saturation) * exposure * contrast;
-#else
-    o.rgb *= kHdrScale;
-#endif
-    return o;
+    return lined(o);
 }
 
 // ---- GPU-Baked Static Mega-Atlas (1-draw, 1-fetch Textured + Bump + Bicubic Lightmap world!) ---------------------
